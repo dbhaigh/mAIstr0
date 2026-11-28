@@ -12,7 +12,10 @@ import (
 	"fmt"
 	"github.com/maistr0/maistr0/internal/logging"
 	"net"
+	"net/http"
 	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,6 +30,12 @@ const Port = 7999
 
 const peerTTL = 15 * time.Second
 const announcementMaxClockSkew = 30 * time.Second
+const maxPeerEndpoints = 16
+
+const (
+	ListenerStateHeader    = "X-Maistr0-Discovery-Listener"
+	ListenerFailuresHeader = "X-Maistr0-Discovery-Listener-Failures"
+)
 
 // Announcement is broadcast periodically by every running instance.
 type Announcement struct {
@@ -56,7 +65,42 @@ func SecurityStatusForKey(secret []byte) SecurityStatus {
 // Peer is a discovered instance, with the time we last heard from it.
 type Peer struct {
 	Announcement
-	LastSeen time.Time `json:"last_seen"`
+	LastSeen      time.Time `json:"last_seen"`
+	PeerAddresses []string  `json:"-"`
+}
+
+// Endpoints returns the recently announced HTTPS locators for this peer.
+// Each locator still requires certificate and identity verification.
+func (p Peer) Endpoints() []string {
+	if p.PeerAddresses != nil {
+		return append([]string(nil), p.PeerAddresses...)
+	}
+	if p.PeerAddr != "" {
+		return []string{p.PeerAddr}
+	}
+	return nil
+}
+
+type endpointObservation struct {
+	lastSeen time.Time
+	issuedAt int64
+}
+
+// ListenerHealth is a point-in-time view of the receive socket and its
+// cumulative bind/read failures since the listener was created.
+type ListenerHealth struct {
+	Bound    bool
+	Failures uint64
+}
+
+// SetHeaders reports a local socket snapshot without exposing endpoint data.
+func (h ListenerHealth) SetHeaders(header http.Header) {
+	state := "unbound"
+	if h.Bound {
+		state = "bound"
+	}
+	header.Set(ListenerStateHeader, state)
+	header.Set(ListenerFailuresHeader, strconv.FormatUint(h.Failures, 10))
 }
 
 // Listener collects announcements from other instances on the LAN.
@@ -77,10 +121,13 @@ type Listener struct {
 
 	// mu protects peers and listener readiness/connection state. Copy values
 	// under the lock, then release it before closing connections or waiting.
-	mu       sync.RWMutex
-	peers    map[string]Peer
-	excluded map[string]bool
-	readyErr error
+	mu        sync.RWMutex
+	peers     map[string]Peer
+	endpoints map[string]map[string]endpointObservation
+	excluded  map[string]bool
+	readyErr  error
+	hasBound  bool
+	failures  uint64
 }
 
 // Listen starts listening for peer announcements in the background. Any
@@ -119,18 +166,19 @@ func listenWithSecretOptions(port int, retryMin, retryMax time.Duration, bind fu
 		exclude[id] = true
 	}
 	l := &Listener{
-		selfIDs:  exclude,
-		peers:    make(map[string]Peer),
-		excluded: make(map[string]bool),
-		stop:     make(chan struct{}),
-		done:     make(chan struct{}),
-		ready:    make(chan struct{}),
-		port:     port,
-		retryMin: retryMin,
-		retryMax: retryMax,
-		bind:     bind,
-		authKey:  append([]byte(nil), secret...),
-		lastSeen: make(map[string]int64),
+		selfIDs:   exclude,
+		peers:     make(map[string]Peer),
+		endpoints: make(map[string]map[string]endpointObservation),
+		excluded:  make(map[string]bool),
+		stop:      make(chan struct{}),
+		done:      make(chan struct{}),
+		ready:     make(chan struct{}),
+		port:      port,
+		retryMin:  retryMin,
+		retryMax:  retryMax,
+		bind:      bind,
+		authKey:   append([]byte(nil), secret...),
+		lastSeen:  make(map[string]int64),
 	}
 	go func() {
 		defer close(l.done)
@@ -158,19 +206,25 @@ func (l *Listener) bindPort() (net.PacketConn, error) {
 func (l *Listener) run() {
 	conn, err := l.bindPort()
 	if err != nil {
-		logging.Errorf("discovery", "discovery: listener disabled, could not bind UDP port %d: %v", l.port, err)
+		logging.Errorf("discovery", "discovery: could not bind UDP port %d: %v; retrying", l.port, err)
 		l.mu.Lock()
 		l.readyErr = err
+		l.failures++
 		close(l.ready)
 		l.mu.Unlock()
-		return
-	}
-	l.recordBoundPort(conn)
-	if !l.setConn(conn) {
+		conn = l.rebind()
+		if conn == nil {
+			return
+		}
+		l.recordBoundPort(conn)
+	} else {
+		l.recordBoundPort(conn)
+		if !l.setConn(conn) {
+			close(l.ready)
+			return
+		}
 		close(l.ready)
-		return
 	}
-	close(l.ready)
 
 	for conn != nil {
 		err := l.serve(conn)
@@ -179,6 +233,10 @@ func (l *Listener) run() {
 		if err == nil {
 			return
 		}
+		l.mu.Lock()
+		l.readyErr = err
+		l.failures++
+		l.mu.Unlock()
 		// A socket error would otherwise end discovery silently while the
 		// process keeps running; reopen the port instead.
 		logging.Errorf("discovery", "discovery: listener read on UDP port %d failed: %v; reopening", l.port, err)
@@ -200,6 +258,9 @@ func (l *Listener) recordBoundPort(conn net.PacketConn) {
 func (l *Listener) setConn(conn net.PacketConn) bool {
 	l.mu.Lock()
 	l.conn = conn
+	if conn != nil {
+		l.hasBound = true
+	}
 	l.mu.Unlock()
 	if conn != nil && l.stopped() {
 		l.mu.Lock()
@@ -237,9 +298,16 @@ func (l *Listener) rebind() net.PacketConn {
 			if !l.setConn(conn) {
 				return nil
 			}
+			l.mu.Lock()
+			l.readyErr = nil
+			l.mu.Unlock()
 			logging.Infof("discovery", "discovery: listener reopened UDP port %d", Port)
 			return conn
 		}
+		l.mu.Lock()
+		l.readyErr = err
+		l.failures++
+		l.mu.Unlock()
 		logging.Errorf("discovery", "discovery: could not reopen UDP port %d: %v", l.port, err)
 		delay = min(delay*2, l.retryMax)
 	}
@@ -280,7 +348,15 @@ func (l *Listener) acceptAnnouncement(ann Announcement, now time.Time) bool {
 	defer l.mu.Unlock()
 	if len(l.authKey) != 0 {
 		if previous, ok := l.lastSeen[ann.ID]; ok && ann.IssuedAtUnixNS <= previous {
-			return false
+			if ann.IssuedAtUnixNS != previous || l.excluded[ann.ID] {
+				return false
+			}
+			current, exists := l.peers[ann.ID]
+			if !exists || !sameAnnouncementAcrossInterfaces(current.Announcement, ann) ||
+				!l.recordEndpointLocked(ann, now) {
+				return false
+			}
+			return true
 		}
 		l.lastSeen[ann.ID] = ann.IssuedAtUnixNS
 		cutoff := now.Add(-announcementMaxClockSkew).UnixNano()
@@ -291,8 +367,58 @@ func (l *Listener) acceptAnnouncement(ann Announcement, now time.Time) bool {
 		}
 	}
 	if !l.excluded[ann.ID] {
+		if previous, ok := l.peers[ann.ID]; ok && previous.Role != ann.Role {
+			delete(l.endpoints, ann.ID)
+		}
+		l.recordEndpointLocked(ann, now)
 		l.peers[ann.ID] = Peer{Announcement: ann, LastSeen: now}
 	}
+	return true
+}
+
+func sameAnnouncementAcrossInterfaces(a, b Announcement) bool {
+	a.HTTPAddr, b.HTTPAddr = "", ""
+	a.PeerAddr, b.PeerAddr = "", ""
+	a.HMACSHA256, b.HMACSHA256 = "", ""
+	return a == b
+}
+
+func (l *Listener) recordEndpointLocked(ann Announcement, now time.Time) bool {
+	parsed, err := url.Parse(ann.PeerAddr)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
+		(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return false
+	}
+	address := "https://" + parsed.Host
+	if l.endpoints == nil {
+		l.endpoints = make(map[string]map[string]endpointObservation)
+	}
+	observed := l.endpoints[ann.ID]
+	if observed == nil {
+		observed = make(map[string]endpointObservation)
+		l.endpoints[ann.ID] = observed
+	}
+	if previous, exists := observed[address]; exists && ann.IssuedAtUnixNS != 0 &&
+		previous.issuedAt == ann.IssuedAtUnixNS {
+		return false
+	}
+	cutoff := now.Add(-peerTTL)
+	for endpoint, observation := range observed {
+		if !observation.lastSeen.After(cutoff) {
+			delete(observed, endpoint)
+		}
+	}
+	if _, exists := observed[address]; !exists && len(observed) >= maxPeerEndpoints {
+		var oldest string
+		var oldestTime time.Time
+		for endpoint, observation := range observed {
+			if oldest == "" || observation.lastSeen.Before(oldestTime) {
+				oldest, oldestTime = endpoint, observation.lastSeen
+			}
+		}
+		delete(observed, oldest)
+	}
+	observed[address] = endpointObservation{lastSeen: now, issuedAt: ann.IssuedAtUnixNS}
 	return true
 }
 
@@ -342,22 +468,37 @@ func listenUDP(network, address string, broadcast bool) (net.PacketConn, error) 
 	return config.ListenPacket(context.Background(), network, address)
 }
 
-// WaitReady waits until the UDP listener has bound successfully or failed.
+// WaitReady waits until the initial bind attempt has completed and reports
+// whether the listener is currently bound. Later socket errors remain possible.
 func (l *Listener) WaitReady(timeout time.Duration) error {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case <-l.ready:
+		if l.stopped() {
+			return fmt.Errorf("discovery listener is closed")
+		}
 		l.mu.RLock()
-		err := l.readyErr
+		err, bound := l.readyErr, l.hasBound && l.conn != nil
 		l.mu.RUnlock()
+		if bound {
+			return nil
+		}
 		if err != nil {
 			return fmt.Errorf("discovery listener failed: %w", err)
 		}
-		return nil
+		return fmt.Errorf("discovery listener is not bound")
 	case <-timer.C:
 		return fmt.Errorf("discovery listener did not start within %s", timeout)
 	}
+}
+
+// Health snapshots current binding and failures; it does not prove that
+// announcements can traverse the network in either direction.
+func (l *Listener) Health() ListenerHealth {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return ListenerHealth{Bound: l.conn != nil && !l.stopped(), Failures: l.failures}
 }
 
 // Close stops the listener. It is used by startup auto-detection so the
@@ -387,12 +528,29 @@ func (l *Listener) Snapshot() []Peer {
 	for id, p := range l.peers {
 		if l.excluded[id] {
 			delete(l.peers, id)
+			delete(l.endpoints, id)
 			continue
 		}
 		if p.LastSeen.After(cutoff) {
+			p.PeerAddresses = make([]string, 0, len(l.endpoints[id]))
+			for address, observation := range l.endpoints[id] {
+				if observation.lastSeen.After(cutoff) {
+					p.PeerAddresses = append(p.PeerAddresses, address)
+				} else {
+					delete(l.endpoints[id], address)
+				}
+			}
+			sort.Strings(p.PeerAddresses)
+			for index, address := range p.PeerAddresses {
+				if address == p.PeerAddr {
+					p.PeerAddresses[0], p.PeerAddresses[index] = p.PeerAddresses[index], p.PeerAddresses[0]
+					break
+				}
+			}
 			out = append(out, p)
 		} else {
 			delete(l.peers, id)
+			delete(l.endpoints, id)
 		}
 	}
 	return out
@@ -412,6 +570,7 @@ func (l *Listener) ExcludePeer(id string) {
 	}
 	l.excluded[id] = true
 	delete(l.peers, id)
+	delete(l.endpoints, id)
 }
 
 // IncludePeer resumes accepting announcements from a previously excluded peer.
@@ -490,6 +649,70 @@ func IsElectedOrchestrator(self Announcement, peers []Peer) bool {
 func outranks(candidate, incumbent Announcement) bool {
 	return candidate.Score > incumbent.Score ||
 		(candidate.Score == incumbent.Score && candidate.ID < incumbent.ID)
+}
+
+// DefaultAdvertisedAddress uses a fixed listener host when one is configured
+// and otherwise chooses a local outbound address for the wildcard listener.
+func DefaultAdvertisedAddress(listenAddr string) (string, error) {
+	host, port, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return "", fmt.Errorf("discovery: parse listener address: %w", err)
+	}
+	if port == "" {
+		return "", fmt.Errorf("discovery: listener address has no port")
+	}
+	if host == "" {
+		host = OutboundIP()
+	} else if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		host = OutboundIP()
+	}
+	return "https://" + net.JoinHostPort(host, port), nil
+}
+
+// OutboundIPForEndpoint asks the OS for the IPv4 source address of a route to
+// the endpoint. UDP connect selects a route without sending a datagram.
+func OutboundIPForEndpoint(ctx context.Context, endpoint string) (net.IP, error) {
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {
+		return nil, fmt.Errorf("discovery: endpoint must be an https URL")
+	}
+	port := parsed.Port()
+	if port == "" {
+		port = "443"
+	}
+	conn, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "udp4",
+		net.JoinHostPort(parsed.Hostname(), port))
+	if err != nil {
+		return nil, fmt.Errorf("discovery: select route to endpoint: %w", err)
+	}
+	defer closeutil.Discard(conn)
+	local, ok := conn.LocalAddr().(*net.UDPAddr)
+	if !ok || local.IP.To4() == nil || local.IP.IsUnspecified() {
+		return nil, fmt.Errorf("discovery: route has no local IPv4 address")
+	}
+	return append(net.IP(nil), local.IP.To4()...), nil
+}
+
+// AdvertisedAddressOnInterface selects an interface address only for a
+// wildcard listener. Callers must retain explicitly configured overrides.
+func AdvertisedAddressOnInterface(address, listenAddr string, local net.IP) string {
+	host, _, err := net.SplitHostPort(listenAddr)
+	if err != nil {
+		return address
+	}
+	if host != "" {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsUnspecified() {
+			return address
+		}
+	}
+	ip := local.To4()
+	parsed, err := url.Parse(address)
+	if ip == nil || ip.IsUnspecified() || err != nil || parsed.Host == "" || parsed.Port() == "" || parsed.User != nil {
+		return address
+	}
+	parsed.Host = net.JoinHostPort(ip.String(), parsed.Port())
+	return parsed.String()
 }
 
 // OutboundIP makes a best-effort guess at this host's LAN IP by asking the

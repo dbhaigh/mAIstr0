@@ -131,6 +131,28 @@ func TestStartupElectionWindowCoversDiscoveryLease(t *testing.T) {
 	}
 }
 
+func TestElectionRejectsInterruptedDiscoveryWindow(t *testing.T) {
+	initial := discovery.ListenerHealth{Bound: true, Failures: 1}
+	for _, tt := range []struct {
+		name  string
+		final discovery.ListenerHealth
+		want  bool
+	}{
+		{"continuously bound", initial, true},
+		{"currently unbound", discovery.ListenerHealth{Failures: 1}, false},
+		{"recovered after failure", discovery.ListenerHealth{Bound: true, Failures: 2}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := electionDiscoveryStable(initial, tt.final); got != tt.want {
+				t.Fatalf("stable discovery = %t, want %t", got, tt.want)
+			}
+		})
+	}
+	if electionDiscoveryStable(discovery.ListenerHealth{}, initial) {
+		t.Fatal("unbound initial discovery was treated as stable")
+	}
+}
+
 func TestPrintNormalizedConfigWritesEffectiveNodeSettings(t *testing.T) {
 	var output bytes.Buffer
 	err := printNormalizedConfig(&output, configPrintOptions{
@@ -231,6 +253,17 @@ func TestStartupOrchestratorWinnerPrefersActiveCoordinatorInAutoMode(t *testing.
 	winner := startupOrchestratorWinner(candidate, peers, true)
 	if winner.ID != "existing-coordinator" || winner.PeerAddr != "https://leader:7450" {
 		t.Fatalf("automatic startup winner = %#v, want existing coordinator", winner)
+	}
+}
+
+func TestStartupWinnerDoesNotVerifyAdvertisedEndpoint(t *testing.T) {
+	candidate := discovery.Announcement{Role: "candidate", ID: "local", Score: 100}
+	peers := []discovery.Peer{{Announcement: discovery.Announcement{
+		Role: "orchestrator", ID: "remote", PeerAddr: "https://unreachable.invalid:7450", Score: 1,
+	}}}
+	winner := startupOrchestratorWinner(candidate, peers, true)
+	if winner.ID != "remote" || winner.PeerAddr != "https://unreachable.invalid:7450" {
+		t.Fatalf("winner = %#v, want discovered coordinator regardless of endpoint reachability", winner)
 	}
 }
 

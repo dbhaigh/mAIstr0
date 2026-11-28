@@ -7,7 +7,31 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/maistr0/maistr0/internal/discovery"
 )
+
+type statusHealthDiscovery struct{}
+
+func (statusHealthDiscovery) Snapshot() []discovery.Peer    { return nil }
+func (statusHealthDiscovery) WaitReady(time.Duration) error { return nil }
+func (statusHealthDiscovery) Health() discovery.ListenerHealth {
+	return discovery.ListenerHealth{Bound: true, Failures: 3}
+}
+
+func TestSystemStatusIncludesDiscoveryListenerHealth(t *testing.T) {
+	srv := newTestServer(t)
+	srv.election.discovery = statusHealthDiscovery{}
+	response := httptest.NewRecorder()
+	srv.Mux().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if got := response.Header().Get(discovery.ListenerStateHeader); got != "bound" {
+		t.Fatalf("listener state = %q", got)
+	}
+	if got := response.Header().Get(discovery.ListenerFailuresHeader); got != "3" {
+		t.Fatalf("listener failures = %q", got)
+	}
+}
 
 func TestSystemStatusContract(t *testing.T) {
 	srv := newTestServer(t)

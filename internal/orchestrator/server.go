@@ -73,9 +73,11 @@ type Server struct {
 	modelCache         modelInventoryCache
 	modelPageCache     modelPageCache
 	identityPath       string
+	protectedIdentity  bool
 	identity           *peeridentity.Identity
 	orchestratorEpoch  string
 	advertiseAddr      string
+	automaticAddress   bool
 	localNodeDashboard string
 	mode               string
 	syncMaxBytes       int64
@@ -156,7 +158,7 @@ func NewWithMemoryAndHarness(memoryPath, harnessName string) (*Server, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	srv, err := newWithMemoryHarnessAndConcurrency(cfg.MemoryPath, cfg.Harness, cfg.MaxConcurrentDispatches,
+	srv, err := newWithMemoryHarnessAndConcurrency(cfg.MemoryPath, cfg.Harness, cfg.OrchestratorID, cfg.MaxConcurrentDispatches,
 		time.Duration(cfg.DispatchTimeoutSeconds)*time.Second, cfg.Mode,
 		cfg.SyncMaxBytes, time.Duration(cfg.SyncTimeoutSeconds)*time.Second, cfg.ShardedModels)
 	if err != nil {
@@ -334,13 +336,14 @@ func NewWithConfigAndBackends(cfg config.OrchestratorConfig, additional ...agent
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	srv, err := newWithMemoryHarnessAndConcurrency(cfg.MemoryPath, cfg.Harness, cfg.MaxConcurrentDispatches,
+	srv, err := newWithMemoryHarnessAndConcurrency(cfg.MemoryPath, cfg.Harness, cfg.OrchestratorID, cfg.MaxConcurrentDispatches,
 		time.Duration(cfg.DispatchTimeoutSeconds)*time.Second, cfg.Mode,
 		cfg.SyncMaxBytes, time.Duration(cfg.SyncTimeoutSeconds)*time.Second, cfg.ShardedModels, additional...)
 	if err != nil {
 		return nil, err
 	}
 	srv.dispatcher.configureSpeculativeHedging(cfg.SpeculativeHedgingEnabled, cfg.MaxConcurrentHedges)
+	srv.protectedIdentity = cfg.ProtectedIdentity
 	srv.configureRouter(cfg)
 	return srv, nil
 }
@@ -353,7 +356,7 @@ func (s *Server) configureRouter(cfg config.OrchestratorConfig) {
 }
 
 func newWithMemoryHarnessAndConcurrency(
-	memoryPath, harnessName string,
+	memoryPath, harnessName, configuredID string,
 	dispatchLimit int,
 	dispatchTimeout time.Duration,
 	mode string,
@@ -373,7 +376,10 @@ func newWithMemoryHarnessAndConcurrency(
 		dispatchTimeout = time.Duration(config.DefaultDispatchTimeoutSeconds) * time.Second
 	}
 	disp := httpx.NewClient(httpx.ClientOptions{Timeout: dispatchTimeout})
-	selfID := "orchestrator-" + discovery.OutboundIP()
+	selfID := configuredID
+	if selfID == "" {
+		selfID = "orchestrator-" + discovery.OutboundIP()
+	}
 	pipelineDataPath := memoryPath
 	if pipelineDataPath == "" {
 		pipelineDataPath = memory.DefaultPath(selfID)
@@ -799,7 +805,11 @@ func (s *Server) Run(listenAddr string) error {
 
 func (s *Server) run(ctx context.Context, listenAddr string) error {
 	if s.advertiseAddr == "" {
-		if err := s.SetAdvertiseAddress("https://" + discovery.OutboundIP() + portSuffix(listenAddr)); err != nil {
+		address, err := discovery.DefaultAdvertisedAddress(listenAddr)
+		if err != nil {
+			return fmt.Errorf("orchestrator: configure pairing address: %w", err)
+		}
+		if err := s.SetAutomaticAdvertiseAddress(address); err != nil {
 			return fmt.Errorf("orchestrator: configure pairing address: %w", err)
 		}
 	}
@@ -814,7 +824,7 @@ func (s *Server) run(ctx context.Context, listenAddr string) error {
 	s.background.Go(s.healthSweepLoop)
 	s.background.Go(s.leaderLogLoop)
 	s.background.Go(s.syncer.taskHistorySyncLoop)
-	if err := s.electionPort().startBeacon(ctx, listenAddr); err != nil {
+	if err := s.electionPort().startBeacon(ctx, listenAddr, s.advertiseAddr, s.automaticAddress); err != nil {
 		return fmt.Errorf("orchestrator: start cluster discovery: %w", err)
 	}
 	s.background.Go(func(ctx context.Context) {

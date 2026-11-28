@@ -42,6 +42,13 @@ type pairingJoinResponse struct {
 }
 
 func (s *Server) handleSystemStatus(w http.ResponseWriter, _ *http.Request) {
+	if s.election != nil {
+		if listener, ok := s.election.discovery.(interface {
+			Health() discovery.ListenerHealth
+		}); ok {
+			listener.Health().SetHeaders(w.Header())
+		}
+	}
 	persistence := memory.AvailabilityFor(s.mem != nil)
 	status := map[string]any{
 		"role":        "orchestrator",

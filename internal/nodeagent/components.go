@@ -22,11 +22,12 @@ import (
 )
 
 type agentState struct {
-	// mu protects config and peer membership. Runtime model selection belongs to engineComponent.
+	// mu protects config, automatic advertisement mode, and peer membership. Runtime model selection belongs to engineComponent.
 	// It is a leaf lock: copy state under it, then release before touching other components or doing I/O.
-	mu    sync.Mutex
-	cfg   config.NodeConfig
-	peers []cluster.NodeStatus
+	mu               sync.Mutex
+	cfg              config.NodeConfig
+	automaticAddress bool
+	peers            []cluster.NodeStatus
 }
 
 type engineComponent struct {
@@ -94,12 +95,14 @@ type orchestratorLink struct {
 	streamClient      *http.Client
 	configState       interface {
 		configSnapshot() config.NodeConfig
+		advertisementConfig() (config.NodeConfig, bool)
 		clearPairingPIN()
 	}
 	trust interface {
 		Initialized() bool
 		CertificatePEM() string
 		BootstrapTransport() *http.Transport
+		ClientTransportForID(string) (*http.Transport, error)
 		BootstrapTransportForID(string) *http.Transport
 		BootstrapTransportForLANID(string) *http.Transport
 		BootstrapTransportForFingerprint(string, string) *http.Transport
@@ -111,6 +114,8 @@ type orchestratorLink struct {
 		RemovePeer(string) error
 		IsTrustedID(string) bool
 		IsTrustedOrchestratorID(string) bool
+		TrustedOrchestratorAt(string) (string, error)
+		HasTrustedOrchestrator() bool
 		StorePendingRejoinTicket(peeridentity.PendingRejoinTicket) error
 		PendingRejoinTicket(string, time.Time) (peeridentity.PendingRejoinTicket, bool, error)
 		ClearPendingRejoinTicket(string, string) error
@@ -135,11 +140,12 @@ type orchestratorLink struct {
 	statusUpdates       chan struct{}
 	reportUpgradeStatus func(cluster.UpgradeStatus)
 	// orchMu protects orchestrator identity/address and the cached cluster pairing policy; it is not nested with joinedMu or pairingInviteMu.
-	orchMu                sync.RWMutex
-	orchestratorAddr      string
-	orchestratorID        string
-	localOrchestratorID   string
-	electionCandidateAddr string
+	orchMu                      sync.RWMutex
+	orchestratorAddr            string
+	orchestratorID              string
+	localOrchestratorID         string
+	electionCandidateAddr       string
+	electionCandidateListenAddr string
 	// joinedMu protects registration state and is not held across registration or network calls.
 	joinedMu sync.Mutex
 	joined   bool
@@ -203,6 +209,12 @@ func (s *agentState) configSnapshot() config.NodeConfig {
 	return s.cfg
 }
 
+func (s *agentState) advertisementConfig() (config.NodeConfig, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg, s.automaticAddress
+}
+
 func (s *agentState) clearPairingPIN() {
 	s.mu.Lock()
 	s.cfg.PairingPIN = ""
@@ -246,6 +258,7 @@ func newOrchestratorLink(
 		Initialized() bool
 		CertificatePEM() string
 		BootstrapTransport() *http.Transport
+		ClientTransportForID(string) (*http.Transport, error)
 		BootstrapTransportForID(string) *http.Transport
 		BootstrapTransportForLANID(string) *http.Transport
 		BootstrapTransportForFingerprint(string, string) *http.Transport
@@ -257,6 +270,8 @@ func newOrchestratorLink(
 		RemovePeer(string) error
 		IsTrustedID(string) bool
 		IsTrustedOrchestratorID(string) bool
+		TrustedOrchestratorAt(string) (string, error)
+		HasTrustedOrchestrator() bool
 		StorePendingRejoinTicket(peeridentity.PendingRejoinTicket) error
 		PendingRejoinTicket(string, time.Time) (peeridentity.PendingRejoinTicket, bool, error)
 		ClearPendingRejoinTicket(string, string) error
@@ -289,8 +304,8 @@ func newOrchestratorLink(
 	link.heartbeat = newHeartbeatMonitor(
 		link.getOrchestratorAddr,
 		link.heartbeatOrchestratorID,
-		func(ctx context.Context, address string) error {
-			return statusProbe(link.peerClient)(ctx, address)
+		func(ctx context.Context, address, id string) error {
+			return authenticatedStatusProbe(ctx, address, id, link.trust.ClientTransportForID)
 		},
 		func(id string) {
 			if id != "" && link.discoveryListener != nil {

@@ -6,6 +6,8 @@
   "required": ["listen_addr", "harness", "max_concurrent_dispatches", "dispatch_timeout_seconds", "discovery_enabled", "auto_open_browser", "tray_mode", "memory_path"],
   "properties": {
     "listen_addr": {"type": "string"},
+    "orchestrator_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$", "description": "Stable, explicitly configured orchestrator identity; required when protected_identity is enabled."},
+    "protected_identity": {"type": "boolean", "default": false, "description": "Use a stable identity stored in the current account's native credential store; existing identities require explicit migration."},
     "log_level": {"type": "string", "enum": ["debug", "info", "warn", "error"], "default": "info"},
     "mode": {"type": "string", "enum": ["full", "minimal"]},
     "harness": {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$", "default": "pi", "description": "Registered agent backend name; an unavailable optional backend does not prevent startup."},
@@ -30,5 +32,11 @@
     "tray_mode": {"type": "string", "enum": ["taskbar", "hidden"]},
     "memory_path": {"type": "string"}
   },
+  "allOf": [
+    {
+      "if": {"required": ["protected_identity"], "properties": {"protected_identity": {"const": true}}},
+      "then": {"required": ["orchestrator_id"]}
+    }
+  ],
   "additionalProperties": true
 }

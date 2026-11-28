@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -20,8 +21,133 @@ import (
 	"time"
 
 	"github.com/maistr0/maistr0/internal/config"
+	"github.com/maistr0/maistr0/internal/nodeagent"
+	"github.com/maistr0/maistr0/internal/peeridentity"
 	"github.com/maistr0/maistr0/internal/selfupdate"
+	"github.com/zalando/go-keyring"
 )
+
+func TestProtectedControllerSharesIdentityAndReloadsTrust(t *testing.T) {
+	const helper = "MAISTR0_TEST_PROTECTED_CONTROLLER"
+	if os.Getenv(helper) != "1" {
+		command := exec.Command(os.Args[0], "-test.run=^TestProtectedControllerSharesIdentityAndReloadsTrust$")
+		command.Env = append(os.Environ(), helper+"=1")
+		if output, err := command.CombinedOutput(); err != nil {
+			t.Fatalf("protected controller helper failed: %v\n%s", err, output)
+		}
+		return
+	}
+	keyring.MockInit()
+	directory := t.TempDir()
+	cfg := config.DefaultNodeConfig()
+	cfg.NodeID = "protected-worker"
+	cfg.MemoryPath = filepath.Join(directory, "node.db")
+	cfg.AdvertiseAddr = "https://127.0.0.1:7451"
+	cfg.ProtectedIdentity = true
+	configPath := filepath.Join(directory, "node.json")
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	controller, err := newController(Options{
+		ExecutablePath: os.Args[0], NodeConfigPath: configPath,
+		RuntimeSettingsPath: filepath.Join(directory, "runtime.json"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := nodeagent.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := worker.Close(); err != nil {
+			t.Errorf("close worker: %v", err)
+		}
+	})
+	if err := worker.InitializeIdentity(); err != nil {
+		t.Fatal(err)
+	}
+	if worker.ClusterIdentity().CertificatePEM() != controller.identity.CertificatePEM() {
+		t.Fatal("controller and child did not load the same protected certificate")
+	}
+
+	orchestrator, err := peeridentity.Open(filepath.Join(directory, "orchestrator.identity"), "leader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode([]byte(orchestrator.CertificatePEM()))
+	if block == nil {
+		t.Fatal("orchestrator certificate is not PEM")
+	}
+	certificate, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"orchestrator_id":"leader"}`))
+	}))
+	defer authority.Close()
+	controller.localNodeURL = authority.URL
+	controller.child = &childProcess{}
+	handler := controller.authorizedHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	request := httptest.NewRequest(http.MethodGet, "/api/service/status", nil)
+	request.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{certificate}}
+	check := func(want int) {
+		t.Helper()
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != want {
+			t.Fatalf("controller status = %d, want %d: %s", response.Code, want, response.Body.String())
+		}
+	}
+	check(http.StatusForbidden)
+	if err := worker.ClusterIdentity().TrustPeerDetails(orchestrator.ID(), orchestrator.CertificatePEM(), "orchestrator", "https://127.0.0.1:7450"); err != nil {
+		t.Fatal(err)
+	}
+	check(http.StatusNoContent)
+	if err := worker.ClusterIdentity().RemovePeer(orchestrator.ID()); err != nil {
+		t.Fatal(err)
+	}
+	check(http.StatusForbidden)
+
+	cfg.ProtectedIdentity = false
+	raw, err = json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := controller.startChild(); err == nil || !strings.Contains(err.Error(), "identity protection changed") {
+		t.Fatalf("child accepted a changed identity mode: %v", err)
+	}
+}
+
+func TestProtectedControllerRejectsAmbiguousCombinedMemoryOverride(t *testing.T) {
+	directory := t.TempDir()
+	configPath := filepath.Join(directory, "node.json")
+	if err := os.WriteFile(configPath, []byte(`{"node_id":"worker","protected_identity":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runtimePath := filepath.Join(directory, "runtime.json")
+	if err := config.SaveRuntimeSettings(runtimePath, config.RuntimeSettings{
+		Role: stringValue("auto"), MemoryPath: stringValue(filepath.Join(directory, "memory.db")),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := newController(Options{
+		ExecutablePath: os.Args[0], NodeConfigPath: configPath, RuntimeSettingsPath: runtimePath,
+	})
+	if err == nil || !strings.Contains(err.Error(), "separate node and orchestrator config memory paths") {
+		t.Fatalf("ambiguous protected memory override error = %v", err)
+	}
+}
 
 func TestChildArgsApplyPersistedRuntimeSettings(t *testing.T) {
 	settings := config.RuntimeSettings{

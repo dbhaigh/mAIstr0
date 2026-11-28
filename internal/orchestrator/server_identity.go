@@ -25,6 +25,17 @@ func (s *Server) SetAdvertiseAddress(address string) error {
 		return errors.New("orchestrator advertised address must be an https URL without user information")
 	}
 	s.advertiseAddr = "https://" + parsed.Host
+	s.automaticAddress = false
+	return nil
+}
+
+// SetAutomaticAdvertiseAddress allows the default address to be adapted to
+// each interface when discovery broadcasts are sent.
+func (s *Server) SetAutomaticAdvertiseAddress(address string) error {
+	if err := s.SetAdvertiseAddress(address); err != nil {
+		return err
+	}
+	s.automaticAddress = true
 	return nil
 }
 
@@ -62,7 +73,7 @@ func (s *Server) InitializeIdentity() error {
 	if s.identity != nil {
 		return nil
 	}
-	identity, err := peeridentity.Open(s.identityPath, s.SelfID())
+	identity, err := peeridentity.OpenConfigured(s.identityPath, s.SelfID(), s.protectedIdentity)
 	if err != nil {
 		return err
 	}
@@ -92,6 +103,9 @@ func (s *Server) InitializeIdentity() error {
 func (s *Server) UseIdentity(identity *peeridentity.Identity) error {
 	if identity == nil || identity.ID() == "" {
 		return errors.New("orchestrator identity is required")
+	}
+	if s.protectedIdentity && !identity.IsProtected() {
+		return errors.New("promoted orchestrator requires a protected node identity")
 	}
 	if s.identity != nil {
 		return errors.New("orchestrator identity is already initialized")

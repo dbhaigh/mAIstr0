@@ -331,10 +331,10 @@ func writePrivateFile(path string, data []byte) error {
 	tempPath := file.Name()
 	defer func() { _ = os.Remove(tempPath) }()
 	if err := file.Chmod(0o600); err != nil {
-		return errors.Join(fmt.Errorf("restrict pending file mode: %w", err), file.Close())
+		return errors.Join(fmt.Errorf("restrict private file mode: %w", err), file.Close())
 	}
 	if err := fileguard.RestrictToCurrentUser(tempPath); err != nil {
-		return errors.Join(fmt.Errorf("restrict pending file ACL: %w", err), file.Close())
+		return errors.Join(fmt.Errorf("restrict private file ACL: %w", err), file.Close())
 	}
 	_, writeErr := file.Write(data)
 	if writeErr == nil {
@@ -345,13 +345,13 @@ func writePrivateFile(path string, data []byte) error {
 		return err
 	}
 	if err := os.Rename(tempPath, path); err != nil {
-		return fmt.Errorf("replace pending file: %w", err)
+		return fmt.Errorf("replace private file: %w", err)
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
-		return fmt.Errorf("restrict pending file mode: %w", err)
+		return fmt.Errorf("restrict private file mode: %w", err)
 	}
 	if err := fileguard.RestrictToCurrentUser(path); err != nil {
-		return fmt.Errorf("restrict pending file ACL: %w", err)
+		return fmt.Errorf("restrict private file ACL: %w", err)
 	}
 	return nil
 }

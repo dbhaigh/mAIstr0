@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
@@ -185,7 +186,7 @@ func TestFailoverCoordinatorCloseFencesLaterPromotion(t *testing.T) {
 		{
 			name: "promote after Close is refused",
 			check: func(t *testing.T, f *failoverCoordinator) {
-				if err := f.promote("https://self:7450", closedFailoverIdentity{}, "failed"); !errors.Is(err, errFailoverClosed) {
+				if err := f.promote(context.Background(), "https://self:7450", closedFailoverIdentity{}, "failed", "https://failed:7450"); !errors.Is(err, errFailoverClosed) {
 					t.Fatalf("promote() = %v, want errFailoverClosed", err)
 				}
 				f.mu.Lock()

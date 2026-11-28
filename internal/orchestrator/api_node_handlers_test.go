@@ -12,6 +12,7 @@ import (
 
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/httpx"
+	"github.com/maistr0/maistr0/internal/peeridentity"
 )
 
 func serveNodeHandlerRequest(srv *Server, method, path, body string) *httptest.ResponseRecorder {
@@ -60,6 +61,49 @@ func TestNodeRegistrationAndEjectEdgeCases(t *testing.T) {
 	srv.handleEject(missingID, httptest.NewRequest(http.MethodPost, "/api/nodes/eject", nil))
 	if missingID.Code != http.StatusBadRequest {
 		t.Fatalf("eject without a path ID returned %d, want %d", missingID.Code, http.StatusBadRequest)
+	}
+}
+
+func TestRemoteRegistrationRequiresMatchingClientIdentity(t *testing.T) {
+	fixture := newTrustFixture(t)
+	worker := trustNode(t, "register-worker")
+	other := trustNode(t, "register-other")
+	for _, peer := range []*peeridentity.Identity{worker, other} {
+		if err := fixture.identity.TrustPeerDetails(peer.ID(), peer.CertificatePEM(), "node", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := httptest.NewUnstartedServer(fixture.identity.RequireTrustedPeer(fixture.srv.Mux()))
+	server.TLS = fixture.identity.ServerTLSConfig()
+	server.StartTLS()
+	defer server.Close()
+	if err := worker.TrustPeerDetails(fixture.identity.ID(), fixture.identity.CertificatePEM(), "orchestrator", server.URL); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: worker.ClientTransport()}
+	defer client.CloseIdleConnections()
+	register := func(id string) int {
+		t.Helper()
+		body, err := json.Marshal(cluster.NodeStatus{ID: id, Address: "https://worker:7451"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := client.Post(server.URL+"/api/nodes/register", "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		return response.StatusCode
+	}
+
+	if status := register(other.ID()); status != http.StatusForbidden {
+		t.Fatalf("mismatched registration returned %d", status)
+	}
+	if _, ok := fixture.srv.registry.Get(other.ID()); ok {
+		t.Fatal("mismatched client registered another node")
+	}
+	if status := register(worker.ID()); status != http.StatusNoContent {
+		t.Fatalf("matching registration returned %d", status)
 	}
 }
 

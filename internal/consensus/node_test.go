@@ -2,14 +2,174 @@ package consensus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/hashicorp/raft"
 )
+
+type delayedApplyFSM struct {
+	*stateMachine
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (f *delayedApplyFSM) Apply(entry *raft.Log) interface{} {
+	if entry.Type == raft.LogCommand {
+		close(f.entered)
+		<-f.release
+	}
+	return f.stateMachine.Apply(entry)
+}
+
+type resultFuture struct{ err error }
+
+func (f resultFuture) Error() error { return f.err }
+
+type blockedAppendTransport struct {
+	*raft.InmemTransport
+	block atomic.Bool
+}
+
+func (t *blockedAppendTransport) AppendEntriesPipeline(raft.ServerID, raft.ServerAddress) (raft.AppendPipeline, error) {
+	return nil, raft.ErrPipelineReplicationNotSupported
+}
+
+func (t *blockedAppendTransport) AppendEntries(id raft.ServerID, address raft.ServerAddress, request *raft.AppendEntriesRequest, response *raft.AppendEntriesResponse) error {
+	if t.block.Load() && len(request.Entries) > 0 {
+		return errors.New("test: replication blocked")
+	}
+	return t.InmemTransport.AppendEntries(id, address, request, response)
+}
+
+func TestReadWaitsForCommittedFSMApplication(t *testing.T) {
+	cfg := raft.DefaultConfig()
+	cfg.LocalID = "read-test"
+	cfg.LogOutput = io.Discard
+	cfg.HeartbeatTimeout = 100 * time.Millisecond
+	cfg.ElectionTimeout = 100 * time.Millisecond
+	cfg.LeaderLeaseTimeout = 50 * time.Millisecond
+	cfg.CommitTimeout = 10 * time.Millisecond
+	store := raft.NewInmemStore()
+	snapshots := raft.NewInmemSnapshotStore()
+	_, transport := raft.NewInmemTransport("read-test")
+	fsm := &delayedApplyFSM{
+		stateMachine: newStateMachine(),
+		entered:      make(chan struct{}),
+		release:      make(chan struct{}),
+	}
+	raw, err := raft.NewRaft(cfg, fsm, store, store, snapshots, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := raw.Shutdown().Error(); err != nil {
+			t.Errorf("shut down Raft: %v", err)
+		}
+		if err := transport.Close(); err != nil {
+			t.Errorf("close transport: %v", err)
+		}
+	})
+	if err := raw.BootstrapCluster(raft.Configuration{Servers: []raft.Server{{
+		ID: cfg.LocalID, Address: "read-test", Suffrage: raft.Voter,
+	}}}).Error(); err != nil {
+		t.Fatal(err)
+	}
+	node := &Node{id: cfg.LocalID, raft: raw, fsm: fsm.stateMachine, enqueueTimeout: time.Second}
+	waitForNodeLeader(t, node)
+	applyDone := make(chan error, 1)
+	go func() {
+		_, err := node.Apply(context.Background(), Mutation{
+			OperationID: "write-before-read", Kind: MutationPut, Key: "task", Value: []byte("committed"),
+		})
+		applyDone <- err
+	}()
+	select {
+	case <-fsm.entered:
+	case <-time.After(5 * time.Second):
+		close(fsm.release)
+		t.Fatal("committed mutation did not reach the FSM")
+	}
+	readDone := make(chan error, 1)
+	go func() {
+		value, found, err := node.Read(context.Background(), "task")
+		if err == nil && (!found || string(value) != "committed") {
+			err = fmt.Errorf("read returned %q, present %t", value, found)
+		}
+		readDone <- err
+	}()
+	select {
+	case err := <-readDone:
+		close(fsm.release)
+		t.Fatalf("read completed before the committed mutation was applied: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(fsm.release)
+	select {
+	case err := <-applyDone:
+		if err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("mutation did not finish")
+	}
+	select {
+	case err := <-readDone:
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("read did not finish after FSM application")
+	}
+}
+
+func TestSubmittedLeadershipLossHasUnknownOutcome(t *testing.T) {
+	for _, cause := range []error{raft.ErrLeadershipLost, raft.ErrRaftShutdown} {
+		err := waitFuture(context.Background(), resultFuture{err: cause}, true)
+		if !errors.Is(err, ErrOutcomeUnknown) || !errors.Is(err, cause) {
+			t.Fatalf("submitted future error = %v, want unknown outcome wrapping %v", err, cause)
+		}
+		if err := waitFuture(context.Background(), resultFuture{err: cause}, false); errors.Is(err, ErrOutcomeUnknown) {
+			t.Fatalf("read-only future incorrectly reported unknown outcome: %v", err)
+		}
+	}
+	err := waitFuture(context.Background(), resultFuture{err: raft.ErrNotLeader}, true)
+	if !errors.Is(err, ErrNotLeader) || errors.Is(err, ErrOutcomeUnknown) {
+		t.Fatalf("rejected future error = %v", err)
+	}
+}
+
+func TestCommittedChangesReportFSMPersistenceFailure(t *testing.T) {
+	for _, membership := range []bool{false, true} {
+		t.Run(fmt.Sprintf("membership=%t", membership), func(t *testing.T) {
+			nodes, _, addresses := startTestCluster(t, 2)
+			leader := waitForClusterLeader(t, nodes)
+			if _, _, err := leader.committedConfiguration(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			persistenceErr := errors.New("test: applied index persistence failed")
+			leader.fsm.persistAppliedIndex = func(uint64) error { return persistenceErr }
+			var err error
+			if membership {
+				err = leader.AddVoter(context.Background(), nodes[1].ID(), string(addresses[1]))
+			} else {
+				_, err = leader.Apply(context.Background(), Mutation{
+					OperationID: "operation", Kind: MutationPut, Key: "key", Value: []byte("value"),
+				})
+			}
+			if !errors.Is(err, ErrOutcomeUnknown) || !errors.Is(err, persistenceErr) {
+				t.Fatalf("committed change error = %v, want unknown outcome and persistence failure", err)
+			}
+		})
+	}
+}
 
 func TestSingleNodeMutationSurvivesRestart(t *testing.T) {
 	directory := t.TempDir()
@@ -42,6 +202,12 @@ func TestSingleNodeMutationSurvivesRestart(t *testing.T) {
 	}
 	if !retry.Duplicate || retry.Index != result.Index {
 		t.Fatalf("retry result = %+v, want duplicate of %+v", retry, result)
+	}
+	_, err = node.Apply(context.Background(), Mutation{
+		OperationID: "task-create-1", Kind: MutationPut, Key: "task/1", Value: []byte("different"),
+	})
+	if !errors.Is(err, ErrOperationIDReuse) {
+		t.Fatalf("conflicting retry error = %v, want %v", err, ErrOperationIDReuse)
 	}
 	appliedIndex, err := node.store.GetAppliedIndex()
 	if err != nil {
@@ -134,6 +300,494 @@ func TestSingleNodeMutationSurvivesRestart(t *testing.T) {
 	}
 }
 
+func TestOpenRefusesBootstrapAfterRaftStoreLoss(t *testing.T) {
+	directory := t.TempDir()
+	address := raft.ServerAddress("lost-store")
+	_, transport := raft.NewInmemTransport(address)
+	node, err := Open(testConfig("lost-store", address, directory, transport, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForNodeLeader(t, node)
+	if _, err := node.Apply(context.Background(), Mutation{
+		OperationID: "before-store-loss", Kind: MutationPut, Key: "task/1", Value: []byte("committed"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := node.raft.Snapshot().Error(); err != nil {
+		t.Fatal(err)
+	}
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
+	}
+	storePath := filepath.Join(directory, "raft.db")
+	if err := os.Rename(storePath, filepath.Join(directory, "saved-raft.db")); err != nil {
+		t.Fatal(err)
+	}
+
+	_, replacementTransport := raft.NewInmemTransport(address)
+	replacement, err := Open(testConfig("lost-store", address, directory, replacementTransport, true))
+	if replacement != nil {
+		_ = replacement.Close()
+	} else {
+		_ = replacementTransport.Close()
+	}
+	if !errors.Is(err, ErrRaftRecoveryRequired) {
+		t.Fatalf("opening with a missing Raft store returned %v, want explicit recovery", err)
+	}
+	if _, err := os.Stat(storePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing Raft store was recreated: %v", err)
+	}
+}
+
+func TestOpenRefusesMissingIdentityWithExistingRaftState(t *testing.T) {
+	directory := t.TempDir()
+	address := raft.ServerAddress("lost-identity")
+	_, transport := raft.NewInmemTransport(address)
+	node, err := Open(testConfig("lost-identity", address, directory, transport, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForNodeLeader(t, node)
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
+	}
+	identityPath := filepath.Join(directory, "cluster-identity.json")
+	if err := os.Rename(identityPath, filepath.Join(directory, "saved-identity.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	_, replacementTransport := raft.NewInmemTransport(address)
+	replacement, err := Open(testConfig("lost-identity", address, directory, replacementTransport, true))
+	if replacement != nil {
+		_ = replacement.Close()
+	} else {
+		_ = replacementTransport.Close()
+	}
+	if !errors.Is(err, ErrRaftRecoveryRequired) {
+		t.Fatalf("opening with a missing identity returned %v, want explicit recovery", err)
+	}
+	if _, err := os.Stat(identityPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing cluster identity was recreated: %v", err)
+	}
+}
+
+func TestOpenDoesNotInitializeEmptyReplacementRaftStore(t *testing.T) {
+	directory := t.TempDir()
+	address := raft.ServerAddress("empty-store")
+	_, transport := raft.NewInmemTransport(address)
+	node, err := Open(testConfig("empty-store", address, directory, transport, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForNodeLeader(t, node)
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
+	}
+	storePath := filepath.Join(directory, "raft.db")
+	if err := os.Rename(storePath, filepath.Join(directory, "saved-raft.db")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(storePath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, replacementTransport := raft.NewInmemTransport(address)
+	replacement, err := Open(testConfig("empty-store", address, directory, replacementTransport, true))
+	if replacement != nil {
+		_ = replacement.Close()
+	} else {
+		_ = replacementTransport.Close()
+	}
+	if !errors.Is(err, ErrRaftRecoveryRequired) {
+		t.Fatalf("opening an empty replacement store returned %v, want explicit recovery", err)
+	}
+	info, err := os.Stat(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != 0 {
+		t.Fatalf("empty replacement store was modified to %d bytes", info.Size())
+	}
+}
+
+func TestOpenRefusesRaftStoreFromAnotherInitialization(t *testing.T) {
+	address := raft.ServerAddress("same-node")
+	directories := []string{t.TempDir(), t.TempDir()}
+	for _, directory := range directories {
+		_, transport := raft.NewInmemTransport(address)
+		node, err := Open(testConfig("same-node", address, directory, transport, true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		waitForNodeLeader(t, node)
+		if err := node.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	storePath := filepath.Join(directories[0], "raft.db")
+	if err := os.Rename(storePath, filepath.Join(directories[0], "saved-raft.db")); err != nil {
+		t.Fatal(err)
+	}
+	otherStore, err := os.ReadFile(filepath.Join(directories[1], "raft.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(storePath, otherStore, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, transport := raft.NewInmemTransport(address)
+	node, err := Open(testConfig("same-node", address, directories[0], transport, true))
+	if node != nil {
+		_ = node.Close()
+	} else {
+		_ = transport.Close()
+	}
+	if !errors.Is(err, ErrRaftRecoveryRequired) {
+		t.Fatalf("opening a different Raft store returned %v, want explicit recovery", err)
+	}
+}
+
+func TestOpenRefusesInterruptedRaftInitialization(t *testing.T) {
+	for _, bindFile := range []bool{false, true} {
+		t.Run(fmt.Sprintf("identity-bound=%t", bindFile), func(t *testing.T) {
+			directory := t.TempDir()
+			identityPath := filepath.Join(directory, "cluster-identity.json")
+			identity, err := LoadOrCreateIdentity(identityPath, "pending", "test-cluster", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := openBoltStore(filepath.Join(directory, "raft.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.SetStoreIdentity("pending-store"); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if bindFile {
+				if err := bindIdentityFileToRaftStore(identityPath, identity, "pending-store"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			address := raft.ServerAddress("pending")
+			_, transport := raft.NewInmemTransport(address)
+			node, err := Open(testConfig("pending", address, directory, transport, true))
+			if node != nil {
+				_ = node.Close()
+			} else {
+				_ = transport.Close()
+			}
+			if !errors.Is(err, ErrRaftRecoveryRequired) {
+				t.Fatalf("opening interrupted initialization returned %v, want explicit recovery", err)
+			}
+		})
+	}
+}
+
+func TestOpenRefusesUnboundLegacyConsensusIdentity(t *testing.T) {
+	directory := t.TempDir()
+	identityPath := filepath.Join(directory, "cluster-identity.json")
+	if err := os.WriteFile(identityPath, []byte(`{"cluster_id":"test-cluster","node_id":"legacy"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	address := raft.ServerAddress("legacy")
+	_, transport := raft.NewInmemTransport(address)
+	node, err := Open(testConfig("legacy", address, directory, transport, true))
+	if node != nil {
+		_ = node.Close()
+	} else {
+		_ = transport.Close()
+	}
+	if !errors.Is(err, ErrRaftRecoveryRequired) {
+		t.Fatalf("opening an unbound legacy identity returned %v, want explicit recovery", err)
+	}
+	if _, err := os.Stat(filepath.Join(directory, "raft.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("created a Raft store for an unbound identity: %v", err)
+	}
+}
+
+func TestOpenRejectsCorruptAppliedRaftCommand(t *testing.T) {
+	directory := t.TempDir()
+	address := raft.ServerAddress("corrupt")
+	_, transport := raft.NewInmemTransport(address)
+	node, err := Open(testConfig("corrupt", address, directory, transport, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForNodeLeader(t, node)
+	result, err := node.Apply(context.Background(), Mutation{
+		OperationID: "committed", Kind: MutationPut, Key: "task/1", Value: []byte("pending"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openBoltStore(filepath.Join(directory, "raft.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entry raft.Log
+	if err := store.GetLog(result.Index, &entry); err != nil {
+		t.Fatal(err)
+	}
+	entry.Data = []byte("{")
+	if err := store.StoreLog(&entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, restartedTransport := raft.NewInmemTransport(address)
+	restarted, err := Open(testConfig("corrupt", address, directory, restartedTransport, true))
+	if restarted != nil {
+		_ = restarted.Close()
+	} else {
+		_ = restartedTransport.Close()
+	}
+	if err == nil {
+		t.Fatal("started after silently skipping a corrupt applied Raft command")
+	}
+}
+
+func TestOpenRejectsCorruptAppliedRaftConfiguration(t *testing.T) {
+	directory := t.TempDir()
+	address := raft.ServerAddress("corrupt-configuration")
+	node := openSingleFenceNode(t, directory, string(address))
+	t.Cleanup(func() { _ = node.Close() })
+	_, configurationIndex, err := node.committedConfiguration(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openBoltStore(filepath.Join(directory, "raft.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entry raft.Log
+	if err := store.GetLog(configurationIndex, &entry); err != nil {
+		t.Fatal(err)
+	}
+	entry.Data = []byte{0xc1}
+	if err := store.StoreLog(&entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, restartedTransport := raft.NewInmemTransport(address)
+	restarted, err := Open(testConfig(string(address), address, directory, restartedTransport, true))
+	if restarted != nil {
+		_ = restarted.Close()
+	} else {
+		_ = restartedTransport.Close()
+	}
+	if !errors.Is(err, ErrRaftRecoveryRequired) {
+		t.Fatalf("opening with corrupt committed configuration: %v, want explicit recovery", err)
+	}
+}
+
+func TestOpenRejectsMissingAppliedRaftCommand(t *testing.T) {
+	directory := t.TempDir()
+	address := raft.ServerAddress("missing-command")
+	_, transport := raft.NewInmemTransport(address)
+	node, err := Open(testConfig("missing-command", address, directory, transport, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForNodeLeader(t, node)
+	result, err := node.Apply(context.Background(), Mutation{
+		OperationID: "committed", Kind: MutationPut, Key: "task/1", Value: []byte("pending"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openBoltStore(filepath.Join(directory, "raft.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteRange(result.Index, result.Index); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, restartedTransport := raft.NewInmemTransport(address)
+	restarted, err := Open(testConfig("missing-command", address, directory, restartedTransport, true))
+	if restarted != nil {
+		_ = restarted.Close()
+	} else {
+		_ = restartedTransport.Close()
+	}
+	if err == nil {
+		t.Fatal("started after silently skipping a missing applied Raft command")
+	}
+}
+
+func TestOpenRestoresAppliedStateFromCompactedSnapshot(t *testing.T) {
+	directory := t.TempDir()
+	address := raft.ServerAddress("compacted")
+	_, transport := raft.NewInmemTransport(address)
+	node, err := Open(testConfig("compacted", address, directory, transport, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForNodeLeader(t, node)
+	_, err = node.Apply(context.Background(), Mutation{
+		OperationID: "committed", Kind: MutationPut, Key: "task/1", Value: []byte("pending"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := node.raft.Snapshot().Error(); err != nil {
+		t.Fatal(err)
+	}
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openBoltStore(filepath.Join(directory, "raft.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lastIndex, err := store.LastIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteRange(1, lastIndex); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_, restartedTransport := raft.NewInmemTransport(address)
+	restarted, err := Open(testConfig("compacted", address, directory, restartedTransport, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := restarted.Close(); err != nil {
+			t.Errorf("close restarted node: %v", err)
+		}
+	})
+	waitForNodeLeader(t, restarted)
+	value, found, err := restarted.Read(context.Background(), "task/1")
+	if err != nil || !found || string(value) != "pending" {
+		t.Fatalf("read restored value = %q, present %t, error %v", value, found, err)
+	}
+}
+
+func TestOpenRejectsCorruptNewestSnapshotWithOlderSnapshotPresent(t *testing.T) {
+	directory := t.TempDir()
+	address := raft.ServerAddress("corrupt-newest-snapshot")
+	_, transport := raft.NewInmemTransport(address)
+	node, err := Open(testConfig(string(address), address, directory, transport, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = node.Close() })
+	waitForNodeLeader(t, node)
+	for index, value := range []string{"first", "second"} {
+		if _, err := node.Apply(context.Background(), Mutation{
+			OperationID: fmt.Sprintf("snapshot-%d", index), Kind: MutationPut, Key: "task/1", Value: []byte(value),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := node.raft.Snapshot().Error(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshots, err := raft.NewFileSnapshotStore(filepath.Join(directory, "snapshots"), 3, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := snapshots.List()
+	if err != nil || len(metadata) < 2 {
+		t.Fatalf("snapshot list = %v, error %v; want at least two snapshots", metadata, err)
+	}
+	path := filepath.Join(directory, "snapshots", "snapshots", metadata[0].ID, "state.bin")
+	if err := os.WriteFile(path, []byte("corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, restartedTransport := raft.NewInmemTransport(address)
+	restarted, err := Open(testConfig(string(address), address, directory, restartedTransport, true))
+	if restarted != nil {
+		_ = restarted.Close()
+	} else {
+		_ = restartedTransport.Close()
+	}
+	if !errors.Is(err, ErrRaftRecoveryRequired) {
+		t.Fatalf("opening with corrupt newest snapshot: %v, want explicit recovery", err)
+	}
+}
+
+func TestOpenRejectsSnapshotConfigurationMismatch(t *testing.T) {
+	directory := t.TempDir()
+	address := raft.ServerAddress("mismatched-snapshot")
+	node := openSingleFenceNode(t, directory, string(address))
+	t.Cleanup(func() { _ = node.Close() })
+	if _, err := node.Apply(context.Background(), Mutation{
+		OperationID: "snapshot-state", Kind: MutationPut, Key: "task/1", Value: []byte("pending"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := node.raft.Snapshot().Error(); err != nil {
+		t.Fatal(err)
+	}
+	if err := node.Close(); err != nil {
+		t.Fatal(err)
+	}
+	snapshots, err := raft.NewFileSnapshotStore(filepath.Join(directory, "snapshots"), 3, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed, err := snapshots.List()
+	if err != nil || len(listed) == 0 {
+		t.Fatalf("snapshot list = %v, error %v", listed, err)
+	}
+	path := filepath.Join(directory, "snapshots", "snapshots", listed[0].ID, "meta.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var metadata struct {
+		raft.SnapshotMeta
+		CRC []byte
+	}
+	if err := json.Unmarshal(raw, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	metadata.Configuration.Servers[0].Address = "different-address"
+	raw, err = json.Marshal(metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, restartedTransport := raft.NewInmemTransport(address)
+	restarted, err := Open(testConfig(string(address), address, directory, restartedTransport, true))
+	if restarted != nil {
+		_ = restarted.Close()
+	} else {
+		_ = restartedTransport.Close()
+	}
+	if !errors.Is(err, ErrRaftRecoveryRequired) {
+		t.Fatalf("opening with mismatched snapshot configuration: %v, want explicit recovery", err)
+	}
+}
+
 func TestDynamicVoterMembershipAndLastVoterProtection(t *testing.T) {
 	nodes, _, addresses := startTestCluster(t, 3)
 	leader := waitForClusterLeader(t, nodes)
@@ -172,6 +826,73 @@ func TestDynamicVoterMembershipAndLastVoterProtection(t *testing.T) {
 	waitForVoterCount(t, leader, 1)
 	if err := leader.RemoveVoter(context.Background(), leader.ID()); !errors.Is(err, ErrLastVoter) {
 		t.Fatalf("removing last voter error = %v, want %v", err, ErrLastVoter)
+	}
+}
+
+func TestMembershipReadsAndRetriesDoNotTreatPendingConfigurationAsCommitted(t *testing.T) {
+	leaderAddress, leaderInmem := raft.NewInmemTransport("leader")
+	followerAddress, followerTransport := raft.NewInmemTransport("follower")
+	leaderInmem.Connect(followerAddress, followerTransport)
+	followerTransport.Connect(leaderAddress, leaderInmem)
+	leaderTransport := &blockedAppendTransport{InmemTransport: leaderInmem}
+	leader, err := Open(testConfig("leader", leaderAddress, filepath.Join(t.TempDir(), "leader"), leaderTransport, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		leaderTransport.block.Store(false)
+		_ = leader.Close()
+	})
+	follower, err := Open(testConfig("follower", followerAddress, filepath.Join(t.TempDir(), "follower"), followerTransport, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = follower.Close() })
+	waitForNodeLeader(t, leader)
+	if err := leader.AddVoter(context.Background(), follower.ID(), string(followerAddress)); err != nil {
+		t.Fatal(err)
+	}
+	waitForVoterCount(t, leader, 2)
+
+	leaderTransport.block.Store(true)
+	pending := leader.raft.AddVoter("pending", "pending", 0, time.Second)
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		latest := leader.raft.GetConfiguration()
+		if err := latest.Error(); err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, server := range latest.Configuration().Servers {
+			found = found || server.ID == "pending"
+		}
+		if found {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("configuration change did not become pending")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	_, err = leader.Configuration(ctx)
+	cancel()
+	if err == nil {
+		t.Fatal("uncommitted voter appeared in a successful membership read")
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 250*time.Millisecond)
+	err = leader.AddVoter(ctx, "pending", "pending")
+	cancel()
+	if err == nil {
+		t.Fatal("retry reported an uncommitted voter as successfully added")
+	}
+	leaderTransport.block.Store(false)
+	ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+	err = waitFuture(ctx, pending, true)
+	cancel()
+	if err != nil {
+		t.Fatalf("commit pending voter after restoring replication: %v", err)
 	}
 }
 

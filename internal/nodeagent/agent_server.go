@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"time"
 
@@ -182,7 +183,9 @@ func (a *Agent) run(ctx context.Context) error {
 		// Announce continuously: before joining this is how the cluster finds
 		// us, and after joining it keeps us visible in every LAN panel.
 		a.orchestratorLink.background.Go(func(ctx context.Context) {
-			discovery.BeaconWithSecret(func() discovery.Announcement {
+			automaticAddress := false
+			advertiseListenAddr := ""
+			discovery.BeaconWithSecretOnInterfaces(func() discovery.Announcement {
 				if a.orchestratorLink.localOrchestratorIDValue() == cfg.NodeID {
 					return discovery.Announcement{}
 				}
@@ -191,10 +194,13 @@ func (a *Agent) run(ctx context.Context) error {
 					orchestratorID = a.getOrchestratorID()
 				}
 				role := "node"
-				peerAddr := a.configSnapshot().AdvertiseAddr
-				if candidateAddr := a.orchestratorLink.electionCandidateAddrValue(); candidateAddr != "" {
+				currentCfg, automatic := a.agentState.advertisementConfig()
+				automaticAddress, advertiseListenAddr = automatic, currentCfg.ListenAddr
+				peerAddr := currentCfg.AdvertiseAddr
+				if candidateAddr, candidateListen := a.orchestratorLink.electionCandidateAddress(); candidateAddr != "" {
 					role = "candidate"
 					peerAddr = candidateAddr
+					automaticAddress, advertiseListenAddr = true, candidateListen
 				}
 				return discovery.Announcement{
 					Role: role, ID: cfg.NodeID,
@@ -203,6 +209,11 @@ func (a *Agent) run(ctx context.Context) error {
 					Score:          cluster.SelfScore(a.hardwareSnapshot()),
 					OrchestratorID: orchestratorID,
 				}
+			}, func(ann discovery.Announcement, local net.IP) discovery.Announcement {
+				if automaticAddress {
+					ann.PeerAddr = discovery.AdvertisedAddressOnInterface(ann.PeerAddr, advertiseListenAddr, local)
+				}
+				return ann
 			}, 5*time.Second, ctx.Done(), cfg.DiscoveryHMACKey())
 		})
 	}

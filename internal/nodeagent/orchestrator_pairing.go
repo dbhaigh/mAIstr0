@@ -11,6 +11,7 @@ import (
 	"github.com/maistr0/maistr0/internal/logging"
 	"github.com/maistr0/maistr0/internal/netutil"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -33,8 +34,9 @@ func (c *orchestratorLink) pairLocal(orchestratorID, certificatePEM, address str
 }
 
 func (c *orchestratorLink) pairOrchestratorContext(ctx context.Context, candidate orchestratorCandidate) error {
+	allowSubnetAutoPair := c.trust.IsTrustedID(candidate.id) || !c.trust.HasTrustedOrchestrator()
 	return c.pairWithAddressContextAndSubnetPolicy(
-		ctx, candidate.address, candidate.id, c.configState.configSnapshot().PairingPIN, true,
+		ctx, candidate.address, candidate.id, c.configState.configSnapshot().PairingPIN, allowSubnetAutoPair,
 	)
 }
 
@@ -91,7 +93,7 @@ func (c *orchestratorLink) pairWithAddressContextAndSubnetPolicy(
 		return errors.New("node identity is not initialized")
 	}
 	autoPairOnSubnet := false
-	if allowSubnetAutoPair && expectedID != "" && !c.pairingVerificationRequired() {
+	if allowSubnetAutoPair && !c.pairingVerificationRequired() {
 		onLocalSubnet, err := netutil.URLOnLocalSubnet(address)
 		if err != nil {
 			return fmt.Errorf("check whether the orchestrator is on a local subnet: %w", err)
@@ -132,6 +134,8 @@ func (c *orchestratorLink) pairWithAddressContextAndSubnetPolicy(
 			return err
 		}
 		transport = c.trust.BootstrapTransportForFingerprint(expectedID, verifiedFingerprint)
+	} else if autoPairOnSubnet {
+		transport.DialContext = dialSameSubnet
 	}
 	defer transport.CloseIdleConnections()
 	client := httpx.NewClient(httpx.ClientOptions{
@@ -170,6 +174,22 @@ func (c *orchestratorLink) pairWithAddressContextAndSubnetPolicy(
 	}
 	logging.Infof("nodeagent", "nodeagent: successfully paired with orchestrator %s at %s", result.ID, address)
 	return nil
+}
+
+func dialSameSubnet(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, err := (&net.Dialer{Timeout: httpx.ProbeTimeout}).DialContext(ctx, network, address)
+	if err != nil {
+		return nil, fmt.Errorf("connect to pairing endpoint: %w", err)
+	}
+	sameSubnet, err := netutil.AreOnSameSubnet(conn.LocalAddr(), conn.RemoteAddr())
+	if err != nil || !sameSubnet {
+		_ = conn.Close()
+		if err != nil {
+			return nil, fmt.Errorf("verify pairing connection subnet: %w", err)
+		}
+		return nil, errors.New("pairing connection is not on the local interface subnet")
+	}
+	return conn, nil
 }
 
 func (c *orchestratorLink) applyOrchestratorPairingResponse(

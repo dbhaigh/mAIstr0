@@ -5,10 +5,12 @@ and cluster nodes; a cloud service is not required. Cluster peers authenticate
 with self-signed certificates whose SHA-256 fingerprints are pinned during
 pairing. Normal HTTP control-plane and RPC-relay traffic requires mutual TLS 1.3 or later and a
 currently valid, explicitly trusted peer certificate. The trust roster is
-stored with the node identity. Private keys are generated in memory at process
-startup and are never written to disk. Legacy identity files are migrated on
-successful startup: any previously stored private key is ignored and removed.
-The identity file retains the stable node ID, public certificate, and trust
+stored with the node identity. By default, private keys are generated in
+memory at process startup and are never written to disk. In that default
+mode, any previously stored legacy private key is ignored and removed.
+An opt-in protected mode instead stores the stable certificate and private key
+in the current account's native credential store, with explicit migration.
+The identity file retains the node ID, public certificate, and trust
 roster; POSIX identity and log files are restricted to mode 0600, including
 existing files reopened by the application. On Windows startup checks the
 identity file, current log, and retained log archives for
@@ -35,11 +37,12 @@ LocalSystem on Windows.
    actual accepted connection's local and remote addresses against its
    interface prefixes; discovery and DNS alone never authorize membership.
    After restart, a node retries registration in the background. With the
-   default same-subnet policy, its new certificate can be paired automatically
-   without a new-join prompt; strict mode or an off-subnet connection still
-   requires the verified fingerprint and PIN. An explicit upgrade can instead
-   use the short-lived rejoin ticket described below. The dashboard waits for
-   a discovered candidate before prompting for an untrusted pairing.
+   default ephemeral identity and same-subnet policy, its new certificate can
+   be paired automatically without a new-join prompt; strict mode or an
+   off-subnet connection still requires the verified fingerprint and PIN. An
+   explicit upgrade can instead use the short-lived rejoin ticket described
+   below. The dashboard waits for a discovered candidate before prompting for
+   an untrusted pairing.
 3. For connections outside those prefixes, or whenever strict verification is
    enabled, enter the orchestrator's HTTPS address, out-of-band verified
    fingerprint, and PIN in the node's **Setup** panel. For unattended
@@ -77,7 +80,7 @@ redirects or persists an enrollment certificate different from the actual TLS
 leaf. Pairing responses are bounded to 1 MiB. Invitations do not bypass PIN
 validation.
 
-### Migration
+### Default ephemeral identity migration
 
 Existing identity files retain their stable node ID and trusted peer roster;
 legacy private-key fields are ignored and removed on the first successful
@@ -95,6 +98,54 @@ Invitation-accept clients continue to send JSON
 interface prefix and strict mode is disabled. Peer executable updates are now
 opt-in with `--allow-peer-updates`; `--no-peer-updates` wins if both flags are
 present.
+
+### Protected identity migration
+
+Protected identity is opt-in separately in node and orchestrator JSON. A fresh
+identity is created in Windows Credential Manager, macOS Keychain, or Linux
+Secret Service for the account running the application. The store must be
+available and unlocked, including for services; an unavailable, missing,
+corrupt, or expired protected credential fails startup rather than falling
+back to an ephemeral key. The controller and child must use the same OS account
+and node configuration. The key is bound to the identity's canonical path and
+account; moving the file or changing accounts is not a supported migration.
+There is currently no automated protected-key rotation or disaster recovery.
+
+For an existing installation:
+
+1. Stop **all** application and controller processes using the identity,
+   including older binaries, and back up configuration, identity metadata,
+   tasks, memory, and any reusable credentials. Older binaries ignore the
+   protection marker and can overwrite it; do not restart them after migration.
+2. Locate the existing identity file and its `id`. With a configured
+   `memory_path`, the file is `memory_path` plus `.identity`; otherwise it is
+   `identity-<sanitized-id>.json` in the user's mAIstr0 configuration directory,
+   with characters other than ASCII letters, digits, hyphens, and underscores
+   replaced by hyphens. The node and orchestrator use separate identities;
+   migrate each applicable file.
+3. As the same account that runs the service, run:
+
+   ```text
+   maistr0 migrate-identity --identity-path "<existing-file>" --id "<existing-id>" --confirm-stopped
+   ```
+
+   The command requires an existing regular file and explicit confirmation.
+   A legacy file with a reusable private key retains its certificate; otherwise
+   a new certificate is created. Verify the printed public SHA-256 fingerprint
+   out of band and re-pair affected peers under the existing pairing policy.
+   Rerunning the command can complete an interrupted migration.
+4. Set `"protected_identity": true` in the node and orchestrator configuration
+   files. Set the orchestrator's `"orchestrator_id"` to its existing ID and
+   the node's `"node_id"` to its existing ID. For new installations choose
+   stable, distinct IDs. Configure separate node and orchestrator memory paths
+   when both roles run together, and restart using the same account.
+
+Protected metadata and cooperating writers use an OS file lock and detect
+stale trust-roster updates. A restored older protected roster with the same
+certificate is not detected. Do not copy or restore identity metadata without
+the corresponding account credential and an operator-controlled recovery plan.
+Protected identities do not provide quorum, fence workers, or prevent split
+brain; the current partition-local election still applies.
 
 ## Upgrade and rejoin
 

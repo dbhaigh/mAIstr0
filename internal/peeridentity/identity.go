@@ -44,23 +44,29 @@ func (i *Identity) IsTrustedNodeID(id string) bool {
 }
 
 type identityFile struct {
-	ID            string                       `json:"id"`
-	Certificate   string                       `json:"certificate"`
-	Trusted       map[string]trustedPeer       `json:"trusted"`
-	RejoinTickets map[string]rejoinTicketEntry `json:"rejoin_tickets,omitempty"`
+	ID                string                       `json:"id"`
+	Certificate       string                       `json:"certificate"`
+	ProtectedKeyRef   string                       `json:"protected_key_ref,omitempty"`
+	ProtectionPending bool                         `json:"protection_pending,omitempty"`
+	PrivateKey        string                       `json:"private_key,omitempty"`
+	Trusted           map[string]trustedPeer       `json:"trusted"`
+	RejoinTickets     map[string]rejoinTicketEntry `json:"rejoin_tickets,omitempty"`
 }
 
 // Identity owns a node's self-signed TLS identity and the pins for cluster
 // members explicitly admitted through pairing.
 type Identity struct {
-	// mu protects identity, pairing, and trust state and serializes persistence
-	// of those updates. No other application lock is nested beneath it.
+	// mu protects identity, pairing, trust, and protectedDigest. Protected
+	// persistence acquires the nonblocking file lock after mu; open acquires
+	// the file lock before publishing an Identity.
 	mu              sync.RWMutex
 	id              string
 	path            string
 	certificate     tls.Certificate
 	certificatePEM  string
 	privateKeyPEM   string
+	protectedKeyRef string
+	protectedDigest [sha256.Size]byte
 	trusted         map[string]trustedPeer
 	pairingPIN      string
 	pairingExpires  time.Time
@@ -158,6 +164,9 @@ func Open(path, id string) (*Identity, error) {
 		}
 		if saved.ID != id {
 			return nil, fmt.Errorf("peeridentity: identity file belongs to %q, not %q", saved.ID, id)
+		}
+		if saved.ProtectedKeyRef != "" || saved.ProtectionPending {
+			return nil, ErrProtectedIdentityRequired
 		}
 		identity.trusted = saved.Trusted
 		if identity.trusted == nil {
@@ -523,6 +532,26 @@ func (i *Identity) ClientTransport() *http.Transport {
 	return transport
 }
 
+// ClientTransportForID also binds the server certificate to the expected
+// paired identity, before any HTTP request is sent.
+func (i *Identity) ClientTransportForID(expectedID string) (*http.Transport, error) {
+	if strings.TrimSpace(expectedID) == "" {
+		return nil, errors.New("peeridentity: expected server identity is required")
+	}
+	transport := i.ClientTransport().Clone()
+	verifyPinned := transport.TLSClientConfig.VerifyConnection
+	transport.TLSClientConfig.VerifyConnection = func(state tls.ConnectionState) error {
+		if err := verifyPinned(state); err != nil {
+			return err
+		}
+		if state.PeerCertificates[0].Subject.CommonName != expectedID {
+			return fmt.Errorf("peeridentity: server identity does not match expected peer %q", expectedID)
+		}
+		return nil
+	}
+	return transport, nil
+}
+
 func (i *Identity) currentIdentityCertificate() (*tls.Certificate, error) {
 	i.mu.Lock()
 	leaf := i.certificate.Leaf
@@ -545,6 +574,10 @@ func (i *Identity) currentIdentityCertificate() (*tls.Certificate, error) {
 	}
 	rotated := false
 	if !now.Before(leaf.NotAfter) {
+		if i.protectedKeyRef != "" {
+			i.mu.Unlock()
+			return nil, errors.New("peeridentity: protected identity certificate has expired; explicit recovery is required")
+		}
 		previousCertificate := i.certificate
 		previousPEM := i.certificatePEM
 		previousKey := i.privateKeyPEM
@@ -608,9 +641,11 @@ func (i *Identity) BootstrapTransportForID(expectedID string) *http.Transport {
 	return i.bootstrapTransport(expectedID, "", false)
 }
 
-// BootstrapTransportForLANID verifies the discovered identity without a
-// fingerprint. Callers must first confirm the address is on a local subnet;
-// the server independently enforces its same-subnet pairing policy.
+// BootstrapTransportForLANID accepts a first-contact certificate under the
+// same-subnet pairing policy. When expectedID is nonempty it must match the
+// certificate; an explicitly configured first-contact seed can leave it empty.
+// Callers must first confirm the address is on a local subnet, and the server
+// independently enforces its same-subnet pairing policy.
 func (i *Identity) BootstrapTransportForLANID(expectedID string) *http.Transport {
 	return i.bootstrapTransport(expectedID, "", true)
 }
@@ -849,8 +884,15 @@ func (i *Identity) RemovePairedOrchestrators() error {
 	i.mu.Lock()
 	changed := false
 	removedCount := 0
+	var removed map[string]trustedPeer
+	if i.protectedKeyRef != "" {
+		removed = make(map[string]trustedPeer)
+	}
 	for id, peer := range i.trusted {
 		if peer.Role == "orchestrator" {
+			if removed != nil {
+				removed[id] = peer
+			}
 			delete(i.trusted, id)
 			changed = true
 			removedCount++
@@ -859,6 +901,12 @@ func (i *Identity) RemovePairedOrchestrators() error {
 	var err error
 	if changed {
 		err = i.persistLocked()
+		if err != nil && i.protectedKeyRef != "" {
+			for id, peer := range removed {
+				i.trusted[id] = peer
+			}
+			changed = false
+		}
 	}
 	i.mu.Unlock()
 	if changed {
@@ -919,8 +967,15 @@ func (i *Identity) IsTrustedID(id string) bool {
 	return ok
 }
 
+// IsProtected reports whether the identity uses a native credential store.
+func (i *Identity) IsProtected() bool {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.protectedKeyRef != ""
+}
+
 // ReloadTrustedPeers refreshes the paired roster from the shared identity file.
-// Private keys remain process-local and are never shared through this file.
+// Private keys are never shared through this file.
 func (i *Identity) ReloadTrustedPeers() (resultErr error) {
 	defer func() {
 		outcome := "success"
@@ -932,6 +987,10 @@ func (i *Identity) ReloadTrustedPeers() (resultErr error) {
 		auditTrustBoundary(level, "peer.trust_reload",
 			"identity_id", i.id, "outcome", outcome)
 	}()
+	i.mu.RLock()
+	protectedDigest := i.protectedDigest
+	protected := i.protectedKeyRef != ""
+	i.mu.RUnlock()
 	raw, err := os.ReadFile(i.path)
 	if err != nil {
 		return fmt.Errorf("peeridentity: reload trust roster: %w", err)
@@ -950,8 +1009,20 @@ func (i *Identity) ReloadTrustedPeers() (resultErr error) {
 		saved.RejoinTickets = make(map[string]rejoinTicketEntry)
 	}
 	i.mu.Lock()
+	if protected && i.protectedDigest != protectedDigest {
+		i.mu.Unlock()
+		return ErrProtectedIdentityConflict
+	}
+	if saved.ProtectionPending || saved.ProtectedKeyRef != i.protectedKeyRef ||
+		(i.protectedKeyRef != "" && saved.Certificate != i.certificatePEM) {
+		i.mu.Unlock()
+		return errors.New("peeridentity: shared identity protection or certificate changed")
+	}
 	i.trusted = saved.Trusted
 	i.issuedRejoinTickets = saved.RejoinTickets
+	if protected {
+		i.protectedDigest = sha256.Sum256(raw)
+	}
 	i.mu.Unlock()
 	return nil
 }
@@ -962,6 +1033,41 @@ func (i *Identity) IsTrustedOrchestratorID(id string) bool {
 	defer i.mu.RUnlock()
 	peer, ok := i.trusted[id]
 	return ok && peer.Role == "orchestrator"
+}
+
+// TrustedOrchestratorAt returns a previously paired orchestrator at address.
+// An address associated with more than one identity is not a safe selector.
+func (i *Identity) TrustedOrchestratorAt(address string) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(address))
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
+		(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", errors.New("peeridentity: orchestrator address must be an https URL without user information")
+	}
+	address = "https://" + parsed.Host
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	var found string
+	for id, peer := range i.trusted {
+		if peer.Role != "orchestrator" || !strings.EqualFold(peer.Address, address) {
+			continue
+		}
+		if found != "" && found != id {
+			return "", errors.New("peeridentity: multiple paired orchestrators use the same address")
+		}
+		found = id
+	}
+	return found, nil
+}
+
+func (i *Identity) HasTrustedOrchestrator() bool {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	for _, peer := range i.trusted {
+		if peer.Role == "orchestrator" {
+			return true
+		}
+	}
+	return false
 }
 
 // TrustedIDs returns the IDs of all paired cluster members.
@@ -978,9 +1084,13 @@ func (i *Identity) TrustedIDs() []string {
 // RemovePeer revokes a paired member's certificate pin.
 func (i *Identity) RemovePeer(id string) error {
 	i.mu.Lock()
-	_, exists := i.trusted[id]
+	previous, exists := i.trusted[id]
 	delete(i.trusted, id)
 	err := i.persistLocked()
+	if err != nil && i.protectedKeyRef != "" {
+		i.restoreTrustLocked(id, previous, exists)
+		exists = false
+	}
 	i.mu.Unlock()
 	if exists {
 		i.invalidateConnections()
@@ -1133,14 +1243,34 @@ func (i *Identity) TrustedPeers() map[string]string {
 	return out
 }
 
-func (i *Identity) persistLocked() error {
+func (i *Identity) encodeIdentityLocked() ([]byte, error) {
 	saved := identityFile{
 		ID: i.id, Certificate: i.certificatePEM, Trusted: i.trusted,
-		RejoinTickets: i.issuedRejoinTickets,
+		RejoinTickets: i.issuedRejoinTickets, ProtectedKeyRef: i.protectedKeyRef,
 	}
 	raw, err := json.Marshal(saved)
 	if err != nil {
-		return fmt.Errorf("peeridentity: encode identity file: %w", err)
+		return nil, fmt.Errorf("peeridentity: encode identity file: %w", err)
+	}
+	return raw, nil
+}
+
+func (i *Identity) persistLocked() (resultErr error) {
+	raw, err := i.encodeIdentityLocked()
+	if err != nil {
+		return err
+	}
+	if i.protectedKeyRef != "" {
+		unlock, err := acquireProtectedIdentityLock(i.path)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err := unlock(); err != nil {
+				resultErr = errors.Join(resultErr, fmt.Errorf("peeridentity: release protected identity lock: %w", err))
+			}
+		}()
+		return i.persistProtectedLocked(raw)
 	}
 	file, err := os.OpenFile(i.path, os.O_WRONLY|os.O_CREATE, 0o600)
 	if err != nil {
@@ -1156,6 +1286,22 @@ func (i *Identity) persistLocked() error {
 	if err := errors.Join(writeErr, file.Close()); err != nil {
 		return fmt.Errorf("peeridentity: persist identity file: %w", err)
 	}
+	return nil
+}
+
+// persistProtectedLocked requires the file lock and either mu or exclusive ownership.
+func (i *Identity) persistProtectedLocked(raw []byte) error {
+	current, err := readIdentityFile(i.path)
+	if err != nil {
+		return fmt.Errorf("peeridentity: read protected identity before update: %w", err)
+	}
+	if sha256.Sum256(current) != i.protectedDigest {
+		return ErrProtectedIdentityConflict
+	}
+	if err := writePrivateFile(i.path, raw); err != nil {
+		return fmt.Errorf("peeridentity: persist protected identity file: %w", err)
+	}
+	i.protectedDigest = sha256.Sum256(raw)
 	return nil
 }
 

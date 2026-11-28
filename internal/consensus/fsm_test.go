@@ -3,6 +3,7 @@ package consensus
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"testing"
 
@@ -95,6 +96,70 @@ func TestStateMachineRejectsInvalidMutations(t *testing.T) {
 	}
 	if err := validateMutation(Mutation{OperationID: "request-1", Kind: MutationDelete, Key: "key", Value: []byte("unexpected")}); err == nil {
 		t.Fatal("delete mutation with a value passed validation")
+	}
+}
+
+func TestStateMachineSnapshotsWaitForRestoredLogReplay(t *testing.T) {
+	fsm := newStateMachine()
+	for i, operationID := range []string{"first", "second"} {
+		response := fsm.Apply(&raft.Log{
+			Index: uint64(i + 1), Type: raft.LogCommand,
+			Data: mustEncodeMutation(t, Mutation{
+				OperationID: operationID, Kind: MutationPut, Key: "key", Value: []byte("value"),
+			}),
+		}).(fsmResponse)
+		if response.Error != "" {
+			t.Fatal(response.Error)
+		}
+	}
+	fsm.prepareForReplay(0)
+	fsm.Apply(&raft.Log{
+		Index: 1, Type: raft.LogCommand,
+		Data: mustEncodeMutation(t, Mutation{
+			OperationID: "first", Kind: MutationPut, Key: "key", Value: []byte("value"),
+		}),
+	})
+	if _, err := fsm.Snapshot(); err == nil {
+		t.Fatal("snapshot succeeded before Raft replay reached restored state")
+	}
+	fsm.Apply(&raft.Log{
+		Index: 2, Type: raft.LogCommand,
+		Data: mustEncodeMutation(t, Mutation{
+			OperationID: "second", Kind: MutationPut, Key: "key", Value: []byte("value"),
+		}),
+	})
+	if _, err := fsm.Snapshot(); err != nil {
+		t.Fatalf("snapshot after replay: %v", err)
+	}
+}
+
+func TestStateMachineCannotSnapshotAfterConfigurationPersistenceFailure(t *testing.T) {
+	fsm := newStateMachine()
+	persistenceErr := errors.New("test: persist failed")
+	fsm.persistAppliedIndex = func(uint64) error { return persistenceErr }
+	fsm.StoreConfiguration(1, raft.Configuration{Servers: []raft.Server{{ID: "node", Suffrage: raft.Voter}}})
+	if !errors.Is(fsm.StorageError(), persistenceErr) {
+		t.Fatalf("configuration persistence error = %v", fsm.StorageError())
+	}
+	if _, err := fsm.Snapshot(); !errors.Is(err, persistenceErr) {
+		t.Fatalf("snapshot after persistence failure = %v", err)
+	}
+}
+
+func TestLegacySnapshotRestoresMembershipFromRaftMetadata(t *testing.T) {
+	fsm := newStateMachine()
+	if err := fsm.Restore(io.NopCloser(bytes.NewBufferString(`{"values":{},"operations":{}}`))); err != nil {
+		t.Fatal(err)
+	}
+	configuration := raft.Configuration{Servers: []raft.Server{{ID: "node", Address: "node-address", Suffrage: raft.Voter}}}
+	if err := fsm.setSnapshotMetadata(&raft.SnapshotMeta{
+		Version: 1, Index: 5, Configuration: configuration, ConfigurationIndex: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	restored, index, err := fsm.committedConfiguration()
+	if err != nil || index != 1 || !equalConfigurations(restored, configuration) {
+		t.Fatalf("restored configuration = %+v, index = %d, error = %v", restored, index, err)
 	}
 }
 

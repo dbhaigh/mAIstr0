@@ -21,6 +21,7 @@ import (
 	"github.com/maistr0/maistr0/internal/closeutil"
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/config"
+	"github.com/maistr0/maistr0/internal/discovery"
 	"github.com/maistr0/maistr0/internal/engine"
 	"github.com/maistr0/maistr0/internal/hardware"
 	"github.com/maistr0/maistr0/internal/peeridentity"
@@ -54,6 +55,19 @@ func mustNewTestAgentWithEngineDetector(t *testing.T, cfg config.NodeConfig, tas
 		t.Fatal(err)
 	}
 	return agent
+}
+
+func TestSystemStatusIncludesDiscoveryListenerHealth(t *testing.T) {
+	agent := mustNewTestAgent(t, config.NodeConfig{NodeID: "listener-status-worker"})
+	agent.SetDiscovery(&discovery.Listener{})
+	response := httptest.NewRecorder()
+	agent.handleSystemStatus(response, httptest.NewRequest(http.MethodGet, "/api/status", nil))
+	if got := response.Header().Get(discovery.ListenerStateHeader); got != "unbound" {
+		t.Fatalf("listener state = %q", got)
+	}
+	if got := response.Header().Get(discovery.ListenerFailuresHeader); got != "0" {
+		t.Fatalf("listener failures = %q", got)
+	}
 }
 
 func TestNodeSyncConfigControlsPageLimitAndTimeout(t *testing.T) {

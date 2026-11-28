@@ -233,15 +233,40 @@ func (c *nodeClient) discoveredNodeStatus(addr string) (cluster.NodeStatus, erro
 }
 
 func (c *nodeClient) discoveredNodeStatusContext(ctx context.Context, addr string) (cluster.NodeStatus, error) {
+	return c.requestDiscoveredNodeStatus(ctx, addr, "")
+}
+
+func (c *nodeClient) discoveredNodeStatusForIDContext(ctx context.Context, addr, expectedID string) (cluster.NodeStatus, error) {
+	if expectedID == "" {
+		return cluster.NodeStatus{}, errors.New("expected discovered node identity is required")
+	}
+	return c.requestDiscoveredNodeStatus(ctx, addr, expectedID)
+}
+
+func (c *nodeClient) requestDiscoveredNodeStatus(ctx context.Context, addr, expectedID string) (cluster.NodeStatus, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, addr+"/status", nil)
 	if err != nil {
 		return cluster.NodeStatus{}, err
 	}
-	resp, err := c.status.Do(req)
+	client := c.status
+	if expectedID != "" {
+		pinnedClient := *client
+		pinnedClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+		client = &pinnedClient
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return cluster.NodeStatus{}, err
 	}
 	defer closeutil.Discard(resp.Body)
+	if expectedID != "" {
+		if resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 ||
+			resp.TLS.PeerCertificates[0].Subject.CommonName != expectedID {
+			return cluster.NodeStatus{}, fmt.Errorf("node status TLS identity does not match discovered peer %q", expectedID)
+		}
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if resp.StatusCode == http.StatusForbidden {
 			return cluster.NodeStatus{}, fmt.Errorf(
@@ -254,6 +279,9 @@ func (c *nodeClient) discoveredNodeStatusContext(ctx context.Context, addr strin
 	var status cluster.NodeStatus
 	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
 		return cluster.NodeStatus{}, err
+	}
+	if expectedID != "" && status.ID != expectedID {
+		return cluster.NodeStatus{}, fmt.Errorf("node status identity %q does not match discovered peer %q", status.ID, expectedID)
 	}
 	return status, nil
 }

@@ -38,3 +38,128 @@ partition tests. It is not yet wired into application startup, pairing flow, or
 API handlers. The running application therefore still uses the ranking-and-TTL
 behavior documented in [`lan-election.md`](./lan-election.md), and does not yet
 provide a global no-split-brain guarantee.
+
+## Protected identities
+
+Node, host controller, promoted orchestrator, and normal orchestrator startup
+can opt into protected identities. Default startup remains ephemeral for
+compatibility. An orchestrator using protection requires an explicitly
+configured stable `orchestrator_id`; a promoted orchestrator shares its node's
+identity and cannot substitute an ephemeral identity when protection is
+required. See the operator migration in
+[`pairing-and-security.md`](./pairing-and-security.md#protected-identity-migration).
+This does not enable quorum or prevent split brain.
+
+The internal path stores a stable certificate and private key in the current
+account's Windows Credential Manager, macOS Keychain, or Linux Secret Service.
+It refuses to fall back to an ephemeral key if a protected credential is
+missing, corrupt, inaccessible, or expired. Linux requires an available,
+unlocked Secret Service; a headless installation without one fails closed.
+Protected metadata is bound to the identity path and account. Cooperating
+processes serialize creation and reject stale trust-roster writes instead of
+overwriting another process's updates.
+
+Migrating a legacy identity requires the explicit `migrate-identity` command,
+stopped legacy processes, and operator-controlled backups. A reusable legacy
+private key preserves the certificate; otherwise migration creates a new
+certificate and peers must re-pair under the existing policy. Interrupted
+creation and migration can be retried, but restoring older metadata after a
+completed migration is rejected. Restoring an older protected roster with the
+same certificate is not detected. Older binaries do not honor the new marker
+or lock and can overwrite it; moving the identity file, changing accounts,
+restoring credentials, and disaster recovery are not yet supported workflows.
+There is no operator-facing rotation or recovery tool.
+
+## Consensus-core recovery and membership
+
+The consensus core's quorum reads wait for preceding committed entries to be
+applied locally, and submitted mutations that lose leadership or shut down are
+reported as outcome unknown. Membership reads use the applied committed
+configuration rather than Raft's potentially uncommitted latest configuration.
+Voter changes compare against the committed configuration index; concurrent or
+uncertain changes must be reconciled and retried.
+
+The FSM records committed configuration changes alongside its applied index
+and snapshot state. Recovery rejects corrupt committed configurations, a
+mismatch between snapshot contents and Raft metadata, and a corrupt newest
+snapshot instead of restoring an older FSM snapshot while Raft uses the newer
+one. Replayed entries do not reapply rejected worker challenges, and snapshots
+wait until Raft catches up with the recovered FSM. These safeguards do not
+connect the core to application state, startup, or runtime membership.
+On local restart, an older snapshot without embedded membership can use its
+Raft snapshot metadata. An older snapshot installed over the network does not
+provide that metadata to the FSM; fencing and committed-membership reads fail
+closed until a newer committed configuration is applied.
+
+The core validates the pinned peer certificate on both incoming and outgoing
+Raft connections. Its TLS 1.3 and client-certificate requirements also apply
+to server configurations selected dynamically during a handshake. Cluster
+identities are published atomically; the identity
+filesystem must support hard links or creation fails. A newly initialized Raft
+store is bound to its cluster identity before it can exchange Raft messages.
+Missing or mismatched stores,
+missing identity metadata, and corrupted or missing applied commands fail
+closed rather than silently creating a new cluster or dropping committed
+state. An initialized participant with no durable Raft state also fails
+closed, including one stopped before its initial enrollment completed.
+
+The core has a three-voter loopback test using authenticated TCP/TLS streams:
+it isolates the leader, checks that the minority cannot commit, and verifies
+replication after reconnection. This exercises the library, not the running
+application, its worker routes, or a physical LAN.
+
+The previous unbound consensus identity/store format cannot be opened
+automatically; a safe migration and re-enrollment tool is not yet available.
+Preserve the complete state and obtain an authoritative recovery procedure
+before migration or recovery. Do not copy a node's Raft state to another node,
+rebootstrap a missing store, or restore an old identity/database backup into a
+running cluster. The binding does not detect rollback or cloning of an entire
+matching identity and database, and it is not a disaster-recovery protocol.
+
+## Experimental worker-fencing primitive
+
+The standalone core includes a worker-fencing primitive, but **no application
+endpoint or background operation uses it**. It does not prevent split brain in
+the running application and must not be enabled as a complete safety mode.
+
+In the primitive, an operation ID is immutably bound to a cluster, target
+worker, and request digest in committed Raft state. Both the worker and the
+named coordinator must be voters when a fresh worker-generated challenge is
+committed; the worker checks the exact challenge and its locally applied
+membership before durably reserving the attempt. A later retry is rejected and
+requires reconciliation. If a callback fails, the process stops after
+reservation, or the outcome cannot be persisted, the effect's outcome is
+unknown. The journal does not cache the result or make an external effect
+exactly once.
+
+This design assumes crash-fault Raft participants, uncompromised identities,
+and correctly implemented caller callbacks. Integration must authenticate
+both directions with current certificate pins, submit the challenge to the
+same authenticated coordinator, and hash every effect-relevant request field.
+Operation IDs must be stable, unique, and not contain sensitive data. The
+application decision authorizing the effect must itself be committed first.
+All worker, engine, controller, pairing, and other side-effect paths need the
+same protection, with owned cancellation and shutdown.
+
+A committed challenge is not a lease. An already authorized or in-flight
+request may be delayed across leadership or membership changes, and already
+running external work may continue. Local membership checks only reflect the
+worker's applied state; they are not a real-time revocation mechanism.
+External engines do not enforce monotonic fencing tokens. Cloned or rolled-back
+matching identities and journals are not detected, and malicious voters are
+outside Raft's crash-fault model. Operation, challenge, and reservation records
+have no retention or garbage-collection policy; unbounded growth can exceed
+the snapshot restore size limit.
+
+Before any rollout, implement explicit cluster creation and admission,
+application-wide replicated state and authority gates, mixed-version rejection,
+safe membership/identity recovery, and multi-process partition, delayed-message,
+restart, and migration acceptance tests.
+
+## Native identity validation
+
+The default identity tests use an in-memory credential-store double. To test
+the current account's native store explicitly, set
+`MAISTR0_TEST_NATIVE_KEYRING=1` and run
+`go test ./internal/peeridentity -run '^TestOpenProtectedNativeCredentialStore$' -count=1`.
+The test uses and removes a unique credential.

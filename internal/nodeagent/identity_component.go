@@ -11,11 +11,11 @@ import (
 	"github.com/maistr0/maistr0/internal/peeridentity"
 )
 
-func (c *identityComponent) initialize(nodeID, memoryPath, advertiseAddr string) error {
+func (c *identityComponent) initialize(nodeID, memoryPath, advertiseAddr string, protected bool) error {
 	if c.identity != nil {
 		return nil
 	}
-	identity, err := peeridentity.Open(identityFilePath(nodeID, memoryPath), nodeID)
+	identity, err := peeridentity.OpenConfigured(identityFilePath(nodeID, memoryPath), nodeID, protected)
 	if err != nil {
 		return err
 	}
@@ -70,6 +70,13 @@ func (c *identityComponent) BootstrapTransport() *http.Transport {
 		return nil
 	}
 	return c.identity.BootstrapTransport()
+}
+
+func (c *identityComponent) ClientTransportForID(expectedID string) (*http.Transport, error) {
+	if c.identity == nil {
+		return nil, errors.New("node identity is not initialized")
+	}
+	return c.identity.ClientTransportForID(expectedID)
 }
 
 func (c *identityComponent) BootstrapTransportForID(expectedID string) *http.Transport {
@@ -141,6 +148,17 @@ func (c *identityComponent) IsTrustedID(id string) bool {
 
 func (c *identityComponent) IsTrustedOrchestratorID(id string) bool {
 	return c.identity != nil && c.identity.IsTrustedOrchestratorID(id)
+}
+
+func (c *identityComponent) TrustedOrchestratorAt(address string) (string, error) {
+	if c.identity == nil {
+		return "", nil
+	}
+	return c.identity.TrustedOrchestratorAt(address)
+}
+
+func (c *identityComponent) HasTrustedOrchestrator() bool {
+	return c.identity != nil && c.identity.HasTrustedOrchestrator()
 }
 
 func (c *identityComponent) StorePendingRejoinTicket(ticket peeridentity.PendingRejoinTicket) error {

@@ -37,6 +37,16 @@ The persistent options include role and config-file paths, listen addresses,
 the orchestrator address, tray and browser behavior, LAN discovery, the agent
 harness, memory path, and both peer-update gates.
 
+Node and orchestrator JSON overlays may opt into `"protected_identity": true`
+to keep their TLS private keys in the current account's native credential store
+instead of generating an ephemeral key at every startup. The orchestrator
+overlay must also specify a stable, distinct `orchestrator_id`; use the ID
+already stored in an existing identity file when migrating. Configure an
+explicit `node_id` as well, so renaming the host does not select a different
+default identity. Existing files require the stopped-process migration in
+[pairing and security](./pairing-and-security.md#protected-identity-migration).
+The option does not enable quorum or prevent split brain.
+
 Use `auto` for normal LAN election: the process joins an active orchestrator or
 starts the orchestrator and its local worker if elected. Use `node` to join a
 cluster as a node. `both` runs the orchestrator and local worker when this

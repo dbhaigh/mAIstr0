@@ -8,6 +8,27 @@ import (
 	"testing"
 )
 
+func TestProtectedOrchestratorRequiresStableID(t *testing.T) {
+	for _, test := range []struct {
+		id   string
+		want bool
+	}{
+		{"", false},
+		{"orchestrator-192.168.1.10", true},
+		{"node_a.example", true},
+		{" trailing", false},
+		{"-first", false},
+		{strings.Repeat("x", 257), false},
+	} {
+		cfg := DefaultOrchestratorConfig()
+		cfg.ProtectedIdentity = true
+		cfg.OrchestratorID = test.id
+		if err := cfg.Validate(); (err == nil) != test.want {
+			t.Errorf("protected orchestrator ID %q: validation error = %v", test.id, err)
+		}
+	}
+}
+
 func TestOptionalSecurityKeysAreValidatedAndRemainOptIn(t *testing.T) {
 	secret := base64.StdEncoding.EncodeToString(make([]byte, 32))
 	publisherKey := base64.StdEncoding.EncodeToString(make([]byte, 32))

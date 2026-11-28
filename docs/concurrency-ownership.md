@@ -277,10 +277,14 @@ Evidence: [signal integration test](../cmd/maistr0/signal_shutdown_test.go).
   Close callers close the socket once and all wait for the reader to finish.
   Peer TTL is 15 seconds. Reconnect delay grows from 250 ms to five seconds
   and retries for the service lifetime.
-- Heartbeat probes are serial and bounded. Election callbacks can already be
-  running when a monitor closes; failover fences late promotion but does not
-  promise to join every callback. Trusted-peer probing fanout scales with the
-  currently visible registry rather than a fixed global probe pool.
+- Heartbeat probes are serial and bounded. Cooperative election callbacks are
+  cancelled on recovery or coordinator changes and joined on shutdown; legacy
+  callbacks remain caller-owned. The failover owner joins its elections,
+  promoted-server runs, and step-down watches during shutdown. Recovery
+  cancellation cannot safely undo a new server's already-started construction
+  and startup, which can recover persisted tasks and shards. Trusted-peer
+  probing fanout scales with the currently visible registry rather than a fixed
+  global probe pool.
 - Dispatch attempts are capped at five, with context-aware exponential waits
   from 100 ms capped at 800 ms and exclusion of tried node/model pairs.
   Supervisor retries have their existing attempt bounds. Several loops have

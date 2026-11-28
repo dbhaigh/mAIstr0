@@ -32,6 +32,16 @@ type fakeRead struct {
 	err     error
 }
 
+type capturedAnnouncementConn struct {
+	fakePacketConn
+	packets *[][]byte
+}
+
+func (c *capturedAnnouncementConn) WriteTo(p []byte, _ net.Addr) (int, error) {
+	*c.packets = append(*c.packets, append([]byte(nil), p...))
+	return len(p), nil
+}
+
 func (c *fakePacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 	for {
 		c.mu.Lock()
@@ -272,6 +282,141 @@ func TestBeaconSenderReopensAfterWriteError(t *testing.T) {
 	}
 }
 
+func TestBeaconSenderRetriesInterfaceBind(t *testing.T) {
+	t.Parallel()
+	var sent []sentPacket
+	attempts := 0
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	route := broadcastRoute{Local: net.ParseIP("10.0.0.5").To4(), Broadcast: net.ParseIP("10.255.255.255").To4()}
+	sender := newBeaconSender(&fakePacketConn{name: "fallback", sent: &sent}, func(local net.IP) (net.PacketConn, error) {
+		attempts++
+		if attempts == 1 {
+			return nil, errors.New("address not available")
+		}
+		return &fakePacketConn{name: local.String(), sent: &sent}, nil
+	})
+	sender.now = func() time.Time { return now }
+	defer sender.close()
+
+	sender.send([]byte("{}"), []broadcastRoute{route})
+	now = now.Add(beaconBindRetry / 2)
+	sender.send([]byte("{}"), []broadcastRoute{route})
+	if attempts != 1 {
+		t.Fatalf("bind attempts before retry interval = %d, want 1", attempts)
+	}
+	now = now.Add(beaconBindRetry / 2)
+	sender.send([]byte("{}"), []broadcastRoute{route})
+	if attempts != 2 || len(sent) != 3 || sent[0].payload != "fallback" ||
+		sent[1].payload != "fallback" || sent[2].payload != "10.0.0.5" {
+		t.Fatalf("after recovery attempts = %d, sends = %v", attempts, sent)
+	}
+}
+
+func TestBeaconEncodesAuthenticatedAddressesForBoundInterfaces(t *testing.T) {
+	var packets [][]byte
+	fallback := &capturedAnnouncementConn{packets: &packets}
+	sender := newBeaconSender(fallback, func(local net.IP) (net.PacketConn, error) {
+		if local.String() == "10.0.0.2" {
+			return nil, errors.New("address unavailable")
+		}
+		return &capturedAnnouncementConn{packets: &packets}, nil
+	})
+	defer sender.close()
+	routes := []broadcastRoute{
+		{Local: net.ParseIP("192.168.1.25").To4(), Broadcast: net.ParseIP("192.168.1.255").To4()},
+		{Local: net.ParseIP("10.0.0.2").To4(), Broadcast: net.ParseIP("10.0.0.255").To4()},
+	}
+	base := Announcement{Role: "orchestrator", ID: "multi-interface", PeerAddr: "https://172.16.0.5:7450"}
+	secret := []byte("test-only-cluster-secret-32-bytes")
+	now := time.Now()
+	sender.sendPerRoute(routes, func(route broadcastRoute) ([]byte, error) {
+		return marshalInterfaceAnnouncement(base, route.Local, func(ann Announcement, local net.IP) Announcement {
+			ann.PeerAddr = AdvertisedAddressOnInterface(ann.PeerAddr, ":7450", local)
+			return ann
+		}, secret, now)
+	})
+	if len(packets) != 2 {
+		t.Fatalf("sent %d announcements, want 2", len(packets))
+	}
+	want := []string{"https://192.168.1.25:7450", base.PeerAddr}
+	for index, packet := range packets {
+		var ann Announcement
+		if err := json.Unmarshal(packet, &ann); err != nil {
+			t.Fatal(err)
+		}
+		if ann.PeerAddr != want[index] || !verifyAnnouncement(ann, secret, now) {
+			t.Errorf("announcement %d = %#v, want signed address %q", index, ann, want[index])
+		}
+	}
+}
+
+func TestBeaconFallbackRetriesAndStops(t *testing.T) {
+	t.Run("recovers after bind failure", func(t *testing.T) {
+		var sent []sentPacket
+		conn := &fakePacketConn{name: "fallback", sent: &sent}
+		attempts := 0
+		got := openBeaconFallback(make(chan struct{}), time.Millisecond, time.Millisecond, func() (net.PacketConn, error) {
+			attempts++
+			if attempts == 1 {
+				return nil, errors.New("address in use")
+			}
+			return conn, nil
+		})
+		if got != conn || attempts != 2 {
+			t.Fatalf("fallback=%v attempts=%d", got, attempts)
+		}
+		_ = got.Close()
+	})
+	t.Run("shutdown interrupts retry", func(t *testing.T) {
+		stop := make(chan struct{})
+		attempted := make(chan struct{})
+		result := make(chan net.PacketConn, 1)
+		go func() {
+			result <- openBeaconFallback(stop, time.Hour, time.Hour, func() (net.PacketConn, error) {
+				close(attempted)
+				return nil, errors.New("address in use")
+			})
+		}()
+		<-attempted
+		close(stop)
+		select {
+		case conn := <-result:
+			if conn != nil {
+				t.Fatal("stopped beacon opened a fallback socket")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("stopped beacon did not cancel its bind retry")
+		}
+	})
+	t.Run("shutdown closes a socket opened concurrently", func(t *testing.T) {
+		stop := make(chan struct{})
+		conn := &fakePacketConn{}
+		got := openBeaconFallback(stop, time.Millisecond, time.Millisecond, func() (net.PacketConn, error) {
+			close(stop)
+			return conn, nil
+		})
+		if got != nil || !conn.isClosed() {
+			t.Fatal("beacon retained a socket after shutdown")
+		}
+	})
+}
+
+func TestAdvertisedAddressOnInterfaceRespectsListenerAndOverrides(t *testing.T) {
+	local := net.ParseIP("192.168.1.25")
+	for _, tt := range []struct {
+		listen, address, want string
+	}{
+		{":7450", "https://10.0.0.1:7450", "https://192.168.1.25:7450"},
+		{"0.0.0.0:7450", "https://10.0.0.1:7450", "https://192.168.1.25:7450"},
+		{"10.0.0.1:7450", "https://10.0.0.1:7450", "https://10.0.0.1:7450"},
+		{"127.0.0.1:7450", "https://127.0.0.1:7450", "https://127.0.0.1:7450"},
+	} {
+		if got := AdvertisedAddressOnInterface(tt.address, tt.listen, local); got != tt.want {
+			t.Errorf("address %s on %s = %s, want %s", tt.address, tt.listen, got, tt.want)
+		}
+	}
+}
+
 func TestListenerRebindsAfterReadError(t *testing.T) {
 	t.Parallel()
 	ann, err := json.Marshal(Announcement{Role: "node", ID: "peer-after-rebind"})
@@ -304,11 +449,12 @@ func TestListenerRebindsAfterReadError(t *testing.T) {
 					return second, nil
 				}
 			})
+			defer listener.Close()
+			waitForPeer(t, listener, "peer-after-rebind")
 			if err := listener.WaitReady(time.Second); err != nil {
 				t.Fatal(err)
 			}
 
-			waitForPeer(t, listener, "peer-after-rebind")
 			if !first.isClosed() {
 				t.Fatal("failed socket was not closed")
 			}

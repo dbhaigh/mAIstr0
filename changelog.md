@@ -2,7 +2,59 @@
 
 ## Unreleased
 
-- Bumped the release version to `0.1.1.19`.
+- Expanded local diagnostics with redacted cluster endpoints, node identity,
+  discovery authentication mode, IPv4 interface snapshots, and available local
+  discovery, pairing, registration, cached version status, and listener health.
+  Added LAN split-cluster troubleshooting guidance; these checks do not prove
+  reachability.
+- Discovery listeners now retry an initial UDP bind failure, allowing a running
+  node-only instance to recover when the port becomes available. Failed
+  per-interface beacon binds are retried while the address remains present.
+- Configured coordinator seeds now use the paired certificate's actual identity
+  rather than deriving one from the host name. Registration authenticates the
+  expected coordinator before sending node status; an unknown configured or
+  discovered coordinator cannot silently replace an already paired coordinator
+  through subnet auto-pairing.
+- Wildcard listeners advertise interface-specific HTTPS addresses and retain
+  recent alternate peer endpoints. Registration, worker probes, and failover
+  step-down verify expected identities when using those endpoints; explicit
+  advertised addresses remain unchanged. A recent authenticated worker probe
+  takes precedence over an unverified registration address, and remote
+  registrations must match the client's paired certificate identity.
+- Startup and failover elections refuse promotion when the local discovery
+  listener fails during the election window; node failover retries transient
+  listener failures and cancels the election window if the coordinator
+  recovers. These changes do not provide quorum or prevent partitioned
+  clusters.
+- Node heartbeat probes now authenticate the expected coordinator identity.
+  Switching coordinators cancels an outstanding election and gives the new
+  coordinator an independent failure count. A promotion already under
+  construction may still complete after recovery; it rechecks the selected
+  coordinator before changing the local selection.
+- Added opt-in native-credential-store identities for nodes, the host
+  controller, and orchestrators, with an explicit stopped-process migration
+  command and stable configured orchestrator ID. Default identities remain
+  ephemeral. Protected credentials fail closed, but do not provide quorum or
+  prevent split brain. Native stores are accessed through the new
+  `github.com/zalando/go-keyring` dependency; Linux requires an available,
+  unlocked Secret Service.
+- Quorum-core reads now wait for committed FSM application, and submitted
+  mutations that lose leadership or encounter shutdown report an unknown
+  outcome. The running application is not yet integrated with quorum.
+- The quorum core now checks pinned certificates in both Raft transport
+  directions, enforces TLS 1.3 and client certificates on dynamically selected
+  server configurations, binds newly initialized stores to their identities,
+  and rejects missing, mismatched, or corrupt persisted state. Older unbound
+  consensus-core state requires explicit recovery; an automatic migration is
+  not yet available. These safeguards do not enable quorum in the running
+  application.
+- The standalone quorum core now tracks committed voter configurations and
+  fences experimental worker attempts with committed challenges and durable
+  reservations. It rejects inconsistent snapshot recovery and prevents
+  previously rejected challenges from being reapplied after restart.
+  Application routes and external engines are not yet fenced; split brain
+  remains possible.
+- Bumped the release version to `0.1.1.20`.
 - Replaced harness-name checks with a capability-aware agent backend registry.
   Pi remains the default; optional registrations declare resume, streaming,
   cancellation, approvals, workspace isolation, model selection, and tool

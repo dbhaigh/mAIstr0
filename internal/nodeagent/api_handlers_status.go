@@ -11,6 +11,9 @@ func (a *Agent) handleStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Agent) handleSystemStatus(w http.ResponseWriter, _ *http.Request) {
+	if a.discoveryListener != nil {
+		a.discoveryListener.Health().SetHeaders(w.Header())
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"role":        "node",
 		"persistence": memory.AvailabilityFor(a.mem != nil),

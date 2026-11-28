@@ -42,6 +42,12 @@ type failoverCoordinator struct {
 	// it. closing is closed with it to end an in-progress election window.
 	closed  bool
 	closing chan struct{}
+	// Starts are registered under mu before Close marks the owner closed.
+	elections sync.WaitGroup
+	runs      sync.WaitGroup
+	watches   sync.WaitGroup
+	closeOnce sync.Once
+	closeErr  error
 }
 
 var errFailoverClosed = errors.New("failover coordinator is closed")
@@ -82,7 +88,16 @@ func (f *failoverCoordinator) ActiveOrchestrator() *orchestrator.Server {
 // coordinator. It advertises this node during one discovery lease, selects
 // only trusted cluster members, and promotes the winner with its existing
 // certificate and member roster.
-func (f *failoverCoordinator) StartElection(failedOrchestratorID string) {
+func (f *failoverCoordinator) StartElection(failedOrchestratorID string) (retry bool) {
+	return f.StartElectionContext(context.Background(), failedOrchestratorID)
+}
+
+// StartElectionContext abandons the election window when the failed
+// coordinator recovers or the owning node shuts down.
+func (f *failoverCoordinator) StartElectionContext(ctx context.Context, failedOrchestratorID string) (retry bool) {
+	if ctx.Err() != nil {
+		return
+	}
 	release, ok := selfupdate.Admission.Enter()
 	if !ok {
 		return
@@ -95,7 +110,9 @@ func (f *failoverCoordinator) StartElection(failedOrchestratorID string) {
 	}
 
 	f.running = true
+	f.elections.Add(1)
 	f.mu.Unlock()
+	defer f.elections.Done()
 
 	promoted := false
 	defer func() {
@@ -113,6 +130,16 @@ func (f *failoverCoordinator) StartElection(failedOrchestratorID string) {
 	}
 	if err := f.listener.WaitReady(2 * time.Second); err != nil {
 		logging.Errorf("main", "failover: cannot start election: %v", err)
+		retry = true
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	initialDiscoveryHealth := f.listener.Health()
+	if !initialDiscoveryHealth.Bound {
+		logging.Errorf("main", "failover: cannot start an election while the LAN discovery listener is unavailable")
+		retry = true
 		return
 	}
 	identity := f.agent.ClusterIdentity()
@@ -124,40 +151,67 @@ func (f *failoverCoordinator) StartElection(failedOrchestratorID string) {
 		logging.Infof("main", "failover: refusing to elect a coordinator without a paired current-orchestrator identity")
 		return
 	}
+	currentID, currentAddress := f.agent.OrchestratorEndpoint()
+	if currentID != failedOrchestratorID || currentAddress == "" {
+		logging.Infof("main", "failover: coordinator changed before the election could start")
+		return
+	}
 
 	if failedOrchestratorID != "" {
 		f.listener.ExcludePeer(failedOrchestratorID)
 	}
+	candidateAddress, err := discovery.DefaultAdvertisedAddress(f.orchestrator.ListenAddr)
+	if err != nil {
+		logging.Errorf("main", "failover: cannot determine candidate address: %v", err)
+		return
+	}
 	candidate := discovery.Announcement{
 		Role:     "candidate",
 		ID:       f.agent.ID(),
-		PeerAddr: "https://" + discovery.OutboundIP() + portSuffix(f.orchestrator.ListenAddr),
+		PeerAddr: candidateAddress,
 		Score:    cluster.SelfScore(hardware.Detect()),
 	}
-	f.agent.BeginElection(candidate.PeerAddr)
+	f.agent.BeginElection(candidate.PeerAddr, f.orchestrator.ListenAddr)
 	logging.Infof("main", "failover: node %s is checking candidates for %s", candidate.ID, startupElectionWindow)
-	if !f.waitElectionWindow(startupElectionWindow) {
-		logging.Infof("main", "failover: election for node %s stopped because the coordinator is shutting down", candidate.ID)
+	if !f.waitElectionWindowContext(ctx, startupElectionWindow) {
+		logging.Infof("main", "failover: election for node %s was cancelled", candidate.ID)
 		return
 	}
 
-	winner := failoverElectionWinner(candidate, f.listener.Snapshot(), failedOrchestratorID, identity.IsTrustedID)
+	peers := f.listener.Snapshot()
+	if !electionDiscoveryStable(initialDiscoveryHealth, f.listener.Health()) {
+		logging.Errorf("main", "failover: LAN discovery listener failed during the election; refusing promotion")
+		retry = true
+		return
+	}
+	winner := failoverElectionWinner(candidate, peers, failedOrchestratorID, identity.IsTrustedID)
 	if winner.ID != candidate.ID {
 		logging.Infof("main", "failover: trusted cluster member %s won the election; this node remains a worker", winner.ID)
 		return
 	}
 
-	if err := f.promote(candidate.PeerAddr, identity, failedOrchestratorID); err != nil {
+	if ctx.Err() != nil {
+		return
+	}
+	if err := f.promote(ctx, candidate.PeerAddr, identity, failedOrchestratorID, currentAddress); err != nil {
 		logging.Errorf("main", "failover: could not promote elected node %s: %v", candidate.ID, err)
 		return
 	}
 	promoted = true
 	logging.Infof("main", "failover: node %s is now the cluster orchestrator", candidate.ID)
+	return
 }
 
 // waitElectionWindow waits for the election window and reports false when
 // the coordinator was closed before it elapsed.
 func (f *failoverCoordinator) waitElectionWindow(window time.Duration) bool {
+	return f.waitElectionWindowContext(context.Background(), window)
+}
+
+func (f *failoverCoordinator) waitElectionWindowContext(ctx context.Context, window time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	f.mu.Lock()
 	closed, closing := f.closed, f.closing
 	f.mu.Unlock()
@@ -168,8 +222,10 @@ func (f *failoverCoordinator) waitElectionWindow(window time.Duration) bool {
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-		return true
+		return ctx.Err() == nil
 	case <-closing:
+		return false
+	case <-ctx.Done():
 		return false
 	}
 }
@@ -204,7 +260,15 @@ type promotionIdentity interface {
 	IsTrustedID(string) bool
 }
 
-func (f *failoverCoordinator) promote(address string, identity promotionIdentity, replacedID string) error {
+type promotionRun struct {
+	done chan struct{}
+	err  error // Written before done is closed.
+}
+
+func (f *failoverCoordinator) promote(ctx context.Context, address string, identity promotionIdentity, replacedID, replacedAddress string) (resultErr error) {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.mu.Lock()
 	retired, closed := f.retired, f.closed
 	f.mu.Unlock()
@@ -212,103 +276,211 @@ func (f *failoverCoordinator) promote(address string, identity promotionIdentity
 		return errFailoverClosed
 	}
 	if retired != nil {
-		return f.reinstate(retired, address, identity, replacedID)
+		return f.reinstate(ctx, retired, address, identity, replacedID, replacedAddress)
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Construction recovers persisted tasks, and Run can recover shard
+	// engines. Do not tear those resources down solely because a heartbeat
+	// recovers after construction has begun.
+	ctx = context.WithoutCancel(ctx)
 	server, err := orchestrator.NewWithConfig(f.orchestrator)
 	if err != nil {
 		return fmt.Errorf("configure promoted orchestrator: %w", err)
 	}
+	owned := true
+	defer func() {
+		if owned {
+			if err := server.Close(); err != nil {
+				resultErr = errors.Join(resultErr, fmt.Errorf("close unstarted promoted orchestrator: %w", err))
+			}
+		}
+	}()
 	if f.agent != nil {
 		server.SetPairingVerificationRequired(f.agent.PairingVerificationRequired())
 		server.SetPairingPolicyUpdater(f.agent.SetPairingVerificationRequired)
 	}
-	if err := server.SetAdvertiseAddress(address); err != nil {
-		_ = server.Close()
+	if err := server.SetAutomaticAdvertiseAddress(address); err != nil {
 		return fmt.Errorf("configure promoted orchestrator address: %w", err)
 	}
 	if err := server.SetLocalNodeDashboard(localURL(f.nodeListenAddr)); err != nil {
-		_ = server.Close()
 		return fmt.Errorf("configure promoted node dashboard: %w", err)
 	}
-	if err := identity.TrustPeerDetails(identity.ID(), identity.CertificatePEM(), "orchestrator", address); err != nil {
-		_ = server.Close()
-		return fmt.Errorf("trust promoted node identity: %w", err)
-	}
 	if err := server.UseIdentity(f.agent.ClusterIdentity()); err != nil {
-		_ = server.Close()
 		return fmt.Errorf("share promoted node identity with orchestrator: %w", err)
+	}
+	if err := identity.TrustPeerDetails(identity.ID(), identity.CertificatePEM(), "orchestrator", address); err != nil {
+		return fmt.Errorf("trust promoted node identity: %w", err)
 	}
 	server.SetDiscoveryEnabled(true)
 	server.SetDiscovery(f.listener)
 
 	f.mu.Lock()
-	if f.closed {
+	if f.closed || ctx.Err() != nil {
 		f.mu.Unlock()
-		_ = server.Close()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return errFailoverClosed
 	}
 	f.promoted = server
+	f.runs.Add(1)
 	f.mu.Unlock()
-	runDone := make(chan error, 1)
+	owned = false
+	run := &promotionRun{done: make(chan struct{})}
 	go func() {
+		defer f.runs.Done()
 		err := server.Run(f.orchestrator.ListenAddr)
 		if err != nil {
 			logging.Errorf("main", "failover: promoted orchestrator stopped: %v", err)
 		} else {
 			logging.Infof("main", "failover: promoted orchestrator stopped unexpectedly")
 		}
-		runDone <- err
 		f.mu.Lock()
+		closeServer := false
 		if f.promoted == server {
 			f.promoted = nil
 			f.stopWatchLocked()
+			closeServer = true
 		}
 		if f.retired == server {
 			f.retired = nil
+			closeServer = true
 		}
 		f.mu.Unlock()
+		if closeServer {
+			if closeErr := server.Close(); closeErr != nil {
+				logging.Errorf("main", "failover: close stopped orchestrator: %v", closeErr)
+			}
+		}
+		run.err = err
+		close(run.done)
 	}()
-
-	client := &http.Client{Timeout: 3 * time.Second, Transport: identity.ClientTransport()}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	client := &http.Client{
+		Timeout:   3 * time.Second,
+		Transport: identity.ClientTransport(),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := waitForStatusEndpoint(ctx, client, localHTTPSAddress(f.orchestrator.ListenAddr), runDone); err != nil {
-		return err
+	if err := waitForStatusEndpoint(probeCtx, client, localHTTPSAddress(f.orchestrator.ListenAddr), identity.ID(), run); err != nil {
+		return f.abortPromotion(server, run, err)
 	}
-	if err := f.agent.PromoteToOrchestrator(address); err != nil {
-		return fmt.Errorf("update local coordinator state: %w", err)
+	if err := f.checkPromotion(ctx, server); err != nil {
+		return f.abortPromotion(server, run, err)
 	}
-	f.startWatch(server, identity, replacedID)
+	if err := f.agent.PromoteToOrchestratorIfCurrent(ctx, address, replacedID, replacedAddress); err != nil {
+		return errors.Join(fmt.Errorf("update local coordinator state: %w", err), f.discardPromotion(server, true))
+	}
+	if err := f.checkPromotion(ctx, server); err != nil {
+		f.agent.CancelLocalPromotion(address, replacedID, replacedAddress)
+		return f.abortPromotion(server, run, err)
+	}
+	if !f.startWatch(server, identity, replacedID) {
+		f.agent.CancelLocalPromotion(address, replacedID, replacedAddress)
+		return f.abortPromotion(server, run, errFailoverClosed)
+	}
+	if err := f.checkPromotion(ctx, server); err != nil {
+		f.agent.CancelLocalPromotion(address, replacedID, replacedAddress)
+		return f.abortPromotion(server, run, err)
+	}
 	return nil
+}
+
+func (f *failoverCoordinator) abortPromotion(server *orchestrator.Server, run *promotionRun, cause error) error {
+	closeErr := f.discardPromotion(server, false)
+	f.mu.Lock()
+	retired := f.retired == server
+	f.mu.Unlock()
+	if !retired {
+		<-run.done
+	}
+	return errors.Join(cause, closeErr)
 }
 
 // reinstate resumes a previously retired promoted server, which still owns
 // the orchestrator listener.
-func (f *failoverCoordinator) reinstate(server *orchestrator.Server, address string, identity promotionIdentity, replacedID string) error {
+func (f *failoverCoordinator) reinstate(ctx context.Context, server *orchestrator.Server, address string, identity promotionIdentity, replacedID, replacedAddress string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := identity.TrustPeerDetails(identity.ID(), identity.CertificatePEM(), "orchestrator", address); err != nil {
 		return fmt.Errorf("trust promoted node identity: %w", err)
 	}
-	server.Reinstate()
 	f.mu.Lock()
-	if f.retired != server {
+	if f.closed || f.retired != server || ctx.Err() != nil {
+		closed := f.closed
 		f.mu.Unlock()
-		server.Retire()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if closed {
+			return errFailoverClosed
+		}
 		return errors.New("retired orchestrator stopped before it could be reinstated")
 	}
 	f.retired = nil
 	f.promoted = server
 	f.mu.Unlock()
-	if err := f.agent.PromoteToOrchestrator(address); err != nil {
-		server.Retire()
-		f.mu.Lock()
-		if f.promoted == server {
-			f.promoted = nil
-			f.retired = server
-		}
-		f.mu.Unlock()
-		return fmt.Errorf("update local coordinator state: %w", err)
+	if err := f.agent.PromoteToOrchestratorIfCurrent(ctx, address, replacedID, replacedAddress); err != nil {
+		return errors.Join(fmt.Errorf("update local coordinator state: %w", err), f.discardPromotion(server, true))
 	}
-	f.startWatch(server, identity, replacedID)
+	if err := f.checkPromotion(ctx, server); err != nil {
+		f.agent.CancelLocalPromotion(address, replacedID, replacedAddress)
+		return errors.Join(err, f.discardPromotion(server, true))
+	}
+	server.Reinstate()
+	if err := f.checkPromotion(ctx, server); err != nil {
+		f.agent.CancelLocalPromotion(address, replacedID, replacedAddress)
+		return errors.Join(err, f.discardPromotion(server, true))
+	}
+	if !f.startWatch(server, identity, replacedID) {
+		f.agent.CancelLocalPromotion(address, replacedID, replacedAddress)
+		return errors.Join(errFailoverClosed, f.discardPromotion(server, true))
+	}
+	if err := f.checkPromotion(ctx, server); err != nil {
+		f.agent.CancelLocalPromotion(address, replacedID, replacedAddress)
+		return errors.Join(err, f.discardPromotion(server, true))
+	}
+	return nil
+}
+
+func (f *failoverCoordinator) checkPromotion(ctx context.Context, server *orchestrator.Server) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed {
+		return errFailoverClosed
+	}
+	if f.promoted != server {
+		return errors.New("promoted orchestrator stopped during startup")
+	}
+	return ctx.Err()
+}
+
+func (f *failoverCoordinator) discardPromotion(server *orchestrator.Server, keepRetired bool) error {
+	server.Retire()
+	f.mu.Lock()
+	owned := f.promoted == server
+	if owned {
+		f.promoted = nil
+		f.stopWatchLocked()
+		if keepRetired && !f.closed {
+			f.retired = server
+			owned = false
+		}
+	}
+	f.mu.Unlock()
+	if owned {
+		if err := server.Close(); err != nil {
+			return fmt.Errorf("close cancelled promoted orchestrator: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -316,26 +488,37 @@ const defaultStepDownWatchPeriod = 5 * time.Second
 
 // startWatch monitors a promoted server for a competing orchestrator and
 // steps down when one should lead instead (see stepDownCandidates).
-func (f *failoverCoordinator) startWatch(server *orchestrator.Server, identity promotionIdentity, replacedID string) {
+func (f *failoverCoordinator) startWatch(server *orchestrator.Server, identity promotionIdentity, replacedID string) bool {
 	ctx, cancel := context.WithCancel(context.Background())
 	f.mu.Lock()
-	if f.closed {
+	if f.closed || f.promoted != server {
 		f.mu.Unlock()
 		cancel()
-		return
+		return false
 	}
 	f.stopWatchLocked()
 	f.stopWatch = cancel
 	period := f.watchPeriod
+	f.watches.Add(1)
 	f.mu.Unlock()
 	if period <= 0 {
 		period = defaultStepDownWatchPeriod
 	}
-	client := &http.Client{Timeout: 3 * time.Second, Transport: identity.ClientTransport()}
-	probe := func(ctx context.Context, address string) error {
-		return probeStatus(ctx, client, address)
+	client := &http.Client{
+		Timeout:   3 * time.Second,
+		Transport: identity.ClientTransport(),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
-	go f.watch(ctx, period, server, identity.IsTrustedID, replacedID, probe)
+	probe := func(ctx context.Context, address, expectedID string) error {
+		return probeStatusForIdentity(ctx, client, address, expectedID)
+	}
+	go func() {
+		defer f.watches.Done()
+		f.watch(ctx, period, server, identity.IsTrustedID, replacedID, probe)
+	}()
+	return true
 }
 
 func (f *failoverCoordinator) stopWatchLocked() {
@@ -353,7 +536,7 @@ func (f *failoverCoordinator) watch(
 	server *orchestrator.Server,
 	isTrusted func(string) bool,
 	replacedID string,
-	probe func(context.Context, string) error,
+	probe func(context.Context, string, string) error,
 ) {
 	ticker := time.NewTicker(period)
 	defer ticker.Stop()
@@ -379,13 +562,16 @@ func (f *failoverCoordinator) watch(
 	}
 }
 
-func firstHealthyChallenger(ctx context.Context, candidates []discovery.Peer, probe func(context.Context, string) error) (discovery.Peer, bool) {
+func firstHealthyChallenger(ctx context.Context, candidates []discovery.Peer, probe func(context.Context, string, string) error) (discovery.Peer, bool) {
 	for _, candidate := range candidates {
-		if ctx.Err() != nil {
-			return discovery.Peer{}, false
-		}
-		if err := probe(ctx, candidate.PeerAddr); err == nil {
-			return candidate, true
+		for _, address := range candidate.Endpoints() {
+			if ctx.Err() != nil {
+				return discovery.Peer{}, false
+			}
+			if err := probe(ctx, address, candidate.ID); err == nil {
+				candidate.PeerAddr = address
+				return candidate, true
+			}
 		}
 	}
 	return discovery.Peer{}, false
@@ -449,7 +635,11 @@ func localHTTPSAddress(listenAddr string) string {
 
 // probeStatus makes one status request; any 2xx answer means the instance
 // currently serves as an elected orchestrator (yielded ones answer 503).
-func probeStatus(ctx context.Context, client *http.Client, address string) error {
+func probeStatus(ctx context.Context, client *http.Client, address, expectedID string) error {
+	return probeStatusForIdentity(ctx, client, address, expectedID)
+}
+
+func probeStatusForIdentity(ctx context.Context, client *http.Client, address, expectedID string) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(address, "/")+"/api/status", nil)
 	if err != nil {
 		return fmt.Errorf("create orchestrator status request: %w", err)
@@ -459,26 +649,30 @@ func probeStatus(ctx context.Context, client *http.Client, address string) error
 		return err
 	}
 	defer closeutil.Discard(response.Body)
+	if expectedID != "" && (response.TLS == nil || len(response.TLS.PeerCertificates) == 0 ||
+		response.TLS.PeerCertificates[0].Subject.CommonName != expectedID) {
+		return fmt.Errorf("orchestrator TLS identity does not match expected peer %q", expectedID)
+	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		return fmt.Errorf("orchestrator returned %s", response.Status)
 	}
 	return nil
 }
 
-func waitForStatusEndpoint(ctx context.Context, client *http.Client, address string, runDone <-chan error) error {
+func waitForStatusEndpoint(ctx context.Context, client *http.Client, address, expectedID string, run *promotionRun) error {
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 	var lastErr error
 	for {
-		if err := probeStatus(ctx, client, address); err == nil {
-			return nil
+		if err := probeStatus(ctx, client, address, expectedID); err == nil {
+			return ctx.Err()
 		} else {
 			lastErr = err
 		}
 		select {
-		case err := <-runDone:
-			if err != nil {
-				return fmt.Errorf("promoted orchestrator stopped before becoming healthy: %w", err)
+		case <-run.done:
+			if run.err != nil {
+				return fmt.Errorf("promoted orchestrator stopped before becoming healthy: %w", run.err)
 			}
 			return errors.New("promoted orchestrator stopped before becoming healthy")
 		case <-ctx.Done():
@@ -489,25 +683,27 @@ func waitForStatusEndpoint(ctx context.Context, client *http.Client, address str
 }
 
 func (f *failoverCoordinator) Close() error {
-	f.mu.Lock()
-	if !f.closed {
+	f.closeOnce.Do(func() {
+		f.mu.Lock()
 		f.closed = true
 		if f.closing != nil {
 			close(f.closing)
 		}
-	}
-	f.stopWatchLocked()
-	servers := []*orchestrator.Server{f.promoted, f.retired}
-	f.promoted, f.retired = nil, nil
-	f.mu.Unlock()
-	var closeErr error
-	for _, server := range servers {
-		if server == nil {
-			continue
+		f.stopWatchLocked()
+		servers := []*orchestrator.Server{f.promoted, f.retired}
+		f.promoted, f.retired = nil, nil
+		f.mu.Unlock()
+		for _, server := range servers {
+			if server == nil {
+				continue
+			}
+			if err := server.Close(); err != nil {
+				f.closeErr = errors.Join(f.closeErr, err)
+			}
 		}
-		if err := server.Close(); err != nil && closeErr == nil {
-			closeErr = err
-		}
-	}
-	return closeErr
+		f.elections.Wait()
+		f.runs.Wait()
+		f.watches.Wait()
+	})
+	return f.closeErr
 }

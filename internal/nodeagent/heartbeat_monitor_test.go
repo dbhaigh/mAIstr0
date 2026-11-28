@@ -5,9 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/maistr0/maistr0/internal/peeridentity"
 )
 
 func TestHeartbeatMonitorRequiresConsecutiveFailuresAndRearmsAfterRecovery(t *testing.T) {
@@ -18,7 +21,7 @@ func TestHeartbeatMonitorRequiresConsecutiveFailuresAndRearmsAfterRecovery(t *te
 	monitor := newHeartbeatMonitor(
 		func() string { return "https://orchestrator.example:7450" },
 		func() string { return "orchestrator-a" },
-		func(context.Context, string) error {
+		func(context.Context, string, string) error {
 			if attempts.Add(1) == 5 {
 				return nil
 			}
@@ -64,7 +67,7 @@ func TestHeartbeatMonitorElectionCallbackDoesNotBlockProbes(t *testing.T) {
 	monitor := newHeartbeatMonitor(
 		func() string { return "https://orchestrator.example:7450" },
 		func() string { return "orchestrator-a" },
-		func(context.Context, string) error {
+		func(context.Context, string, string) error {
 			attempts.Add(1)
 			select {
 			case probes <- struct{}{}:
@@ -110,6 +113,201 @@ drained:
 	}
 }
 
+func TestHeartbeatMonitorRetriesOnlyRetryableElectionFailure(t *testing.T) {
+	var attempts atomic.Int32
+	elections := make(chan int32, 3)
+	monitor := newHeartbeatMonitor(
+		func() string { return "https://orchestrator.example:7450" },
+		func() string { return "orchestrator-a" },
+		func(context.Context, string, string) error { return errors.New("unreachable") },
+		nil,
+	)
+	monitor.interval = 5 * time.Millisecond
+	monitor.failureLimit = 1
+	monitor.retryInterval = 10 * time.Millisecond
+	monitor.setCancellableElectionStarter(func(context.Context, string) bool {
+		attempt := attempts.Add(1)
+		elections <- attempt
+		return attempt == 1
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { monitor.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+
+	for want := int32(1); want <= 2; want++ {
+		select {
+		case got := <-elections:
+			if got != want {
+				t.Fatalf("election attempt = %d, want %d", got, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for election attempt %d", want)
+		}
+	}
+	select {
+	case got := <-elections:
+		t.Fatalf("non-retryable election was retried: %d", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestHeartbeatMonitorCancelsElectionOnRecoveryAndJoinsOnShutdown(t *testing.T) {
+	var healthy atomic.Bool
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	release := make(chan struct{})
+	monitor := newHeartbeatMonitor(
+		func() string { return "https://orchestrator.example:7450" },
+		func() string { return "orchestrator-a" },
+		func(context.Context, string, string) error {
+			if healthy.Load() {
+				return nil
+			}
+			return errors.New("unreachable")
+		},
+		nil,
+	)
+	monitor.interval = 5 * time.Millisecond
+	monitor.failureLimit = 1
+	monitor.setCancellableElectionStarter(func(ctx context.Context, _ string) bool {
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+		<-release
+		return false
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { monitor.Run(ctx); close(done) }()
+	defer func() {
+		cancel()
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		<-done
+	}()
+
+	receiveSignal(t, started)
+	healthy.Store(true)
+	receiveSignal(t, cancelled)
+	cancel()
+	select {
+	case <-done:
+		t.Fatal("monitor stopped before its cancelled election finished")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(release)
+	receiveSignal(t, done)
+}
+
+func TestHeartbeatMonitorCancelsPendingRetryAfterRecovery(t *testing.T) {
+	var healthy atomic.Bool
+	elections := make(chan struct{}, 2)
+	recovered := make(chan string, 1)
+	monitor := newHeartbeatMonitor(
+		func() string { return "https://orchestrator.example:7450" },
+		func() string { return "orchestrator-a" },
+		func(context.Context, string, string) error {
+			if healthy.Load() {
+				return nil
+			}
+			return errors.New("unreachable")
+		},
+		func(id string) { recovered <- id },
+	)
+	monitor.interval = 5 * time.Millisecond
+	monitor.failureLimit = 1
+	monitor.retryInterval = 10 * time.Millisecond
+	monitor.setRetryableElectionStarter(func(string) bool {
+		healthy.Store(true)
+		elections <- struct{}{}
+		return true
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { monitor.Run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	receiveSignal(t, elections)
+	if got := receiveString(t, recovered); got != "orchestrator-a" {
+		t.Fatalf("recovered coordinator = %q", got)
+	}
+	select {
+	case <-elections:
+		t.Fatal("failover retried after the coordinator recovered")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestHeartbeatMonitorCancelsOldElectionWhenCoordinatorChanges(t *testing.T) {
+	var replacement atomic.Bool
+	started := make(chan string, 2)
+	cancelled := make(chan struct{})
+	release := make(chan struct{})
+	recoveries := make(chan string, 1)
+	monitor := newHeartbeatMonitor(
+		func() string {
+			if replacement.Load() {
+				return "https://replacement:7450"
+			}
+			return "https://original:7450"
+		},
+		func() string {
+			if replacement.Load() {
+				return "replacement"
+			}
+			return "original"
+		},
+		func(context.Context, string, string) error { return errors.New("unreachable") },
+		func(id string) { recoveries <- id },
+	)
+	monitor.interval = 5 * time.Millisecond
+	monitor.failureLimit = 1
+	monitor.setCancellableElectionStarter(func(ctx context.Context, id string) bool {
+		started <- id
+		if id == "original" {
+			<-ctx.Done()
+			close(cancelled)
+			<-release
+		}
+		return true
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { monitor.Run(ctx); close(done) }()
+	defer func() {
+		cancel()
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		<-done
+	}()
+
+	if got := receiveString(t, started); got != "original" {
+		t.Fatalf("first election = %q", got)
+	}
+	replacement.Store(true)
+	receiveSignal(t, cancelled)
+	select {
+	case got := <-started:
+		t.Fatalf("new election %q overlapped the old election", got)
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(release)
+	if got := receiveString(t, started); got != "replacement" {
+		t.Fatalf("replacement election = %q", got)
+	}
+	select {
+	case id := <-recoveries:
+		t.Fatalf("coordinator change falsely reported recovery of %q", id)
+	default:
+	}
+}
+
 func TestStatusProbeRequestsAPIStatusAndRejectsUnhealthyResponses(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -134,6 +332,53 @@ func TestStatusProbeRequestsAPIStatusAndRejectsUnhealthyResponses(t *testing.T) 
 				t.Fatalf("statusProbe() error = %v, wantError %t", err, test.wantError)
 			}
 		})
+	}
+}
+
+func TestAuthenticatedHeartbeatRequiresExpectedCoordinatorIdentity(t *testing.T) {
+	open := func(id string) *peeridentity.Identity {
+		t.Helper()
+		identity, err := peeridentity.Open(filepath.Join(t.TempDir(), id+".json"), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return identity
+	}
+	node, expected, other := open("node"), open("expected"), open("other")
+	for _, peer := range []*peeridentity.Identity{expected, other} {
+		if err := node.TrustPeer(peer.ID(), peer.CertificatePEM()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var requests atomic.Int32
+	var redirect atomic.Bool
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if redirect.Load() {
+			http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	server.TLS = other.ServerTLSConfig()
+	server.StartTLS()
+	defer server.Close()
+
+	if err := authenticatedStatusProbe(context.Background(), server.URL, other.ID(), node.ClientTransportForID); err != nil {
+		t.Fatalf("matching coordinator rejected: %v", err)
+	}
+	if err := authenticatedStatusProbe(context.Background(), server.URL, expected.ID(), node.ClientTransportForID); err == nil {
+		t.Fatal("a different pinned peer satisfied the coordinator health check")
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("wrong-identity heartbeat reached the HTTP handler: %d requests", got)
+	}
+	redirect.Store(true)
+	if err := authenticatedStatusProbe(context.Background(), server.URL, other.ID(), node.ClientTransportForID); err == nil {
+		t.Fatal("coordinator health redirect was accepted")
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("coordinator health redirect was followed: %d requests", got)
 	}
 }
 

@@ -27,9 +27,32 @@ func Beacon(get func() Announcement, interval time.Duration, stop <-chan struct{
 }
 
 func BeaconWithSecret(get func() Announcement, interval time.Duration, stop <-chan struct{}, secret []byte) {
-	fallback, err := listenUDP("udp4", ":0", true)
-	if err != nil {
-		logging.Errorf("discovery", "discovery: beacon disabled, could not open UDP socket: %v", err)
+	beaconWithSecret(get, nil, interval, stop, secret)
+}
+
+// BeaconWithSecretOnInterfaces can adapt the existing announcement addresses
+// for each egress interface without changing the serialized wire format.
+func BeaconWithSecretOnInterfaces(
+	get func() Announcement,
+	forInterface func(Announcement, net.IP) Announcement,
+	interval time.Duration,
+	stop <-chan struct{},
+	secret []byte,
+) {
+	beaconWithSecret(get, forInterface, interval, stop, secret)
+}
+
+func beaconWithSecret(
+	get func() Announcement,
+	forInterface func(Announcement, net.IP) Announcement,
+	interval time.Duration,
+	stop <-chan struct{},
+	secret []byte,
+) {
+	fallback := openBeaconFallback(stop, listenerRetryMin, listenerRetryMax, func() (net.PacketConn, error) {
+		return listenUDP("udp4", ":0", true)
+	})
+	if fallback == nil {
 		return
 	}
 	sender := newBeaconSender(fallback, func(local net.IP) (net.PacketConn, error) {
@@ -42,22 +65,14 @@ func BeaconWithSecret(get func() Announcement, interval time.Duration, stop <-ch
 		if ann.ID == "" { // empty announcement = skip this tick (e.g. yielded orchestrator)
 			return
 		}
-		if len(secret) != 0 {
-			ann, err = signAnnouncement(ann, secret, time.Now())
-			if err != nil {
-				logging.Errorf("discovery", "discovery: could not authenticate LAN announcement: %v", err)
-				return
-			}
-		}
-		buf, err := json.Marshal(ann)
-		if err != nil {
-			return
-		}
 		routes := broadcastRoutes()
 		if len(routes) == 0 {
 			logging.Infof("discovery", "discovery: no non-loopback IPv4 interface found; announcement not sent")
 		}
-		sender.send(buf, routes)
+		issuedAt := time.Now()
+		sender.sendPerRoute(routes, func(route broadcastRoute) ([]byte, error) {
+			return marshalInterfaceAnnouncement(ann, route.Local, forInterface, secret, issuedAt)
+		})
 	}
 
 	send()
@@ -73,6 +88,60 @@ func BeaconWithSecret(get func() Announcement, interval time.Duration, stop <-ch
 	}
 }
 
+func marshalInterfaceAnnouncement(
+	ann Announcement,
+	local net.IP,
+	forInterface func(Announcement, net.IP) Announcement,
+	secret []byte,
+	issuedAt time.Time,
+) ([]byte, error) {
+	if forInterface != nil {
+		ann = forInterface(ann, local)
+	}
+	if len(secret) != 0 {
+		var err error
+		ann, err = signAnnouncement(ann, secret, issuedAt)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(ann)
+}
+
+func openBeaconFallback(
+	stop <-chan struct{},
+	retryMin, retryMax time.Duration,
+	open func() (net.PacketConn, error),
+) net.PacketConn {
+	delay := retryMin
+	for {
+		select {
+		case <-stop:
+			return nil
+		default:
+		}
+		conn, err := open()
+		if err == nil {
+			select {
+			case <-stop:
+				_ = conn.Close()
+				return nil
+			default:
+			}
+			return conn
+		}
+		logging.Errorf("discovery", "discovery: could not open beacon socket: %v; retrying", err)
+		timer := time.NewTimer(delay)
+		select {
+		case <-stop:
+			timer.Stop()
+			return nil
+		case <-timer.C:
+		}
+		delay = min(delay*2, retryMax)
+	}
+}
+
 // beaconSender owns the per-interface beacon sockets. It is used only by the
 // Beacon goroutine and is not safe for concurrent use.
 type beaconSender struct {
@@ -80,8 +149,11 @@ type beaconSender struct {
 	open       func(local net.IP) (net.PacketConn, error)
 	port       int
 	conns      map[string]net.PacketConn
-	bindFailed map[string]bool
+	retryAfter map[string]time.Time
+	now        func() time.Time
 }
+
+const beaconBindRetry = 5 * time.Second
 
 func newBeaconSender(fallback net.PacketConn, open func(net.IP) (net.PacketConn, error)) *beaconSender {
 	return newBeaconSenderWithPort(fallback, open, Port)
@@ -93,7 +165,8 @@ func newBeaconSenderWithPort(fallback net.PacketConn, open func(net.IP) (net.Pac
 		open:       open,
 		port:       port,
 		conns:      make(map[string]net.PacketConn),
-		bindFailed: make(map[string]bool),
+		retryAfter: make(map[string]time.Time),
+		now:        time.Now,
 	}
 }
 
@@ -101,11 +174,26 @@ func newBeaconSenderWithPort(fallback net.PacketConn, open func(net.IP) (net.Pac
 // address, falling back to the unbound socket when binding is impossible.
 // Sockets for addresses that disappeared are closed.
 func (s *beaconSender) send(buf []byte, routes []broadcastRoute) {
+	s.sendPerRoute(routes, func(broadcastRoute) ([]byte, error) { return buf, nil })
+}
+
+func (s *beaconSender) sendPerRoute(routes []broadcastRoute, encode func(broadcastRoute) ([]byte, error)) {
 	current := make(map[string]bool, len(routes))
 	for _, route := range routes {
 		key := route.Local.String()
 		current[key] = true
 		conn := s.connFor(route.Local)
+		encodedRoute := route
+		if conn == s.fallback {
+			// A fallback socket may use a different interface than the one
+			// that failed to bind, so do not claim that interface's address.
+			encodedRoute.Local = nil
+		}
+		buf, err := encode(encodedRoute)
+		if err != nil {
+			logging.Errorf("discovery", "discovery: could not encode LAN announcement: %v", err)
+			continue
+		}
 		target := &net.UDPAddr{IP: route.Broadcast, Port: s.port}
 		if _, err := conn.WriteTo(buf, target); err != nil {
 			logging.Errorf("discovery", "discovery: broadcast from %s to %s failed: %v", key, route.Broadcast, err)
@@ -121,9 +209,9 @@ func (s *beaconSender) send(buf []byte, routes []broadcastRoute) {
 			delete(s.conns, key)
 		}
 	}
-	for key := range s.bindFailed {
+	for key := range s.retryAfter {
 		if !current[key] {
-			delete(s.bindFailed, key)
+			delete(s.retryAfter, key)
 		}
 	}
 }
@@ -133,15 +221,16 @@ func (s *beaconSender) connFor(local net.IP) net.PacketConn {
 	if conn, ok := s.conns[key]; ok {
 		return conn
 	}
-	if s.bindFailed[key] {
+	if retryAt, ok := s.retryAfter[key]; ok && s.now().Before(retryAt) {
 		return s.fallback
 	}
 	conn, err := s.open(local)
 	if err != nil {
 		logging.Errorf("discovery", "discovery: could not bind beacon to %s, using the default route: %v", key, err)
-		s.bindFailed[key] = true
+		s.retryAfter[key] = s.now().Add(beaconBindRetry)
 		return s.fallback
 	}
+	delete(s.retryAfter, key)
 	s.conns[key] = conn
 	return conn
 }

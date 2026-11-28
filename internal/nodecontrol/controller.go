@@ -122,6 +122,10 @@ func newController(options Options) (*Controller, error) {
 	if err != nil {
 		return nil, fmt.Errorf("nodecontrol: load node config: %w", err)
 	}
+	if nodeConfig.ProtectedIdentity && settings.MemoryPath != nil && *settings.MemoryPath != "" &&
+		(settings.Role == nil || *settings.Role != "node") {
+		return nil, errors.New("nodecontrol: protected identities with an auto or combined role require separate node and orchestrator config memory paths, not a runtime memory_path override")
+	}
 	if settings.OrchestratorListenAddr != nil && *settings.OrchestratorListenAddr != "" {
 		orchestratorConfig.ListenAddr = *settings.OrchestratorListenAddr
 	}
@@ -170,7 +174,7 @@ func newController(options Options) (*Controller, error) {
 	if nodeConfig.MemoryPath != "" {
 		identityPath = nodeConfig.MemoryPath + ".identity"
 	}
-	identity, err := peeridentity.Open(identityPath, nodeConfig.NodeID)
+	identity, err := peeridentity.OpenConfigured(identityPath, nodeConfig.NodeID, nodeConfig.ProtectedIdentity)
 	if err != nil {
 		return nil, fmt.Errorf("nodecontrol: open shared node identity: %w", err)
 	}
@@ -214,12 +218,7 @@ func (c *Controller) run(ctx context.Context) error {
 	mux.HandleFunc("POST /api/service/{action}", c.handleAction)
 	mux.HandleFunc("GET /api/runtime-settings", c.handleRuntimeSettings)
 	mux.HandleFunc("PATCH /api/runtime-settings", c.handleRuntimeSettings)
-	handler := c.identity.RequireTrustedPeer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !c.authorizeCurrentOrchestrator(w, r) {
-			return
-		}
-		mux.ServeHTTP(w, r)
-	}))
+	handler := c.authorizedHandler(mux)
 	server := &http.Server{
 		Handler: httpx.Chain(
 			handler,
@@ -349,6 +348,36 @@ func (c *Controller) startChild() error {
 	settings.NoPeerUpdates = persistedSettings.NoPeerUpdates
 	settings.AllowCentralUpdates = persistedSettings.AllowCentralUpdates
 	settings.NoCentralUpdates = persistedSettings.NoCentralUpdates
+	nodeConfig, err := config.LoadNodeConfig(c.nodeConfigPath)
+	if err != nil {
+		return fmt.Errorf("reload node configuration before starting child: %w", err)
+	}
+	if nodeConfig.ProtectedIdentity != c.identity.IsProtected() {
+		return errors.New("nodecontrol: identity protection changed; restart the controller after a coordinated migration")
+	}
+	if nodeConfig.ProtectedIdentity {
+		if nodeConfig.NodeID == "" {
+			nodeConfig.NodeID = nodeagent.DefaultNodeID()
+		}
+		if settings.MemoryPath != nil && *settings.MemoryPath != "" {
+			nodeConfig.MemoryPath = *settings.MemoryPath
+		}
+		identityPath := peeridentity.DefaultPath(nodeConfig.NodeID)
+		if nodeConfig.MemoryPath != "" {
+			identityPath = nodeConfig.MemoryPath + ".identity"
+		}
+		expected, err := os.Stat(c.identity.Path())
+		if err != nil {
+			return fmt.Errorf("inspect controller identity: %w", err)
+		}
+		actual, err := os.Stat(identityPath)
+		if err != nil {
+			return fmt.Errorf("inspect child identity: %w", err)
+		}
+		if nodeConfig.NodeID != c.nodeID || !os.SameFile(expected, actual) {
+			return errors.New("nodecontrol: child configuration no longer matches the controller's protected identity; restart the controller after a coordinated migration")
+		}
+	}
 	args, err := childArgs(c.runtimePath, c.nodeConfigPath, c.controlAddress, settings,
 		os.Getpid(), c.restartArgs, c.serviceManaged)
 	if err != nil {
@@ -509,13 +538,24 @@ func (c *Controller) stopDiscovery() {
 	}
 }
 
+func (c *Controller) authorizedHandler(next http.Handler) http.Handler {
+	trusted := c.identity.RequireTrustedPeer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if c.authorizeCurrentOrchestrator(w, r) {
+			next.ServeHTTP(w, r)
+		}
+	}))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := c.identity.ReloadTrustedPeers(); err != nil {
+			http.Error(w, "unable to refresh the paired identity roster", http.StatusServiceUnavailable)
+			return
+		}
+		trusted.ServeHTTP(w, r)
+	})
+}
+
 func (c *Controller) authorizeCurrentOrchestrator(w http.ResponseWriter, r *http.Request) bool {
 	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
 		http.Error(w, "a paired orchestrator identity is required", http.StatusForbidden)
-		return false
-	}
-	if err := c.identity.ReloadTrustedPeers(); err != nil {
-		http.Error(w, "unable to refresh the paired identity roster", http.StatusServiceUnavailable)
 		return false
 	}
 	peerID := strings.TrimSpace(r.TLS.PeerCertificates[0].Subject.CommonName)

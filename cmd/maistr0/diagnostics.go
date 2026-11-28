@@ -6,9 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +35,8 @@ const (
 	maxDiagnosticLogFiles     = 8
 	maxDiagnosticLogBytes     = 256 << 10
 	maxDiagnosticErrors       = 10
+	maxDiagnosticPeers        = 16
+	maxDiagnosticResponse     = 2 << 20
 )
 
 type diagnosticConfig struct {
@@ -110,14 +116,13 @@ func loadDiagnosticsConfig(options configPrintOptions) (string, diagnosticConfig
 		if nodeCfg.NodeID == "" {
 			nodeCfg.NodeID = nodeagent.DefaultNodeID()
 		}
-		if nodeCfg.AdvertiseAddr == "" {
-			port := ""
-			if index := strings.LastIndex(nodeCfg.ListenAddr, ":"); index >= 0 {
-				port = nodeCfg.ListenAddr[index:]
-			}
-			nodeCfg.AdvertiseAddr = "https://" + discovery.OutboundIP() + port
-		}
 		nodeCfg.Normalize()
+		if nodeCfg.AdvertiseAddr == "" {
+			nodeCfg.AdvertiseAddr, err = discovery.DefaultAdvertisedAddress(nodeCfg.ListenAddr)
+			if err != nil {
+				return "", diagnosticConfig{}, fmt.Errorf("node advertised address: %w", err)
+			}
+		}
 		if err := validateNodeConfigWithoutFilesystemChanges(nodeCfg); err != nil {
 			return "", diagnosticConfig{}, fmt.Errorf("node config: %w", err)
 		}
@@ -195,6 +200,12 @@ func loadDiagnosticsConfig(options configPrintOptions) (string, diagnosticConfig
 		nodeCfg.NodeID = nodeagent.DefaultNodeID()
 	}
 	nodeCfg.Normalize()
+	if nodeCfg.AdvertiseAddr == "" {
+		nodeCfg.AdvertiseAddr, err = discovery.DefaultAdvertisedAddress(nodeCfg.ListenAddr)
+		if err != nil {
+			return "", diagnosticConfig{}, fmt.Errorf("node advertised address: %w", err)
+		}
+	}
 	if err := validateNodeConfigWithoutFilesystemChanges(nodeCfg); err != nil {
 		return "", diagnosticConfig{}, fmt.Errorf("node config: %w", err)
 	}
@@ -226,6 +237,7 @@ func writeDiagnostics(out io.Writer, role string, cfg diagnosticConfig, logPath 
 	if role != "node" {
 		fmt.Fprintf(&report, "\nOrchestrator (configured)\n  listen_addr: %s\n  mode: %s\n  harness: %s\n  discovery_enabled: %t\n",
 			cfg.Orchestrator.ListenAddr, cfg.Orchestrator.Mode, cfg.Orchestrator.Harness, cfg.Orchestrator.DiscoveryEnabled)
+		fmt.Fprintf(&report, "  discovery_authentication: %s\n", discovery.SecurityStatusForKey(cfg.Orchestrator.DiscoveryHMACKey()).DiscoveryAuthentication)
 		owner := "orchestrator-" + discovery.OutboundIP()
 		memoryPath := cfg.Orchestrator.MemoryPath
 		if memoryPath == "" {
@@ -246,6 +258,13 @@ func writeDiagnostics(out io.Writer, role string, cfg diagnosticConfig, logPath 
 	if role != "orchestrator" || cfg.Node.NodeID != "" {
 		fmt.Fprintf(&report, "\nNode (configured)\n  listen_addr: %s\n  discovery_enabled: %t\n  orchestrator_configured: %t\n",
 			cfg.Node.ListenAddr, cfg.Node.DiscoveryEnabled, cfg.Node.OrchestratorAddr != "")
+		nodeID := cfg.Node.NodeID
+		if nodeID == "" {
+			nodeID = nodeagent.DefaultNodeID()
+		}
+		fmt.Fprintf(&report, "  node_id: %q\n  advertise_addr: %s\n  orchestrator_addr: %s\n  discovery_authentication: %s\n",
+			nodeID, diagnosticEndpoint(cfg.Node.AdvertiseAddr), diagnosticEndpoint(cfg.Node.OrchestratorAddr),
+			discovery.SecurityStatusForKey(cfg.Node.DiscoveryHMACKey()).DiscoveryAuthentication)
 		for _, status := range probeNodeEngines(cfg.Node) {
 			switch {
 			case status.skipped:
@@ -255,10 +274,6 @@ func writeDiagnostics(out io.Writer, role string, cfg diagnosticConfig, logPath 
 			default:
 				fmt.Fprintf(&report, "  engine %s: unavailable\n", status.name)
 			}
-		}
-		nodeID := cfg.Node.NodeID
-		if nodeID == "" {
-			nodeID = nodeagent.DefaultNodeID()
 		}
 		memoryPath := cfg.Node.MemoryPath
 		if memoryPath == "" {
@@ -271,6 +286,29 @@ func writeDiagnostics(out io.Writer, role string, cfg diagnosticConfig, logPath 
 		fmt.Fprintf(&report, "  memory_database: %s\n  task_history_database: %s\n",
 			checkBoltDatabase(memoryPath), checkBoltDatabase(taskPath))
 	}
+
+	fmt.Fprintln(&report, "\nLAN interfaces (local snapshot; not a reachability test)")
+	interfaces, interfaceErr := net.Interfaces()
+	if interfaceErr != nil {
+		fmt.Fprintf(&report, "  unavailable (%s)\n", safeHealthError(interfaceErr))
+	} else {
+		for _, iface := range interfaces {
+			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			addresses, err := iface.Addrs()
+			if err != nil {
+				fmt.Fprintf(&report, "  %q: unavailable (%s)\n", iface.Name, safeHealthError(err))
+				continue
+			}
+			for _, address := range addresses {
+				if ip, ok := address.(*net.IPNet); ok && ip.IP.To4() != nil && !ip.IP.IsLinkLocalUnicast() {
+					fmt.Fprintf(&report, "  %q: %s\n", iface.Name, ip.String())
+				}
+			}
+		}
+	}
+	writeLiveLANDiagnostics(&report, role, cfg)
 
 	errors, err := recentDiagnosticErrors(logPath, time.Now())
 	switch {
@@ -286,6 +324,174 @@ func writeDiagnostics(out io.Writer, role string, cfg diagnosticConfig, logPath 
 	}
 	_, err = io.WriteString(out, report.String())
 	return err
+}
+
+// writeLiveLANDiagnostics only contacts local loopback APIs. Discovery data
+// is observational and must not be presented as proof of peer authentication.
+func writeLiveLANDiagnostics(out io.Writer, role string, cfg diagnosticConfig) {
+	transport := &http.Transport{}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	if role != "orchestrator" || cfg.Node.NodeID != "" {
+		writeLiveRoleDiagnostics(out, client, "node", cfg.Node.ListenAddr, cfg.Node.NodeID)
+	}
+	if role != "node" {
+		writeLiveRoleDiagnostics(out, client, "orchestrator", cfg.Orchestrator.ListenAddr, "")
+	}
+}
+
+func writeLiveRoleDiagnostics(out io.Writer, client *http.Client, role, listenAddr, nodeID string) {
+	fmt.Fprintf(out, "\nLive %s (local API)\n", role)
+	_, port, err := net.SplitHostPort(listenAddr)
+	if err != nil || port == "" || port == "0" {
+		fmt.Fprintln(out, "  unavailable (listen address has no fixed port)")
+		return
+	}
+	base := "http://" + net.JoinHostPort("127.0.0.1", port)
+	var status struct {
+		Role string `json:"role"`
+	}
+	header, code, err := readDiagnosticJSON(client, base+"/api/status", &status)
+	if err != nil {
+		fmt.Fprintln(out, "  unavailable (local status request failed)")
+		return
+	}
+	if code < http.StatusOK || code >= http.StatusMultipleChoices {
+		fmt.Fprintf(out, "  unavailable (local status returned HTTP %d)\n", code)
+		return
+	}
+	if status.Role != role {
+		fmt.Fprintln(out, "  unavailable (unexpected service on local port)")
+		return
+	}
+	fmt.Fprintln(out, "  local_api: available")
+	listenerState := header.Get(discovery.ListenerStateHeader)
+	failures, failureErr := strconv.ParseUint(header.Get(discovery.ListenerFailuresHeader), 10, 64)
+	if (listenerState == "bound" || listenerState == "unbound") && failureErr == nil {
+		fmt.Fprintf(out, "  discovery listener: %s (bind/read failures since startup: %d)\n", listenerState, failures)
+	} else {
+		fmt.Fprintln(out, "  discovery listener: not running or status unavailable")
+	}
+	if role == "node" {
+		var pairing struct {
+			Role                       string `json:"role"`
+			OrchestratorID             string `json:"orchestrator_id"`
+			OrchestratorAddr           string `json:"orchestrator_addr"`
+			Trusted                    *bool  `json:"trusted"`
+			Joined                     *bool  `json:"joined"`
+			PairingRequired            *bool  `json:"pairing_required"`
+			RequirePairingVerification *bool  `json:"require_pairing_verification"`
+		}
+		_, code, err = readDiagnosticJSON(client, base+"/api/pairing/status", &pairing)
+		if err != nil || code != http.StatusOK || pairing.Role != "node" ||
+			pairing.Trusted == nil || pairing.Joined == nil {
+			fmt.Fprintln(out, "  pairing and registration: unavailable")
+		} else {
+			fmt.Fprintf(out, "  coordinator_id: %q\n  coordinator_addr: %s\n  paired: %t\n",
+				pairing.OrchestratorID, diagnosticEndpoint(pairing.OrchestratorAddr), *pairing.Trusted)
+			if *pairing.Joined {
+				fmt.Fprintln(out, "  last registration: accepted")
+			} else {
+				fmt.Fprintln(out, "  last registration: not accepted or not attempted")
+			}
+			if pairing.PairingRequired != nil {
+				fmt.Fprintf(out, "  pairing_required: %t\n", *pairing.PairingRequired)
+			}
+			if pairing.RequirePairingVerification != nil {
+				fmt.Fprintf(out, "  strict_pairing: %t\n", *pairing.RequirePairingVerification)
+			}
+		}
+	} else {
+		fmt.Fprintf(out, "  coordinator_view: %q (local election only)\n", header.Get("X-Maistr0-Orchestrator-ID"))
+	}
+
+	var peers []discovery.Peer
+	_, code, err = readDiagnosticJSON(client, base+"/api/discovery", &peers)
+	if err != nil || code != http.StatusOK {
+		fmt.Fprintln(out, "  discovered peers: unavailable")
+	} else {
+		fmt.Fprintf(out, "  discovered peers: %d (announcements only)\n", len(peers))
+		sort.Slice(peers, func(i, j int) bool { return peers[i].ID < peers[j].ID })
+		for index, peer := range peers {
+			if index == maxDiagnosticPeers {
+				fmt.Fprintf(out, "    ... %d more not shown\n", len(peers)-index)
+				break
+			}
+			fmt.Fprintf(out, "    id=%q role=%q endpoint=%s last_seen=%s\n",
+				peer.ID, peer.Role, diagnosticEndpoint(peer.PeerAddr), peer.LastSeen.UTC().Format(time.RFC3339))
+		}
+	}
+	if role == "node" {
+		var nodes []struct {
+			ID           string `json:"id"`
+			VersionError string `json:"version_error"`
+		}
+		_, code, err = readDiagnosticJSON(client, base+"/api/nodes", &nodes)
+		found := false
+		if err == nil && code == http.StatusOK {
+			for _, node := range nodes {
+				if node.ID == nodeID {
+					found = true
+					if node.VersionError != "" {
+						fmt.Fprintln(out, "  cached version compatibility: incompatible")
+					} else {
+						fmt.Fprintln(out, "  cached version compatibility: no incompatibility reported")
+					}
+					break
+				}
+			}
+		}
+		if !found {
+			fmt.Fprintln(out, "  cached version compatibility: unavailable")
+		}
+	}
+	fmt.Fprintln(out, "  peer endpoint reachability and current TLS authentication: not independently checked")
+	fmt.Fprintln(out, "  discovery beacon health: not exposed by the local API")
+}
+
+func readDiagnosticJSON(client *http.Client, address string, value any) (http.Header, int, error) {
+	response, err := client.Get(address)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer closeutil.Discard(response.Body)
+	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+		return response.Header, response.StatusCode, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, maxDiagnosticResponse+1))
+	if err != nil {
+		return response.Header, response.StatusCode, err
+	}
+	if len(data) > maxDiagnosticResponse {
+		return response.Header, response.StatusCode, errors.New("diagnostic response exceeds size limit")
+	}
+	if err := json.Unmarshal(data, value); err != nil {
+		return response.Header, response.StatusCode, err
+	}
+	return response.Header, response.StatusCode, nil
+}
+
+func diagnosticEndpoint(address string) string {
+	if address == "" {
+		return "automatic or not configured"
+	}
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.Hostname() == "" {
+		return "invalid"
+	}
+	host := parsed.Hostname()
+	if port := parsed.Port(); port != "" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return parsed.Scheme + "://" + host
 }
 
 func probeNodeEngines(cfg config.NodeConfig) []engineStatus {

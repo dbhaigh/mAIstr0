@@ -78,6 +78,7 @@ type NodeConfig struct {
 	AutoOpenBrowser              bool                  `json:"auto_open_browser"`
 	TrayMode                     string                `json:"tray_mode"`   // "taskbar" or "hidden" (Windows console behavior)
 	MemoryPath                   string                `json:"memory_path"` // empty = default per-user data dir
+	ProtectedIdentity            bool                  `json:"protected_identity,omitempty"`
 	explicitInvalidConcurrency   bool
 	SyncMaxBytes                 int64 `json:"sync_max_bytes,omitempty"`
 	SyncTimeoutSeconds           int   `json:"sync_timeout_seconds,omitempty"`
@@ -255,6 +256,8 @@ func (cfg NodeConfig) TrustedCentralUpdatePublicKey() ed25519.PublicKey {
 
 type OrchestratorConfig struct {
 	ListenAddr                          string               `json:"listen_addr"`
+	OrchestratorID                      string               `json:"orchestrator_id,omitempty"`
+	ProtectedIdentity                   bool                 `json:"protected_identity,omitempty"`
 	LogLevel                            string               `json:"log_level,omitempty"`
 	Mode                                string               `json:"mode,omitempty"` // "full" or "minimal"
 	Harness                             string               `json:"harness"`        // Registered agent backend; defaults to "pi".
@@ -335,6 +338,12 @@ func (cfg *OrchestratorConfig) Normalize() {
 
 func (cfg OrchestratorConfig) Validate() error {
 	var violations []error
+	if cfg.ProtectedIdentity && cfg.OrchestratorID == "" {
+		violations = append(violations, errors.New("orchestrator_id is required when protected_identity is enabled"))
+	}
+	if cfg.OrchestratorID != "" && !validOrchestratorID(cfg.OrchestratorID) {
+		violations = append(violations, errors.New("orchestrator_id must contain 1 to 256 ASCII letters, digits, dots, underscores, or hyphens and start with a letter or digit"))
+	}
 	if err := validateLogLevel(cfg.LogLevel); err != nil {
 		violations = append(violations, err)
 	}
@@ -425,6 +434,19 @@ func (cfg OrchestratorConfig) Validate() error {
 		modelIDs[model.LogicalID] = struct{}{}
 	}
 	return errors.Join(violations...)
+}
+
+func validOrchestratorID(id string) bool {
+	if len(id) == 0 || len(id) > 256 {
+		return false
+	}
+	for index, char := range id {
+		alphanumeric := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9'
+		if !alphanumeric && (index == 0 || char != '.' && char != '_' && char != '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func DefaultOrchestratorConfig() OrchestratorConfig {

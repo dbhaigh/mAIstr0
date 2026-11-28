@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -49,6 +50,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "sign-update-catalog" {
 		if err := runSignUpdateCatalog(os.Args[2:], os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintf(os.Stderr, "sign-update-catalog failed: %v\n", err)
+			os.Exit(2)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "migrate-identity" {
+		if err := runMigrateIdentity(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "migrate-identity failed: %v\n", err)
 			os.Exit(2)
 		}
 		return
@@ -282,10 +290,17 @@ func main() {
 		if electionOrchCfg.DiscoveryHMACSecret != electionNodeCfg.DiscoveryHMACSecret {
 			fatal("node and orchestrator discovery_hmac_secret must match in auto or both roles")
 		}
-		ip := discovery.OutboundIP()
+		candidateID := electionOrchCfg.OrchestratorID
+		if candidateID == "" {
+			candidateID = "orchestrator-" + discovery.OutboundIP()
+		}
+		candidateAddress, err := discovery.DefaultAdvertisedAddress(electionOrchCfg.ListenAddr)
+		if err != nil {
+			fatalf("cannot determine orchestrator candidate address: %v", err)
+		}
 		candidate := discovery.Announcement{
-			Role: "candidate", ID: "orchestrator-" + ip,
-			PeerAddr: "https://" + ip + portSuffix(electionOrchCfg.ListenAddr),
+			Role: "candidate", ID: candidateID,
+			PeerAddr: candidateAddress,
 			Score:    cluster.SelfScore(hardware.Detect()),
 		}
 		probe := discovery.ListenWithSecret(electionOrchCfg.DiscoveryHMACKey(), candidate.ID)
@@ -293,20 +308,33 @@ func main() {
 			probe.Close()
 			fatalf("cannot elect a single orchestrator without LAN discovery: %v", err)
 		}
+		initialDiscoveryHealth := probe.Health()
+		if !initialDiscoveryHealth.Bound {
+			probe.Close()
+			fatal("cannot start an election while the LAN discovery listener is unavailable")
+		}
 		stop := make(chan struct{})
 		beaconDone := make(chan struct{})
 		go func() {
 			defer close(beaconDone)
-			discovery.BeaconWithSecret(func() discovery.Announcement { return candidate }, 250*time.Millisecond, stop, electionOrchCfg.DiscoveryHMACKey())
+			discovery.BeaconWithSecretOnInterfaces(func() discovery.Announcement { return candidate },
+				func(ann discovery.Announcement, local net.IP) discovery.Announcement {
+					ann.PeerAddr = discovery.AdvertisedAddressOnInterface(ann.PeerAddr, electionOrchCfg.ListenAddr, local)
+					return ann
+				}, 250*time.Millisecond, stop, electionOrchCfg.DiscoveryHMACKey())
 		}()
 		logging.Infof("main", "main: checking for an active orchestrator and startup candidates for %s", startupElectionWindow)
 		started := background.Wait(runCtx, startupElectionWindow)
 		close(stop)
 		<-beaconDone
 		peers := probe.Snapshot()
+		finalDiscoveryHealth := probe.Health()
 		probe.Close()
 		if !started {
 			return
+		}
+		if !electionDiscoveryStable(initialDiscoveryHealth, finalDiscoveryHealth) {
+			fatal("LAN discovery listener failed during the startup election; refusing automatic promotion")
 		}
 		winner := startupOrchestratorWinner(candidate, peers, preferActiveOrchestrator)
 		if winner.ID != candidate.ID {
@@ -423,7 +451,7 @@ func main() {
 			}
 			failover := newFailoverCoordinator(agent, nodeDiscovery, orchCfg, cfg.ListenAddr)
 			updateFailover = failover
-			agent.SetElectionStarter(failover.StartElection)
+			agent.SetCancellableElectionStarter(failover.StartElectionContext)
 			closeOrchestrator = func() {
 				if err := failover.Close(); err != nil {
 					logging.Errorf("main", "promoted orchestrator shutdown: %v", err)
@@ -660,6 +688,10 @@ func main() {
 	})
 }
 
+func electionDiscoveryStable(initial, final discovery.ListenerHealth) bool {
+	return initial.Bound && final.Bound && initial.Failures == final.Failures
+}
+
 func startupOrchestratorWinner(candidate discovery.Announcement, peers []discovery.Peer, preferActive bool) discovery.Announcement {
 	if preferActive {
 		if active, ok := discovery.BestActiveOrchestrator(peers); ok {
@@ -838,11 +870,10 @@ func printNormalizedConfig(out io.Writer, options configPrintOptions) error {
 			cfg.NodeID = nodeagent.DefaultNodeID()
 		}
 		if cfg.AdvertiseAddr == "" {
-			port := ""
-			if index := strings.LastIndex(cfg.ListenAddr, ":"); index >= 0 {
-				port = cfg.ListenAddr[index:]
+			cfg.AdvertiseAddr, err = discovery.DefaultAdvertisedAddress(cfg.ListenAddr)
+			if err != nil {
+				return fmt.Errorf("node advertised address: %w", err)
 			}
-			cfg.AdvertiseAddr = "https://" + discovery.OutboundIP() + port
 		}
 		cfg.Normalize()
 		if err := cfg.Validate(); err != nil {

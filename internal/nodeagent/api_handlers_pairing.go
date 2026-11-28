@@ -33,7 +33,8 @@ func (a *Agent) handlePairingStatus(w http.ResponseWriter, _ *http.Request) {
 		for _, candidate := range candidates {
 			if !a.identityComponent.IsTrustedID(candidate.id) {
 				pairingRequired = true
-				if !requirePairingVerification {
+				if !requirePairingVerification &&
+					(candidate.id != "" || !a.identityComponent.HasTrustedOrchestrator()) {
 					onLocalSubnet, err := netutil.URLOnLocalSubnet(candidate.address)
 					if err != nil {
 						logging.Errorf("nodeagent", "nodeagent: check discovered orchestrator subnet: %v", err)

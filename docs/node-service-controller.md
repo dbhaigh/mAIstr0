@@ -15,6 +15,16 @@ identity; do not expose the port to the public Internet. The controller and
 application child must run as the same OS account so they share the node
 identity, trust roster, and runtime settings.
 
+With protected identities, the controller and child load the same native
+credential and refresh the shared roster before authorizing a request. Stop
+both for the explicit migration in
+[pairing and security](./pairing-and-security.md#protected-identity-migration).
+For an `auto`, `both`, or `orchestrator` controller role, do not set a global
+runtime `memory_path` override with a protected node identity: configure
+separate node and orchestrator memory paths in their respective JSON files.
+The controller rejects this ambiguous override and refuses to start a child if
+its protected identity configuration no longer matches the controller.
+
 ## Linux with systemd
 
 Install the single `maistr0` executable in `$HOME/.local/bin`, then install

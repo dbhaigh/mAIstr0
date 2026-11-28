@@ -8,20 +8,21 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/hashicorp/go-msgpack/v2/codec"
 	"github.com/hashicorp/raft"
 )
 
 var (
-	ErrNotLeader         = errors.New("consensus: this node is not the quorum-backed leader")
-	ErrOutcomeUnknown    = errors.New("consensus: operation outcome is unknown")
-	ErrLastVoter         = errors.New("consensus: cannot remove the last voter")
-	ErrMemberNotFound    = errors.New("consensus: member is not in the voter configuration")
-	ErrInvalidRaftConfig = errors.New("consensus: invalid Raft configuration")
+	ErrNotLeader            = errors.New("consensus: this node is not the quorum-backed leader")
+	ErrOutcomeUnknown       = errors.New("consensus: operation outcome is unknown")
+	ErrLastVoter            = errors.New("consensus: cannot remove the last voter")
+	ErrMemberNotFound       = errors.New("consensus: member is not in the voter configuration")
+	ErrInvalidRaftConfig    = errors.New("consensus: invalid Raft configuration")
+	ErrRaftRecoveryRequired = errors.New("consensus: durable Raft state requires explicit recovery")
 )
 
 const (
@@ -53,12 +54,14 @@ type Config struct {
 
 type Node struct {
 	id                raft.ServerID
+	clusterID         string
 	raft              *raft.Raft
 	fsm               *stateMachine
 	transport         raft.Transport
 	store             *boltStore
 	enqueueTimeout    time.Duration
 	membershipTimeout time.Duration
+	done              chan struct{}
 
 	closeOnce sync.Once
 	closeErr  error
@@ -73,16 +76,43 @@ func Open(cfg Config) (*Node, error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("consensus: create data directory: %w", err)
 	}
-	_, err := LoadOrCreateIdentity(
-		filepath.Join(cfg.DataDir, "cluster-identity.json"),
-		cfg.ID,
-		cfg.ClusterID,
-		cfg.Bootstrap,
-	)
-	if err != nil {
-		return nil, err
+	identityPath := filepath.Join(cfg.DataDir, "cluster-identity.json")
+	storePath := filepath.Join(cfg.DataDir, "raft.db")
+	record, identityErr := readClusterIdentityFile(identityPath)
+	if identityErr != nil && !errors.Is(identityErr, os.ErrNotExist) {
+		return nil, identityErr
 	}
-	store, err := openBoltStore(filepath.Join(cfg.DataDir, "raft.db"))
+	if identityErr == nil {
+		if record.NodeID != cfg.ID {
+			return nil, fmt.Errorf("consensus: identity file belongs to node %q, not %q", record.NodeID, cfg.ID)
+		}
+		if cfg.ClusterID != "" && record.ClusterID != cfg.ClusterID {
+			return nil, fmt.Errorf("%w: persisted %q, requested %q", ErrClusterIdentityMismatch, record.ClusterID, cfg.ClusterID)
+		}
+		if record.FormatVersion != clusterIdentityFormatVersion {
+			return nil, fmt.Errorf("%w: legacy consensus identity is not bound to a Raft store", ErrRaftRecoveryRequired)
+		}
+	} else if cfg.ClusterID == "" && !cfg.Bootstrap {
+		return nil, ErrClusterIdentityRequired
+	}
+	storeInfo, statErr := os.Stat(storePath)
+	storeExists := statErr == nil
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return nil, fmt.Errorf("consensus: inspect Raft store: %w", statErr)
+	}
+	if !storeExists && record.RaftStoreID != "" {
+		return nil, fmt.Errorf("%w: Raft store is missing", ErrRaftRecoveryRequired)
+	}
+	if storeExists && (!storeInfo.Mode().IsRegular() || storeInfo.Size() == 0) {
+		return nil, fmt.Errorf("%w: Raft store is empty or not a regular file", ErrRaftRecoveryRequired)
+	}
+	var store *boltStore
+	var err error
+	if storeExists {
+		store, err = openExistingBoltStore(storePath, record.RaftStoreID)
+	} else {
+		store, err = createBoltStore(storePath)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("consensus: open Raft store: %w", err)
 	}
@@ -94,12 +124,27 @@ func Open(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("consensus: inspect persisted Raft state: %w", err), store.Close())
 	}
+	storeID, err := store.StoreIdentity()
+	if err != nil {
+		return nil, errors.Join(err, store.Close())
+	}
+	if identityErr != nil && (existing || storeID != "") {
+		return nil, errors.Join(fmt.Errorf("%w: cluster identity is missing for existing Raft state", ErrRaftRecoveryRequired), store.Close())
+	}
+	identity, err := LoadOrCreateIdentity(identityPath, cfg.ID, cfg.ClusterID, cfg.Bootstrap)
+	if err != nil {
+		return nil, errors.Join(err, store.Close())
+	}
+	record, err = readClusterIdentityFile(identityPath)
+	if err != nil {
+		return nil, errors.Join(err, store.Close())
+	}
+	if record.ClusterIdentity != identity {
+		return nil, errors.Join(fmt.Errorf("%w: cluster identity changed during initialization", ErrRaftRecoveryRequired), store.Close())
+	}
 
 	fsm := newStateMachine()
 	fsm.persistAppliedIndex = store.RecordAppliedIndex
-	if err := restoreApplicationState(fsm, store, snapshots); err != nil {
-		return nil, errors.Join(fmt.Errorf("consensus: restore committed application state: %w", err), closeTransport(cfg.Transport), store.Close())
-	}
 	raftConfig := raft.DefaultConfig()
 	raftConfig.LocalID = raft.ServerID(cfg.ID)
 	raftConfig.HeartbeatTimeout = durationOr(cfg.HeartbeatTimeout, defaultHeartbeatTimeout)
@@ -113,18 +158,29 @@ func Open(cfg Config) (*Node, error) {
 	raftConfig.NoSnapshotRestoreOnStart = true
 	raftConfig.LogOutput = io.Discard
 	raftConfig.LogLevel = "ERROR"
+	if err := raft.ValidateConfig(raftConfig); err != nil {
+		return nil, errors.Join(fmt.Errorf("consensus: validate Raft configuration: %w", err), store.Close())
+	}
+	if err := bindRaftState(identityPath, record, store, storeID, existing); err != nil {
+		return nil, errors.Join(err, store.Close())
+	}
+	if err := restoreApplicationState(fsm, store, snapshots); err != nil {
+		return nil, errors.Join(fmt.Errorf("consensus: restore committed application state: %w", err), closeTransport(cfg.Transport), store.Close())
+	}
 	raftNode, err := raft.NewRaft(raftConfig, fsm, store, store, snapshots, cfg.Transport)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("consensus: create Raft node: %w", err), closeTransport(cfg.Transport), store.Close())
 	}
 	node := &Node{
 		id:                raft.ServerID(cfg.ID),
+		clusterID:         identity.ClusterID,
 		raft:              raftNode,
 		fsm:               fsm,
 		transport:         cfg.Transport,
 		store:             store,
 		enqueueTimeout:    durationOr(cfg.EnqueueTimeout, defaultEnqueueTimeout),
 		membershipTimeout: durationOr(cfg.MembershipTimeout, defaultMembershipWait),
+		done:              make(chan struct{}),
 	}
 	if cfg.Bootstrap && !existing {
 		future := raftNode.BootstrapCluster(raft.Configuration{Servers: []raft.Server{{
@@ -137,35 +193,55 @@ func Open(cfg Config) (*Node, error) {
 	return node, nil
 }
 
+func bindRaftState(identityPath string, record clusterIdentityFile, store *boltStore, storeID string, existing bool) error {
+	if record.FormatVersion != clusterIdentityFormatVersion {
+		return fmt.Errorf("%w: legacy consensus identity is not bound to a Raft store", ErrRaftRecoveryRequired)
+	}
+	if record.RaftStoreID == "" {
+		if storeID != "" || existing {
+			return fmt.Errorf("%w: existing Raft state is not bound to the cluster identity", ErrRaftRecoveryRequired)
+		}
+		newID, err := newRaftStoreID()
+		if err != nil {
+			return err
+		}
+		if err := store.SetStoreIdentity(newID); err != nil {
+			return err
+		}
+		return bindIdentityFileToRaftStore(identityPath, record.ClusterIdentity, newID)
+	}
+	if storeID == "" || storeID != record.RaftStoreID {
+		return fmt.Errorf("%w: Raft store identity is missing or does not match", ErrRaftRecoveryRequired)
+	}
+	if !existing {
+		return fmt.Errorf("%w: initialized Raft store has no durable Raft state", ErrRaftRecoveryRequired)
+	}
+	return nil
+}
+
 func restoreApplicationState(fsm *stateMachine, logs *boltStore, snapshots raft.SnapshotStore) error {
 	metadata, err := snapshots.List()
 	if err != nil {
 		return fmt.Errorf("list snapshots: %w", err)
 	}
-	sort.Slice(metadata, func(i, j int) bool { return metadata[i].Index > metadata[j].Index })
 	var snapshotIndex uint64
 	if len(metadata) > 0 {
-		restored := false
-		var restoreErr error
-		for _, snapshot := range metadata {
-			opened, reader, err := snapshots.Open(snapshot.ID)
-			if err != nil {
-				restoreErr = fmt.Errorf("open snapshot %s: %w", snapshot.ID, err)
-				continue
-			}
-			if err := fsm.Restore(reader); err != nil {
-				restoreErr = fmt.Errorf("restore snapshot %s: %w", snapshot.ID, err)
-				continue
-			}
-			snapshotIndex = opened.Index
-			restored = true
-			break
+		// Raft uses the first listed snapshot with NoSnapshotRestoreOnStart.
+		// Falling back here would give Raft and the FSM different histories.
+		snapshot := metadata[0]
+		opened, reader, err := snapshots.Open(snapshot.ID)
+		if err != nil {
+			return fmt.Errorf("%w: open snapshot %s: %w", ErrRaftRecoveryRequired, snapshot.ID, err)
 		}
-		if !restored {
-			return fmt.Errorf("no persisted state snapshot could be restored: %w", restoreErr)
+		if err := fsm.Restore(reader); err != nil {
+			return fmt.Errorf("%w: restore snapshot %s: %w", ErrRaftRecoveryRequired, snapshot.ID, err)
+		}
+		snapshotIndex = opened.Index
+		if err := fsm.setSnapshotMetadata(opened); err != nil {
+			return err
 		}
 	}
-	appliedIndex, err := logs.GetAppliedIndex()
+	appliedIndex, err := logs.persistedAppliedIndex()
 	if err != nil {
 		return fmt.Errorf("read applied log index: %w", err)
 	}
@@ -174,6 +250,9 @@ func restoreApplicationState(fsm *stateMachine, logs *boltStore, snapshots raft.
 		return fmt.Errorf("read last log index: %w", err)
 	}
 	if appliedIndex > lastIndex {
+		if snapshotIndex < appliedIndex {
+			return fmt.Errorf("committed log index %d is missing from both the log and restored snapshot", appliedIndex)
+		}
 		appliedIndex = lastIndex
 	}
 	for index := snapshotIndex + 1; index <= appliedIndex; index++ {
@@ -181,8 +260,30 @@ func restoreApplicationState(fsm *stateMachine, logs *boltStore, snapshots raft.
 		if err := logs.GetLog(index, &entry); err != nil {
 			return fmt.Errorf("read committed log %d: %w", index, err)
 		}
-		fsm.Apply(&entry)
+		if entry.Type == raft.LogConfiguration {
+			var configuration raft.Configuration
+			decoder := codec.NewDecoderBytes(entry.Data, &codec.MsgpackHandle{})
+			if err := decoder.Decode(&configuration); err != nil {
+				return fmt.Errorf("%w: decode committed configuration %d: %w", ErrRaftRecoveryRequired, index, err)
+			}
+			fsm.StoreConfiguration(index, configuration)
+			if err := fsm.StorageError(); err != nil {
+				return fmt.Errorf("restore configuration %d: %w", index, err)
+			}
+			continue
+		}
+		response := fsm.Apply(&entry)
+		if entry.Type == raft.LogCommand {
+			applied, ok := response.(fsmResponse)
+			if !ok {
+				return fmt.Errorf("apply committed log %d: invalid FSM response", index)
+			}
+			if applied.Error != "" && applied.Error != ErrOperationIDReuse.Error() && applied.Error != ErrWorkerEffectNotAuthorized.Error() {
+				return fmt.Errorf("apply committed log %d: %w", index, errors.New(applied.Error))
+			}
+		}
 	}
+	fsm.prepareForReplay(snapshotIndex)
 	return nil
 }
 
@@ -247,6 +348,13 @@ func (n *Node) VerifyLeader(ctx context.Context) error {
 // If ctx expires after submission, the command may still commit; callers must
 // retry with the same operation ID and payload.
 func (n *Node) Apply(ctx context.Context, mutation Mutation) (MutationResult, error) {
+	if mutation.Kind != MutationPut && mutation.Kind != MutationDelete {
+		return MutationResult{}, fmt.Errorf("consensus: unsupported public mutation kind %q", mutation.Kind)
+	}
+	return n.applyMutation(ctx, mutation)
+}
+
+func (n *Node) applyMutation(ctx context.Context, mutation Mutation) (MutationResult, error) {
 	if err := ctx.Err(); err != nil {
 		return MutationResult{}, err
 	}
@@ -270,31 +378,55 @@ func (n *Node) Apply(ctx context.Context, mutation Mutation) (MutationResult, er
 		return MutationResult{}, errors.New("consensus: Raft returned an invalid mutation response")
 	}
 	if response.Error != "" {
+		if err := n.fsm.StorageError(); err != nil {
+			return MutationResult{}, errors.Join(ErrOutcomeUnknown, err)
+		}
 		if response.Error == ErrOperationIDReuse.Error() {
 			return MutationResult{}, ErrOperationIDReuse
+		}
+		if response.Error == ErrWorkerEffectNotAuthorized.Error() {
+			return MutationResult{}, ErrWorkerEffectNotAuthorized
 		}
 		return MutationResult{}, errors.New(response.Error)
 	}
 	return response.Result, nil
 }
 
-// Read performs a quorum-verified read and returns a copy of the value.
+// Read performs a quorum-verified read after all preceding committed entries
+// have been applied to the local FSM and returns a copy of the value.
 func (n *Node) Read(ctx context.Context, key string) ([]byte, bool, error) {
 	if err := validateIdentifier("mutation key", key); err != nil {
 		return nil, false, err
 	}
-	if err := n.VerifyLeader(ctx); err != nil {
-		return nil, false, err
-	}
-	if err := n.fsm.StorageError(); err != nil {
+	if err := n.waitForQuorumRead(ctx); err != nil {
 		return nil, false, err
 	}
 	value, ok := n.fsm.Read(key)
 	return value, ok, nil
 }
 
-// AddVoter dynamically adds a paired node to the voter configuration. The
-// new node must already be listening at address and use this cluster ID.
+func (n *Node) waitForQuorumRead(ctx context.Context) error {
+	if err := n.VerifyLeader(ctx); err != nil {
+		return err
+	}
+	if err := waitFuture(ctx, n.raft.Barrier(boundedTimeout(ctx, n.enqueueTimeout)), false); err != nil {
+		return err
+	}
+	if err := n.fsm.StorageError(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (n *Node) committedConfiguration(ctx context.Context) (raft.Configuration, uint64, error) {
+	if err := n.waitForQuorumRead(ctx); err != nil {
+		return raft.Configuration{}, 0, err
+	}
+	return n.fsm.committedConfiguration()
+}
+
+// AddVoter adds a voter using the committed configuration index. The caller
+// must authenticate the paired node and its cluster before calling.
 func (n *Node) AddVoter(ctx context.Context, id, address string) error {
 	if err := validateIdentifier("node ID", id); err != nil {
 		return err
@@ -302,14 +434,10 @@ func (n *Node) AddVoter(ctx context.Context, id, address string) error {
 	if err := validateIdentifier("Raft address", address); err != nil {
 		return err
 	}
-	if err := n.VerifyLeader(ctx); err != nil {
+	configuration, index, err := n.committedConfiguration(ctx)
+	if err != nil {
 		return err
 	}
-	configurationFuture := n.raft.GetConfiguration()
-	if err := waitFuture(ctx, configurationFuture, false); err != nil {
-		return err
-	}
-	configuration := configurationFuture.Configuration()
 	for _, server := range configuration.Servers {
 		if server.ID == raft.ServerID(id) && server.Address == raft.ServerAddress(address) && server.Suffrage == raft.Voter {
 			return nil
@@ -318,10 +446,16 @@ func (n *Node) AddVoter(ctx context.Context, id, address string) error {
 	future := n.raft.AddVoter(
 		raft.ServerID(id),
 		raft.ServerAddress(address),
-		configurationFuture.Index(),
+		index,
 		boundedTimeout(ctx, n.membershipTimeout),
 	)
-	return waitFuture(ctx, future, true)
+	if err := waitFuture(ctx, future, true); err != nil {
+		return err
+	}
+	if err := n.fsm.StorageError(); err != nil {
+		return errors.Join(ErrOutcomeUnknown, err)
+	}
+	return nil
 }
 
 // RemoveVoter removes a paired member from the voter configuration. The last
@@ -330,14 +464,10 @@ func (n *Node) RemoveVoter(ctx context.Context, id string) error {
 	if err := validateIdentifier("node ID", id); err != nil {
 		return err
 	}
-	if err := n.VerifyLeader(ctx); err != nil {
+	configuration, index, err := n.committedConfiguration(ctx)
+	if err != nil {
 		return err
 	}
-	configurationFuture := n.raft.GetConfiguration()
-	if err := waitFuture(ctx, configurationFuture, false); err != nil {
-		return err
-	}
-	configuration := configurationFuture.Configuration()
 	voters := 0
 	found := false
 	for _, server := range configuration.Servers {
@@ -356,22 +486,22 @@ func (n *Node) RemoveVoter(ctx context.Context, id string) error {
 	}
 	future := n.raft.RemoveServer(
 		raft.ServerID(id),
-		configurationFuture.Index(),
+		index,
 		boundedTimeout(ctx, n.membershipTimeout),
 	)
-	return waitFuture(ctx, future, true)
+	if err := waitFuture(ctx, future, true); err != nil {
+		return err
+	}
+	if err := n.fsm.StorageError(); err != nil {
+		return errors.Join(ErrOutcomeUnknown, err)
+	}
+	return nil
 }
 
+// Configuration returns the last applied quorum-committed configuration.
 func (n *Node) Configuration(ctx context.Context) (raft.Configuration, error) {
-	if err := n.VerifyLeader(ctx); err != nil {
-		return raft.Configuration{}, err
-	}
-	future := n.raft.GetConfiguration()
-	if err := waitFuture(ctx, future, false); err != nil {
-		return raft.Configuration{}, err
-	}
-	configuration := future.Configuration()
-	return configuration.Clone(), nil
+	configuration, _, err := n.committedConfiguration(ctx)
+	return configuration, err
 }
 
 func waitFuture(ctx context.Context, future raft.Future, outcomeUnknown bool) error {
@@ -387,6 +517,9 @@ func waitFuture(ctx context.Context, future raft.Future, outcomeUnknown bool) er
 	case err := <-done:
 		if errors.Is(err, raft.ErrNotLeader) {
 			return errors.Join(ErrNotLeader, err)
+		}
+		if outcomeUnknown && (errors.Is(err, raft.ErrLeadershipLost) || errors.Is(err, raft.ErrRaftShutdown)) {
+			return errors.Join(ErrOutcomeUnknown, err)
 		}
 		return err
 	case <-ctx.Done():
@@ -417,6 +550,9 @@ func closeTransport(transport raft.Transport) error {
 
 func (n *Node) Close() error {
 	n.closeOnce.Do(func() {
+		if n.done != nil {
+			close(n.done)
+		}
 		n.closeErr = errors.Join(n.raft.Shutdown().Error(), closeTransport(n.transport), n.store.Close())
 	})
 	return n.closeErr

@@ -49,7 +49,7 @@ func runHeartbeatScript(t *testing.T, failureLimit int, steps []heartbeatStep) (
 			defer script.mu.Unlock()
 			return script.current.id
 		},
-		func(context.Context, string) error {
+		func(context.Context, string, string) error {
 			script.mu.Lock()
 			defer script.mu.Unlock()
 			script.probes++
@@ -208,17 +208,15 @@ func TestHeartbeatMonitorElectionThresholdCharacterization(t *testing.T) {
 			wantProbes: 3,
 		},
 		{
-			// Current behavior: once triggered, a replacement coordinator that
-			// never answers cannot start another election; the first success
-			// from any coordinator reports recovery of the failed identity.
-			name:  "replacement coordinator inherits the triggered state",
+			name:  "replacement coordinator has an independent failure count",
 			limit: 2,
 			steps: hbSteps(
 				hbFailSteps(1, addrA, "a"), hbTrigger(addrA, "a"),
-				hbFailSteps(5, addrB, "b"), hbOK(addrB, "b"),
+				hbFailSteps(1, addrB, "b"), hbTrigger(addrB, "b"),
+				hbFailSteps(3, addrB, "b"), hbOK(addrB, "b"),
 				hbFailSteps(1, addrB, "b"), hbTrigger(addrB, "b"),
 			),
-			wantRecoveries: []string{"a"},
+			wantRecoveries: []string{"b"},
 			wantProbes:     10,
 		},
 	}
@@ -259,7 +257,7 @@ func TestHeartbeatMonitorWithoutStarterKeepsProbing(t *testing.T) {
 			return "https://leader:7450"
 		},
 		func() string { return "leader" },
-		func(context.Context, string) error {
+		func(context.Context, string, string) error {
 			mu.Lock()
 			probes++
 			mu.Unlock()

@@ -1,7 +1,9 @@
 package discovery
 
 import (
+	"errors"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -92,6 +94,44 @@ func TestSnapshotExpiresCandidatesAndAllowsPartitionLocalWinner(t *testing.T) {
 	}
 }
 
+func TestSnapshotDoesNotReturnExpiredPeerEndpoints(t *testing.T) {
+	now := time.Now()
+	const oldAddress = "https://192.0.2.1:7450"
+	const currentAddress = "https://192.0.2.2:7450"
+	listener := &Listener{
+		peers: map[string]Peer{
+			"leader": {Announcement: Announcement{ID: "leader", PeerAddr: oldAddress}, LastSeen: now},
+		},
+		endpoints: map[string]map[string]endpointObservation{
+			"leader": {
+				oldAddress:     {lastSeen: now.Add(-peerTTL - time.Second)},
+				currentAddress: {lastSeen: now},
+			},
+		},
+	}
+	peers := listener.Snapshot()
+	if len(peers) != 1 || len(peers[0].Endpoints()) != 1 || peers[0].Endpoints()[0] != currentAddress {
+		t.Fatalf("snapshot included an expired endpoint: %#v", peers)
+	}
+	delete(listener.endpoints["leader"], currentAddress)
+	peers = listener.Snapshot()
+	if len(peers) != 1 || len(peers[0].Endpoints()) != 0 {
+		t.Fatalf("snapshot fell back to an expired advertised endpoint: %#v", peers)
+	}
+}
+
+func TestOutboundIPForEndpointSelectsLoopbackAndRejectsInvalidURLs(t *testing.T) {
+	ip, err := OutboundIPForEndpoint(t.Context(), "https://127.0.0.1:7450")
+	if err != nil || !ip.IsLoopback() {
+		t.Fatalf("loopback route = %v, %v", ip, err)
+	}
+	for _, endpoint := range []string{"http://127.0.0.1:7450", "https://", "https://user@127.0.0.1:7450"} {
+		if _, err := OutboundIPForEndpoint(t.Context(), endpoint); err == nil {
+			t.Errorf("invalid endpoint %q was accepted", endpoint)
+		}
+	}
+}
+
 func TestExcludePeerSuppressesAndCanRestoreAnnouncements(t *testing.T) {
 	t.Parallel()
 	listener := &Listener{
@@ -162,6 +202,90 @@ func TestListenerWaitReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForPeer(t, listener, "ephemeral-peer")
+}
+
+func TestInitialListenerBindFailureRecovers(t *testing.T) {
+	t.Parallel()
+	var attempts atomic.Int32
+	bindErr := errors.New("address in use")
+	retry := make(chan struct{})
+	announcement := []byte(`{"role":"node","id":"peer-after-initial-bind-failure"}`)
+	listener := listenWithOptions(0, time.Millisecond, time.Millisecond, func() (net.PacketConn, error) {
+		if attempts.Add(1) == 1 {
+			return nil, bindErr
+		}
+		<-retry
+		return &fakePacketConn{reads: []fakeRead{{payload: announcement}}}, nil
+	})
+	defer listener.Close()
+	err := listener.WaitReady(time.Second)
+	close(retry)
+	if !errors.Is(err, bindErr) {
+		t.Fatalf("WaitReady error = %v, want initial bind failure", err)
+	}
+	waitForPeer(t, listener, "peer-after-initial-bind-failure")
+	if err := listener.WaitReady(time.Second); err != nil {
+		t.Fatalf("WaitReady after recovery: %v", err)
+	}
+	if got := attempts.Load(); got < 2 {
+		t.Fatalf("bind attempts = %d, want at least two", got)
+	}
+}
+
+func TestListenerReadinessTracksCurrentSocketAfterReadFailure(t *testing.T) {
+	first, second := &fakePacketConn{}, &fakePacketConn{}
+	var attempts atomic.Int32
+	var recoverBind atomic.Bool
+	listener := listenWithOptions(0, time.Millisecond, time.Millisecond, func() (net.PacketConn, error) {
+		if attempts.Add(1) == 1 {
+			return first, nil
+		}
+		if !recoverBind.Load() {
+			return nil, errors.New("temporary bind failure")
+		}
+		return second, nil
+	})
+	defer listener.Close()
+	if err := listener.WaitReady(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	initial := listener.Health()
+	first.mu.Lock()
+	first.reads = append(first.reads, fakeRead{err: errors.New("listener read failed")})
+	if first.readWake != nil {
+		close(first.readWake)
+		first.readWake = nil
+	}
+	first.mu.Unlock()
+
+	deadline := time.Now().Add(time.Second)
+	for {
+		health := listener.Health()
+		if !health.Bound && health.Failures > initial.Failures {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("listener did not report the failed socket: %#v", health)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := listener.WaitReady(time.Second); err == nil {
+		t.Fatal("listener reported ready while the socket was unavailable")
+	}
+	recoverBind.Store(true)
+	deadline = time.Now().Add(time.Second)
+	for !listener.Health().Bound {
+		if time.Now().After(deadline) {
+			t.Fatal("listener did not recover")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := listener.WaitReady(time.Second); err != nil {
+		t.Fatalf("listener not ready after recovery: %v", err)
+	}
+	if listener.Health().Failures <= initial.Failures {
+		t.Fatal("recovery erased the listener failure history")
+	}
 }
 
 func TestIsSameSubnet(t *testing.T) {

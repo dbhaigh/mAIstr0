@@ -195,7 +195,12 @@ The existing SSE compression behavior is unchanged.
 - `GET /api/tasks/{id}/dependencies` returns the workflow graph.
 - `POST /api/tasks/{id}/cancel` cancels work.
 - `POST /api/tasks/{id}/approve` resumes a task waiting for human approval.
-- `GET /api/status` reports service and persistence health.
+- `GET /api/status` reports service and persistence health. When a discovery
+  listener is present, `X-Maistr0-Discovery-Listener` reports `bound` or
+  `unbound`, and `X-Maistr0-Discovery-Listener-Failures` reports its bind/read
+  failures since startup. A bound socket does not prove LAN traffic flows.
+- `POST /api/nodes/register` requires a remote client's authenticated
+  certificate ID to match the node ID in its registration.
 - `GET /api/events` streams full cluster snapshots using SSE. Clients that
   advertise gzip may receive a compressed HTTP stream; the decoded event data
   and SSE framing are unchanged.

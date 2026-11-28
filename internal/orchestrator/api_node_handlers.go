@@ -32,6 +32,15 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apperr.Invalid(errors.New("id and address are required")))
 		return
 	}
+	if r.TLS != nil && (len(r.TLS.PeerCertificates) == 0 || r.TLS.PeerCertificates[0].Subject.CommonName != status.ID) {
+		writeError(w, apperr.ForbiddenError(errors.New("node id does not match the authenticated client certificate")))
+		return
+	}
+	if s.election != nil {
+		if verified := s.electionPort().verifiedEndpoint(status.ID); verified != "" {
+			status.Address = verified
+		}
+	}
 	if status.Version != "" {
 		for _, existing := range s.registry.All() {
 			if existing.Version != "" && version.Compare(status.Version, existing.Version) < 0 {

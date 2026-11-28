@@ -72,10 +72,18 @@ func NewTLSStreamLayer(cfg TLSStreamConfig) (*TLSStreamLayer, error) {
 	if serverID != cfg.LocalID {
 		return nil, fmt.Errorf("consensus: TLS server certificate belongs to %q, not %q", serverID, cfg.LocalID)
 	}
-	if serverTLS.MinVersion == 0 || serverTLS.MinVersion < tls.VersionTLS13 {
-		serverTLS.MinVersion = tls.VersionTLS13
+	enforceServerTLSPolicy(serverTLS)
+	if selectConfig := serverTLS.GetConfigForClient; selectConfig != nil {
+		serverTLS.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			selected, err := selectConfig(hello)
+			if err != nil || selected == nil {
+				return selected, err
+			}
+			selected = selected.Clone()
+			enforceServerTLSPolicy(selected)
+			return selected, nil
+		}
 	}
-	serverTLS.ClientAuth = tls.RequireAnyClientCert
 	return &TLSStreamLayer{
 		listener:         cfg.Listener,
 		clusterID:        cfg.ClusterID,
@@ -86,6 +94,18 @@ func NewTLSStreamLayer(cfg TLSStreamConfig) (*TLSStreamLayer, error) {
 		validatePeer:     cfg.ValidatePeer,
 		handshakeTimeout: durationOr(cfg.HandshakeTimeout, 3*time.Second),
 	}, nil
+}
+
+func enforceServerTLSPolicy(config *tls.Config) {
+	if config.MinVersion == 0 || config.MinVersion < tls.VersionTLS13 {
+		config.MinVersion = tls.VersionTLS13
+	}
+	switch config.ClientAuth {
+	case tls.RequireAndVerifyClientCert, tls.VerifyClientCertIfGiven:
+		config.ClientAuth = tls.RequireAndVerifyClientCert
+	default:
+		config.ClientAuth = tls.RequireAnyClientCert
+	}
 }
 
 func (l *TLSStreamLayer) Accept() (net.Conn, error) {
@@ -162,6 +182,9 @@ func (l *TLSStreamLayer) Dial(address raft.ServerAddress, timeout time.Duration)
 	clientTLS.VerifyConnection = func(state tls.ConnectionState) error {
 		if len(state.PeerCertificates) == 0 || state.PeerCertificates[0].Subject.CommonName != peerID {
 			return fmt.Errorf("consensus: TLS peer certificate does not identify %q", peerID)
+		}
+		if err := l.validatePeer(peerID, state.PeerCertificates[0]); err != nil {
+			return fmt.Errorf("consensus: validate TLS peer %q: %w", peerID, err)
 		}
 		if previousVerify != nil {
 			return previousVerify(state)

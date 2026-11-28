@@ -27,7 +27,11 @@ func (a *Agent) handleProperties(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	if strings.TrimSpace(req.AdvertiseAddr) != "" {
-		a.cfg.AdvertiseAddr = strings.TrimRight(req.AdvertiseAddr, "/")
+		address := strings.TrimRight(req.AdvertiseAddr, "/")
+		if address != a.cfg.AdvertiseAddr {
+			a.automaticAddress = false
+		}
+		a.cfg.AdvertiseAddr = address
 	}
 	a.cfg.DiscoveryEnabled = req.DiscoveryEnabled
 	a.cfg.AutoOpenBrowser = req.AutoOpenBrowser

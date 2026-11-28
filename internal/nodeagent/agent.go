@@ -107,6 +107,7 @@ func New(cfg config.NodeConfig) (*Agent, error) {
 // starting the agent. memoryPath, when configured, gets a separate file so a
 // process running both node and orchestrator roles does not share databases.
 func NewWithPersistentTasks(cfg config.NodeConfig) (*Agent, error) {
+	automaticAddress := cfg.AdvertiseAddr == ""
 	cfg, err := normalizeAgentConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -119,7 +120,7 @@ func NewWithPersistentTasks(cfg config.NodeConfig) (*Agent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("nodeagent: open task history: %w", err)
 	}
-	return newAgentWithNormalizedConfig(cfg, tasks, engine.DetectAll)
+	return newAgentWithNormalizedConfig(cfg, tasks, engine.DetectAll, automaticAddress)
 }
 
 func newAgent(cfg config.NodeConfig, tasks *taskmgr.Manager) (*Agent, error) {
@@ -127,11 +128,12 @@ func newAgent(cfg config.NodeConfig, tasks *taskmgr.Manager) (*Agent, error) {
 }
 
 func newAgentWithEngineDetector(cfg config.NodeConfig, tasks *taskmgr.Manager, detector func() []engine.Engine) (*Agent, error) {
+	automaticAddress := cfg.AdvertiseAddr == ""
 	cfg, err := normalizeAgentConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return newAgentWithNormalizedConfig(cfg, tasks, detector)
+	return newAgentWithNormalizedConfig(cfg, tasks, detector, automaticAddress)
 }
 
 func normalizeAgentConfig(cfg config.NodeConfig) (config.NodeConfig, error) {
@@ -143,7 +145,11 @@ func normalizeAgentConfig(cfg config.NodeConfig) (config.NodeConfig, error) {
 		return cfg, err
 	}
 	if cfg.AdvertiseAddr == "" {
-		cfg.AdvertiseAddr = "https://" + discovery.OutboundIP() + portSuffix(cfg.ListenAddr)
+		var err error
+		cfg.AdvertiseAddr, err = discovery.DefaultAdvertisedAddress(cfg.ListenAddr)
+		if err != nil {
+			return cfg, err
+		}
 	}
 	if err := cfg.Validate(); err != nil {
 		return cfg, err
@@ -151,7 +157,7 @@ func normalizeAgentConfig(cfg config.NodeConfig) (config.NodeConfig, error) {
 	return cfg, nil
 }
 
-func newAgentWithNormalizedConfig(cfg config.NodeConfig, tasks *taskmgr.Manager, detector func() []engine.Engine) (*Agent, error) {
+func newAgentWithNormalizedConfig(cfg config.NodeConfig, tasks *taskmgr.Manager, detector func() []engine.Engine, automaticAddress bool) (*Agent, error) {
 	managedEngines, err := supervisor.New(cfg, supervisor.Options{})
 	if err != nil {
 		return nil, fmt.Errorf("nodeagent: initialize managed engine supervisor: %w", err)
@@ -165,6 +171,7 @@ func newAgentWithNormalizedConfig(cfg config.NodeConfig, tasks *taskmgr.Manager,
 	}
 	hw := hardware.Detect()
 	state := newAgentState(cfg)
+	state.automaticAddress = automaticAddress
 	telemetry := newTelemetryComponent(hw)
 	telemetry.hardwareUsageProbe = func() hardwareUsageSample {
 		usage := currentHardwareUsage()
@@ -278,7 +285,7 @@ func (a *Agent) Memory() memory.Store { return a.mem }
 // InitializeIdentity loads the node's persistent TLS identity before serving.
 func (a *Agent) InitializeIdentity() error {
 	if !a.identityComponent.Initialized() {
-		if err := a.identityComponent.initialize(a.cfg.NodeID, a.cfg.MemoryPath, a.cfg.AdvertiseAddr); err != nil {
+		if err := a.identityComponent.initialize(a.cfg.NodeID, a.cfg.MemoryPath, a.cfg.AdvertiseAddr, a.cfg.ProtectedIdentity); err != nil {
 			return err
 		}
 		transport, err := a.identityComponent.clientTransport()

@@ -274,7 +274,18 @@ paths:
       responses: {"200": {description: Get API version}}
   /api/status:
     get:
-      responses: {"200": {description: Get node or cluster status}}
+      responses:
+        "200":
+          description: Get node or cluster status
+          headers:
+            X-Maistr0-Discovery-Listener:
+              description: >-
+                Current receive socket state when a discovery listener is running.
+                A bound socket does not prove that LAN traffic is flowing.
+              schema: {type: string, enum: [bound, unbound]}
+            X-Maistr0-Discovery-Listener-Failures:
+              description: Bind and read failures since this listener started.
+              schema: {type: integer, minimum: 0}
   /api/metrics:
     get:
       responses: {"200": {description: Prometheus-format operational metrics}}
@@ -475,7 +486,11 @@ paths:
       responses: {"200": {description: List all cluster nodes}}
   /api/nodes/register:
     post:
-      responses: {"200": {description: Register a node}}
+      responses:
+        "200": {description: Register a node}
+        "204": {description: Node registered}
+        "403": {description: Remote node ID does not match the authenticated client certificate}
+        "409": {description: Older-version registration recorded but reported as incompatible}
   /api/nodes/models/refresh:
     post:
       responses: {"200": {description: Refresh models on all nodes}}
