@@ -63,6 +63,11 @@ type Node struct {
 	membershipTimeout time.Duration
 	done              chan struct{}
 
+	// peerMu protects pending voter IDs used for transport before a committed
+	// configuration contains them.
+	peerMu      sync.RWMutex
+	pendingPeer map[raft.ServerAddress]raft.ServerID
+
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -76,8 +81,8 @@ func Open(cfg Config) (*Node, error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("consensus: create data directory: %w", err)
 	}
-	identityPath := filepath.Join(cfg.DataDir, "cluster-identity.json")
-	storePath := filepath.Join(cfg.DataDir, "raft.db")
+	identityPath := filepath.Join(cfg.DataDir, identityFileName)
+	storePath := filepath.Join(cfg.DataDir, raftStoreFileName)
 	record, identityErr := readClusterIdentityFile(identityPath)
 	if identityErr != nil && !errors.Is(identityErr, os.ErrNotExist) {
 		return nil, identityErr
@@ -181,6 +186,7 @@ func Open(cfg Config) (*Node, error) {
 		enqueueTimeout:    durationOr(cfg.EnqueueTimeout, defaultEnqueueTimeout),
 		membershipTimeout: durationOr(cfg.MembershipTimeout, defaultMembershipWait),
 		done:              make(chan struct{}),
+		pendingPeer:       make(map[raft.ServerAddress]raft.ServerID),
 	}
 	if cfg.Bootstrap && !existing {
 		future := raftNode.BootstrapCluster(raft.Configuration{Servers: []raft.Server{{
@@ -322,6 +328,9 @@ func uintOr(value, fallback uint64) uint64 {
 
 func (n *Node) ID() string { return string(n.id) }
 
+// ClusterID returns the durable cluster identity bound to this participant.
+func (n *Node) ClusterID() string { return n.clusterID }
+
 // IsLeader is a state hint only. Mutations must use Apply or a membership
 // method, which require the Raft quorum to commit the operation.
 func (n *Node) IsLeader() bool { return n.raft.State() == raft.Leader }
@@ -331,6 +340,85 @@ func (n *Node) IsLeader() bool { return n.raft.State() == raft.Leader }
 func (n *Node) Leader() (id, address string) {
 	leaderAddress, leaderID := n.raft.LeaderWithID()
 	return string(leaderID), string(leaderAddress)
+}
+
+// PeerIDForAddress resolves a Raft address using the locally applied
+// committed membership. It is suitable for transport authentication and does
+// not perform a quorum read, which would deadlock Raft's own replication.
+func (n *Node) PeerIDForAddress(address raft.ServerAddress) (string, bool) {
+	configuration, _, err := n.fsm.committedConfiguration()
+	var peerID string
+	if err == nil {
+		for _, server := range configuration.Servers {
+			if server.Address != address {
+				continue
+			}
+			if peerID != "" {
+				return "", false
+			}
+			peerID = string(server.ID)
+		}
+		if peerID != "" {
+			return peerID, true
+		}
+	} else if n.fsm.StorageError() != nil {
+		return "", false
+	}
+	n.peerMu.RLock()
+	peerID = string(n.pendingPeer[address])
+	n.peerMu.RUnlock()
+	return peerID, peerID != ""
+}
+
+// SetPendingPeer authorizes a peer address for TLS identity resolution before
+// the committed Raft configuration includes it. Certificate pinning remains
+// an independent requirement in the transport.
+func (n *Node) SetPendingPeer(id, address string) error {
+	if err := validateIdentifier("node ID", id); err != nil {
+		return err
+	}
+	if err := validateIdentifier("Raft address", address); err != nil {
+		return err
+	}
+	configuration, _, err := n.fsm.committedConfiguration()
+	if err != nil && n.fsm.StorageError() != nil {
+		return err
+	}
+	if err == nil {
+		for _, server := range configuration.Servers {
+			if server.ID == raft.ServerID(id) {
+				if server.Address != raft.ServerAddress(address) {
+					return fmt.Errorf("consensus: committed peer %q already has address %q", id, server.Address)
+				}
+				return nil
+			}
+			if server.Address == raft.ServerAddress(address) {
+				return fmt.Errorf("consensus: committed address %q already belongs to peer %q", address, server.ID)
+			}
+		}
+	}
+	n.peerMu.Lock()
+	defer n.peerMu.Unlock()
+	for existingAddress, existingID := range n.pendingPeer {
+		if existingID == raft.ServerID(id) && existingAddress != raft.ServerAddress(address) {
+			return fmt.Errorf("consensus: pending peer %q already has address %q", id, existingAddress)
+		}
+		if existingAddress == raft.ServerAddress(address) && existingID != raft.ServerID(id) {
+			return fmt.Errorf("consensus: pending address %q already belongs to peer %q", address, existingID)
+		}
+	}
+	n.pendingPeer[raft.ServerAddress(address)] = raft.ServerID(id)
+	return nil
+}
+
+// RemovePendingPeer forgets a peer transport mapping after it is no longer
+// needed; committed membership continues to resolve independently.
+func (n *Node) RemovePendingPeer(id, address string) {
+	n.peerMu.Lock()
+	if n.pendingPeer[raft.ServerAddress(address)] == raft.ServerID(id) {
+		delete(n.pendingPeer, raft.ServerAddress(address))
+	}
+	n.peerMu.Unlock()
 }
 
 // VerifyLeader confirms that this node still has quorum-backed leadership.
@@ -403,6 +491,18 @@ func (n *Node) Read(ctx context.Context, key string) ([]byte, bool, error) {
 	}
 	value, ok := n.fsm.Read(key)
 	return value, ok, nil
+}
+
+// ListPrefix performs a quorum-verified prefix scan after preceding committed
+// entries have been applied. Returned keys and values are independent copies.
+func (n *Node) ListPrefix(ctx context.Context, prefix string) (map[string][]byte, error) {
+	if err := validateIdentifier("mutation key prefix", prefix); err != nil {
+		return nil, err
+	}
+	if err := n.waitForQuorumRead(ctx); err != nil {
+		return nil, err
+	}
+	return n.fsm.ListPrefix(prefix), nil
 }
 
 func (n *Node) waitForQuorumRead(ctx context.Context) error {

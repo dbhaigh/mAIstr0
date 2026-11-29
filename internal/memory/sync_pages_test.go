@@ -4,10 +4,69 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestBoltSyncIndexPageMatchesSnapshotPager(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "indexed.db"), "index-owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	snapshot := Snapshot{
+		SyncVersion: SyncProtocolVersion,
+		Experiences: []Experience{
+			{Kind: "task", Description: "alpha", Origin: "origin-a", Sequence: 1},
+			{Kind: "task", Description: "beta", Origin: "origin-a", Sequence: 2},
+		},
+		Facts: []Fact{{Key: "fact", Value: "value", Origin: "origin-b", Sequence: 1}},
+		Performances: []Performance{{
+			NodeID: "node", Model: "model", TaskType: "task",
+			Origin: "origin-c", Sequence: 1, Attempts: 1,
+		}},
+		Dialogues: []DialogueRecord{{ID: "dialogue", Origin: "origin-d", Sequence: 1}},
+		Watermarks: map[string]uint64{
+			"origin-a": 2, "origin-b": 1, "origin-c": 1, "origin-d": 1,
+		},
+	}
+	if err := store.MergeSnapshot(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	full, err := LoadSnapshotForPeer(store, SyncProtocolVersion, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	referenceCursor := map[string]uint64{}
+	indexedCursor := map[string]uint64{}
+	var upper map[string]uint64
+	for {
+		want, wantCursor, wantMore, err := PageSnapshot(full, referenceCursor, full.Watermarks, 420, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, gotCursor, gotUpper, gotMore, err := LoadSnapshotPageForPeer(
+			store, SyncProtocolVersion, nil, indexedCursor, upper, 420, 0,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("indexed page differs:\ngot  %#v\nwant %#v", got, want)
+		}
+		if !reflect.DeepEqual(gotCursor, wantCursor) || gotMore != wantMore {
+			t.Fatalf("indexed cursor/more = %v/%t, want %v/%t", gotCursor, gotMore, wantCursor, wantMore)
+		}
+		upper = gotUpper
+		referenceCursor = wantCursor
+		indexedCursor = gotCursor
+		if !wantMore {
+			break
+		}
+	}
+}
 
 func TestSyncPageHeadersRoundTrip(t *testing.T) {
 	request := httptest.NewRequest(http.MethodGet, "/memory/sync", nil)

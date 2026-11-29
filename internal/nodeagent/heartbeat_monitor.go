@@ -24,17 +24,18 @@ const (
 // HeartbeatMonitor checks the current orchestrator independently of node task
 // scheduling and starts an election after consecutive status-probe failures.
 type HeartbeatMonitor struct {
-	address       func() string
-	orchestrator  func() string
-	ping          func(context.Context, string, string) error
-	onRecovery    func(string)
-	interval      time.Duration
-	timeout       time.Duration
-	failureLimit  int
-	retryInterval time.Duration
-	starterMu     sync.RWMutex
-	startElection func(context.Context, string) bool
-	joinElection  bool
+	address             func() string
+	orchestrator        func() string
+	ping                func(context.Context, string, string) error
+	onRecovery          func(string)
+	onElectionAbandoned func(string)
+	interval            time.Duration
+	timeout             time.Duration
+	failureLimit        int
+	retryInterval       time.Duration
+	starterMu           sync.RWMutex
+	startElection       func(context.Context, string) bool
+	joinElection        bool
 }
 
 func newHeartbeatMonitor(
@@ -99,12 +100,18 @@ func (m *HeartbeatMonitor) Run(ctx context.Context) {
 	var joinElection bool
 	var retryPending bool
 	var retryAt time.Time
+	// Restore an excluded peer only after its old election can no longer
+	// exclude it again.
+	var abandonedID string
 	defer func() {
 		if cancelElection != nil {
 			cancelElection()
 		}
 		if joinElection && electionResult != nil {
 			<-electionResult
+			if abandonedID != "" && m.onElectionAbandoned != nil {
+				m.onElectionAbandoned(abandonedID)
+			}
 		}
 	}()
 	for {
@@ -114,11 +121,40 @@ func (m *HeartbeatMonitor) Run(ctx context.Context) {
 		case <-ticker.C:
 		}
 
+		if electionResult != nil {
+			select {
+			case retry := <-electionResult:
+				electionResult = nil
+				if cancelElection != nil {
+					cancelElection()
+					cancelElection = nil
+				}
+				joinElection = false
+				if abandonedID != "" {
+					if m.onElectionAbandoned != nil {
+						m.onElectionAbandoned(abandonedID)
+					}
+					abandonedID = ""
+				} else if triggered && retry {
+					retryPending = true
+					retryAt = time.Now().Add(m.retryInterval)
+				}
+			default:
+			}
+		}
+
 		address := strings.TrimRight(strings.TrimSpace(m.address()), "/")
 		id := m.orchestrator()
 		if address != lastAddress || id != lastID {
 			if cancelElection != nil {
 				cancelElection()
+			}
+			if triggered && failedID != "" {
+				if electionResult != nil {
+					abandonedID = failedID
+				} else if m.onElectionAbandoned != nil {
+					m.onElectionAbandoned(failedID)
+				}
 			}
 			failures = 0
 			triggered = false
@@ -140,6 +176,9 @@ func (m *HeartbeatMonitor) Run(ctx context.Context) {
 				if cancelElection != nil {
 					cancelElection()
 				}
+				if electionResult != nil {
+					abandonedID = failedID
+				}
 				if m.onRecovery != nil {
 					m.onRecovery(failedID)
 				}
@@ -156,21 +195,7 @@ func (m *HeartbeatMonitor) Run(ctx context.Context) {
 			continue
 		}
 		if electionResult != nil {
-			select {
-			case retry := <-electionResult:
-				electionResult = nil
-				if cancelElection != nil {
-					cancelElection()
-					cancelElection = nil
-				}
-				joinElection = false
-				if triggered && retry {
-					retryPending = true
-					retryAt = time.Now().Add(m.retryInterval)
-				}
-			default:
-				continue
-			}
+			continue
 		}
 		if triggered && (!retryPending || time.Now().Before(retryAt)) {
 			continue

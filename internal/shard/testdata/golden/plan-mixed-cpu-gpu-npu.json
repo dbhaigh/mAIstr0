@@ -66,6 +66,7 @@
     "node \"gpu-b\" accepted with 1 device(s) eligible for proportional layer placement",
     "node \"npu-node\" NPU device 0 excluded from layer sharding: ValidatedRPC is false",
     "node \"gpu-a\" assigned layers [0,16) with tensor-split layer weight 16",
-    "node \"gpu-b\" assigned layers [16,32) with tensor-split layer weight 16"
+    "node \"gpu-b\" assigned layers [16,32) with tensor-split layer weight 16",
+    "selected the smallest fitting set of 2 node(s); additional eligible nodes were not needed"
   ]
 }

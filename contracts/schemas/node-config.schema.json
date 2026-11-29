@@ -7,11 +7,13 @@
   "properties": {
     "node_id": {"type": "string"},
     "listen_addr": {"type": "string"},
+    "raft_listen_addr": {"type": "string", "default": ":7454", "description": "TCP listener for quorum Raft transport. Enabled only when quorum_enabled is true; peers require pinned protected identities."},
     "rpc_relay_listen_addr": {"type": "string", "default": ":7452", "description": "TCP listener for the mTLS-authenticated llama.cpp RPC relay."},
     "log_level": {"type": "string", "enum": ["debug", "info", "warn", "error"], "default": "info"},
     "advertise_addr": {"type": "string"},
     "orchestrator_addr": {"type": "string"},
     "protected_identity": {"type": "boolean", "default": false, "description": "Use a stable identity stored in the current account's native credential store; existing identities require explicit migration."},
+    "quorum_enabled": {"type": "boolean", "default": false, "description": "Opt into the staged quorum runtime. Requires protected_identity and a cluster created with `maistr0 create-cluster`; voter admission is not yet available and mutations remain disabled."},
     "max_concurrent_tasks": {"type": "integer"},
     "sync_max_bytes": {"type": "integer", "minimum": 1, "maximum": 268435456, "default": 67108864},
     "sync_timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 3600, "default": 600},

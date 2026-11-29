@@ -36,6 +36,20 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apperr.ForbiddenError(errors.New("node id does not match the authenticated client certificate")))
 		return
 	}
+	if s.quorumMode {
+		if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+			writeError(w, apperr.ForbiddenError(errors.New("quorum node registration requires an authenticated client certificate")))
+			return
+		}
+		if err := s.validateQuorumRegistration(r.Context(), status.ID, r.TLS.PeerCertificates[0]); err != nil {
+			if errors.Is(err, errQuorumPeerNotMember) {
+				writeError(w, apperr.ForbiddenError(err))
+			} else {
+				writeError(w, apperr.UnavailableError(err))
+			}
+			return
+		}
+	}
 	if s.election != nil {
 		if verified := s.electionPort().verifiedEndpoint(status.ID); verified != "" {
 			status.Address = verified
@@ -64,7 +78,12 @@ func (s *Server) handleEject(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.identity != nil {
+	if s.quorumMode {
+		if err := s.revokeQuorumMember(r.Context(), id); err != nil {
+			writeError(w, apperr.UnavailableError(fmt.Errorf("could not commit quorum membership revocation: %w", err)))
+			return
+		}
+	} else if s.identity != nil {
 		if err := s.identity.RemovePeer(id); err != nil {
 			writeError(w, apperr.InternalError(fmt.Errorf("could not revoke node certificate: %w", err)))
 			return

@@ -230,6 +230,41 @@ func (s *memoryStore) DeleteShardGroup(id string) error {
 	return nil
 }
 
+func (s *memoryStore) SaveShardIntent(model string, intent []byte) error {
+	if model == "" || len(intent) == 0 {
+		return errors.New("memory: shard intent model and payload are required")
+	}
+	s.mu.Lock()
+	s.shardIntents[model] = append([]byte(nil), intent...)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *memoryStore) ShardIntents() ([][]byte, error) {
+	s.mu.RLock()
+	models := make([]string, 0, len(s.shardIntents))
+	for model := range s.shardIntents {
+		models = append(models, model)
+	}
+	sort.Strings(models)
+	intents := make([][]byte, 0, len(models))
+	for _, model := range models {
+		intents = append(intents, append([]byte(nil), s.shardIntents[model]...))
+	}
+	s.mu.RUnlock()
+	return intents, nil
+}
+
+func (s *memoryStore) DeleteShardIntent(model string) error {
+	if model == "" {
+		return errors.New("memory: shard intent model is required")
+	}
+	s.mu.Lock()
+	delete(s.shardIntents, model)
+	s.mu.Unlock()
+	return nil
+}
+
 func (s *memoryStore) SaveDialogue(dialogue DialogueRecord) error {
 	if dialogue.ID == "" {
 		return errors.New("memory: dialogue id is required")

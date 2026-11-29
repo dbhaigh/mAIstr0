@@ -30,6 +30,7 @@ type memoryStore struct {
 	dialogues      map[string]DialogueRecord
 	agentSessions  map[string][]byte
 	shardGroups    map[string][]byte
+	shardIntents   map[string][]byte
 	changes        syncinterval.Signal
 }
 
@@ -46,6 +47,7 @@ func NewInMemoryStore() Store {
 		dialogues:      make(map[string]DialogueRecord),
 		agentSessions:  make(map[string][]byte),
 		shardGroups:    make(map[string][]byte),
+		shardIntents:   make(map[string][]byte),
 	}
 }
 

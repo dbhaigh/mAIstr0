@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/maistr0/maistr0/internal/logging"
 	"io"
@@ -50,28 +51,25 @@ func (a *Agent) handlePeerMemorySyncGet(w http.ResponseWriter, r *http.Request) 
 	logging.FileInfof("nodeagent", "FILE_ONLY: nodeagent: memory sync direction=node->peer event=send_start %s peer_id=%s body_bytes=unknown",
 		syncLogFields(requestID, a.cfg.NodeID, time.Since(started), "none"), peerID)
 	response := &syncio.CountingResponseWriter{ResponseWriter: w}
-	snapshot, err := memory.LoadSnapshotForPeer(a.mem, peerVersion, memory.FilterMemoryWatermarks(watermarks))
-	if err != nil {
-		logging.FileErrorf("nodeagent", "FILE_ONLY: nodeagent: memory sync direction=node->peer event=send_failed %s peer_id=%s status=%d stage=snapshot error=%v",
-			syncLogFields(requestID, a.cfg.NodeID, time.Since(started), "snapshot"), peerID, http.StatusInternalServerError, err)
-		http.Error(w, "could not read memory snapshot: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	responseWatermarks := snapshot.Watermarks
+	filteredWatermarks := memory.FilterMemoryWatermarks(watermarks)
+	var snapshot memory.Snapshot
+	var responseWatermarks map[string]uint64
 	if memory.SupportsSyncPages(peerVersion) {
-		if cursor == nil {
-			cursor = make(map[string]uint64)
-			upper = snapshot.Watermarks
-		}
-		page, nextCursor, more, err := memory.PageSnapshot(snapshot, cursor, upper, a.cfg.SyncMaxBytes, 0)
+		page, nextCursor, pageUpper, more, err := memory.LoadSnapshotPageForPeer(
+			a.mem, peerVersion, filteredWatermarks, cursor, upper, a.cfg.SyncMaxBytes, 0,
+		)
 		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, memory.ErrSyncRecordTooLarge) {
+				status = http.StatusRequestEntityTooLarge
+			}
 			logging.FileErrorf("nodeagent", "FILE_ONLY: nodeagent: memory sync direction=node->peer event=send_failed %s peer_id=%s status=%d stage=page error=%v",
-				syncLogFields(requestID, a.cfg.NodeID, time.Since(started), "page"), peerID, http.StatusRequestEntityTooLarge, err)
-			http.Error(w, "could not page memory snapshot: "+err.Error(), http.StatusRequestEntityTooLarge)
+				syncLogFields(requestID, a.cfg.NodeID, time.Since(started), "page"), peerID, status, err)
+			http.Error(w, "could not page memory snapshot: "+err.Error(), status)
 			return
 		}
 		snapshot = page
-		responseWatermarks = upper
+		responseWatermarks = pageUpper
 		if more {
 			if err := memory.SetSyncPageResponseHeader(w, nextCursor); err != nil {
 				logging.FileErrorf("nodeagent", "FILE_ONLY: nodeagent: memory sync direction=node->peer event=send_failed %s peer_id=%s status=%d stage=page_cursor error=%v",
@@ -80,6 +78,15 @@ func (a *Agent) handlePeerMemorySyncGet(w http.ResponseWriter, r *http.Request) 
 				return
 			}
 		}
+	} else {
+		snapshot, err = memory.LoadSnapshotForPeer(a.mem, peerVersion, filteredWatermarks)
+		if err != nil {
+			logging.FileErrorf("nodeagent", "FILE_ONLY: nodeagent: memory sync direction=node->peer event=send_failed %s peer_id=%s status=%d stage=snapshot error=%v",
+				syncLogFields(requestID, a.cfg.NodeID, time.Since(started), "snapshot"), peerID, http.StatusInternalServerError, err)
+			http.Error(w, "could not read memory snapshot: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		responseWatermarks = snapshot.Watermarks
 	}
 	if err := memory.SetSyncResponseHeadersForPeer(w, responseWatermarks, peerVersion); err != nil {
 		http.Error(w, "could not encode memory sync watermarks: "+err.Error(), http.StatusInternalServerError)

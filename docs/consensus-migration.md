@@ -31,13 +31,14 @@ claim the global no-split-brain guarantee.
 5. Complete coordinated-upgrade documentation, contracts, and multi-node
    acceptance tests.
 
-The first-stage foundation is implemented in `internal/consensus`: persistent
-identity and Raft state, snapshot/log recovery, operation-ID deduplication,
-dynamic voter operations, authenticated transport primitives, and deterministic
-partition tests. It is not yet wired into application startup, pairing flow, or
-API handlers. The running application therefore still uses the ranking-and-TTL
-behavior documented in [`lan-election.md`](./lan-election.md), and does not yet
-provide a global no-split-brain guarantee.
+The consensus foundation in `internal/consensus` provides persistent identity
+and Raft state, snapshot/log recovery, operation-ID deduplication, dynamic voter
+operations, authenticated transport primitives, and deterministic partition
+tests. Runtime startup is now wired for the explicitly bootstrapped first voter,
+and mutations are disabled while voter admission and application-wide authority
+fencing remain incomplete. Ordinary non-quorum configurations still use the
+ranking-and-TTL behavior documented in [`lan-election.md`](./lan-election.md).
+The running application does not yet provide a global no-split-brain guarantee.
 
 ## Protected identities
 
@@ -69,6 +70,54 @@ same certificate is not detected. Older binaries do not honor the new marker
 or lock and can overwrite it; moving the identity file, changing accounts,
 restoring credentials, and disaster recovery are not yet supported workflows.
 There is no operator-facing rotation or recovery tool.
+
+## Explicit cluster creation
+
+Quorum mode is opt-in through the node setting `quorum_enabled`, which
+requires `protected_identity`. Cluster creation is an explicit, one-time
+operator action: `maistr0 create-cluster --confirm-new-cluster` on exactly
+one node. Nodes never create a cluster automatically.
+
+The command first exclusively publishes a bootstrap intent that fixes the new
+cluster ID. It then publishes the cluster identity, so an interrupted or
+concurrent run on the same data directory resumes with the same ID. It refuses
+to run over an existing cluster identity, including one received by joining,
+and over an orphaned Raft store. Only a node whose bootstrap intent matches its
+identity may initialize a single-voter configuration. It may do so only while
+it has no Raft state; every other node must be added by the existing quorum.
+A bootstrap intent that does not match the identity fails closed.
+
+The current runtime phase starts Raft on the node whose persisted bootstrap or
+join intent matches its identity. Its listener defaults to `:7454`; the advertised
+host is derived from the node's HTTPS advertise address, with the Raft port
+substituted. Raft transport uses the node's protected identity, pinned peer
+certificates, and the cluster-ID handshake. The node skips LAN election and
+discovery in quorum mode.
+
+Joining nodes first run `maistr0 join-cluster --confirm-join` with the cluster
+ID, bootstrap leader's verified peer/Raft addresses, leader certificate PEM,
+and independently verified certificate fingerprint, then start as `--role
+node`. The certificate is pinned into the join intent so Raft TLS can
+authenticate the leader before the first pairing response. Pairing sends the
+persisted cluster ID and advertised Raft address.
+The orchestrator commits a pending trust record, authorizes that authenticated
+peer for Raft transport, adds it through the existing quorum, then commits
+active membership and applies both local trust rosters. Repaired retries use
+the committed certificate and do not consume a second PIN. Ejection removes the
+voter before committing revocation. Startup reconciles committed records to
+both trust rosters, checks them against voter configuration, and fails closed
+on unmanaged legacy pins or inconsistent membership.
+
+Voter admission is now available, but membership handlers and all application
+mutations remain behind the global read-only guard. Quorum-backed application
+authority is not implemented yet, so state-changing HTTP requests continue to
+return `503 Service Unavailable`. Startup retries transient leadership or
+unknown-outcome errors while reconciling membership for up to ten seconds,
+then fails rather than starting with uncertain trust. This remains a staged
+safety restriction, **not completed quorum enforcement for writes or a global
+split-brain guarantee**. The first voter is not a usable multi-node cluster
+yet. Disabling `quorum_enabled` restores discovery-based behavior; the created
+enrollment is retained and is not used.
 
 ## Consensus-core recovery and membership
 

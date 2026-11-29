@@ -29,6 +29,18 @@ func (s *Server) SetAdvertiseAddress(address string) error {
 	return nil
 }
 
+// SetQuorumReadOnly enables the staged read-only guard for quorum mode. Set it
+// before Run; the guard rejects every state-changing HTTP request until voter
+// admission and quorum authority gates are wired.
+func (s *Server) SetQuorumReadOnly(enabled bool) {
+	s.quorumReadOnly = enabled
+}
+
+// SetQuorumMode enables quorum membership and trust handling before Run.
+func (s *Server) SetQuorumMode(enabled bool) {
+	s.quorumMode = enabled
+}
+
 // SetAutomaticAdvertiseAddress allows the default address to be adapted to
 // each interface when discovery broadcasts are sent.
 func (s *Server) SetAutomaticAdvertiseAddress(address string) error {

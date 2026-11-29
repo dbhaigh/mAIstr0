@@ -418,7 +418,10 @@ func TestRunnerCancellationTerminatesDescendants(t *testing.T) {
 func TestRunnerEnforcesRuntimeLimit(t *testing.T) {
 	started := filepath.Join(t.TempDir(), "process-started")
 	runner := testRunner(t, "sleep", started)
-	runner.config.MaxRuntime = 100 * time.Millisecond
+	// Keep enough headroom for a fresh Go test subprocess to initialize on
+	// loaded Windows hosts while still proving that the configured deadline
+	// terminates a process that would otherwise run for 30 seconds.
+	runner.config.MaxRuntime = 2 * time.Second
 	_, err := runner.RunJSON(context.Background(), []byte(`{}`))
 	if !errors.Is(err, ErrRuntimeLimit) {
 		t.Fatalf("runtime limit error = %v", err)

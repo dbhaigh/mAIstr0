@@ -29,6 +29,18 @@ func TestProtectedOrchestratorRequiresStableID(t *testing.T) {
 	}
 }
 
+func TestRaftListenAddressDefaultsAndRequiresFixedPort(t *testing.T) {
+	cfg := DefaultNodeConfig()
+	if cfg.RaftListenAddr != ":7454" {
+		t.Fatalf("Raft listen address = %q, want :7454", cfg.RaftListenAddr)
+	}
+	cfg.RaftListenAddr = "127.0.0.1:0"
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), "raft_listen_addr must use a fixed port") {
+		t.Fatalf("ephemeral Raft port validation = %v", err)
+	}
+}
+
 func TestOptionalSecurityKeysAreValidatedAndRemainOptIn(t *testing.T) {
 	secret := base64.StdEncoding.EncodeToString(make([]byte, 32))
 	publisherKey := base64.StdEncoding.EncodeToString(make([]byte, 32))
@@ -503,5 +515,17 @@ func TestConfigValidationReportsAllViolations(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("joined error %q does not contain %q", err, want)
 		}
+	}
+}
+
+func TestQuorumModeRequiresProtectedIdentity(t *testing.T) {
+	cfg := DefaultNodeConfig()
+	cfg.QuorumEnabled = true
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "protected_identity") {
+		t.Fatalf("quorum without protected identity returned %v", err)
+	}
+	cfg.ProtectedIdentity = true
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("quorum with protected identity returned %v", err)
 	}
 }

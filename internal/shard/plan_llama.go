@@ -108,6 +108,18 @@ func planLlamaCPPRPC(
 	}
 	sortMemoryDevices(resources)
 
+	if !policy.RequireAllNodes {
+		if plan, ok := planWholeNodeLlama(
+			model, weightsBytes, kvBytes, marginBytes, resources, rationale,
+		); ok {
+			return plan, nil
+		}
+		if plan, ok := planMinimumNodeSetLlama(
+			model, weightsBytes, kvBytes, marginBytes, resources, rationale,
+		); ok {
+			return plan, nil
+		}
+	}
 	assignments, fits := proportionalLayerAssignments(resources, model.LayerCount)
 	if fits {
 		plan, err := buildLlamaPlan(model, weightsBytes, kvBytes, marginBytes, resources, assignments, rationale)
@@ -144,6 +156,117 @@ func planLlamaCPPRPC(
 		Message:   fmt.Sprintf("no compatible device set can safely place all %d model layers", model.LayerCount),
 		Rationale: append(rationale, layerCapacityRationale(resources, model.LayerCount)...),
 	}
+}
+
+func planMinimumNodeSetLlama(
+	model ModelProfile,
+	weightsBytes, kvBytes, marginBytes uint64,
+	resources []memoryDevice,
+	rationale []string,
+) (ShardPlan, bool) {
+	byNode := make(map[string][]memoryDevice)
+	for _, resource := range resources {
+		byNode[resource.node.ID] = append(byNode[resource.node.ID], resource)
+	}
+	nodeIDs := make([]string, 0, len(byNode))
+	for nodeID := range byNode {
+		nodeIDs = append(nodeIDs, nodeID)
+	}
+	sort.Strings(nodeIDs)
+	var selected []memoryDevice
+	var selectionFound bool
+	for size := 2; size <= len(nodeIDs) && !selectionFound; size++ {
+		var choose func(int, int)
+		chosen := make([]string, 0, size)
+		choose = func(index, remaining int) {
+			if selectionFound {
+				return
+			}
+			if remaining == 0 {
+				var candidate []memoryDevice
+				for _, nodeID := range chosen {
+					candidate = append(candidate, byNode[nodeID]...)
+				}
+				if _, fits := proportionalLayerAssignments(candidate, model.LayerCount); fits {
+					selected = append([]memoryDevice(nil), candidate...)
+					selectionFound = true
+				}
+				return
+			}
+			for i := index; i <= len(nodeIDs)-remaining; i++ {
+				chosen = append(chosen, nodeIDs[i])
+				choose(i+1, remaining-1)
+				chosen = chosen[:len(chosen)-1]
+			}
+		}
+		choose(0, size)
+	}
+	if !selectionFound {
+		return ShardPlan{}, false
+	}
+	assignments, fits := proportionalLayerAssignments(selected, model.LayerCount)
+	if !fits {
+		return ShardPlan{}, false
+	}
+	plan, err := buildLlamaPlan(
+		model, weightsBytes, kvBytes, marginBytes, selected, assignments,
+		append([]string(nil), rationale...),
+	)
+	if err != nil {
+		return ShardPlan{}, false
+	}
+	plan.Rationale = append(plan.Rationale, fmt.Sprintf(
+		"selected the smallest fitting set of %d node(s); additional eligible nodes were not needed", len(plan.Nodes),
+	))
+	return plan, true
+}
+
+func planWholeNodeLlama(
+	model ModelProfile,
+	weightsBytes, kvBytes, marginBytes uint64,
+	resources []memoryDevice,
+	rationale []string,
+) (ShardPlan, bool) {
+	byNode := make(map[string][]memoryDevice)
+	for _, resource := range resources {
+		byNode[resource.node.ID] = append(byNode[resource.node.ID], resource)
+	}
+	nodeIDs := make([]string, 0, len(byNode))
+	for nodeID := range byNode {
+		nodeIDs = append(nodeIDs, nodeID)
+	}
+	sort.Strings(nodeIDs)
+	bestDeviceCount := 0
+	var best ShardPlan
+	for _, nodeID := range nodeIDs {
+		devices := byNode[nodeID]
+		assignments, fits := proportionalLayerAssignments(devices, model.LayerCount)
+		if !fits {
+			continue
+		}
+		usedDevices := 0
+		for _, assigned := range assignments {
+			if assigned > 0 {
+				usedDevices++
+			}
+		}
+		if bestDeviceCount != 0 && usedDevices >= bestDeviceCount {
+			continue
+		}
+		plan, err := buildLlamaPlan(
+			model, weightsBytes, kvBytes, marginBytes, devices, assignments,
+			append([]string(nil), rationale...),
+		)
+		if err != nil || len(plan.Nodes) != 1 {
+			continue
+		}
+		plan.WholeModel = true
+		plan.Rationale = append(plan.Rationale, fmt.Sprintf(
+			"node %q selected for whole-model execution; cross-node sharding is unnecessary", nodeID,
+		))
+		best, bestDeviceCount = plan, usedDevices
+	}
+	return best, bestDeviceCount > 0
 }
 
 func planWholeModelNPU(

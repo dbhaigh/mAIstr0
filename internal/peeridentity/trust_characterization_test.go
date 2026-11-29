@@ -530,8 +530,8 @@ func TestRevocationClosesTrackedInboundConnection(t *testing.T) {
 // TestTrustPersistenceFailureCharacterization pins persistence-failure
 // behavior. A failed pin write is rolled back so a peer is never trusted in
 // memory without also being trusted after a restart. A failed revocation
-// write keeps the peer revoked in memory (fail closed), but the durable roster
-// still trusts it, so trust returns after a restart.
+// write restores the previous in-memory roster so a returned persistence error
+// cannot create a live/durable trust split.
 func TestTrustPersistenceFailureCharacterization(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -562,10 +562,10 @@ func TestTrustPersistenceFailureCharacterization(t *testing.T) {
 			wantDurable:   true,
 		},
 		{
-			name:          "revocation write failure revokes live trust but trust returns after restart",
+			name:          "revocation write failure restores live and durable trust",
 			pinBefore:     true,
 			mutate:        func(identity, peer *Identity) error { return identity.RemovePeer(peer.ID()) },
-			wantLiveTrust: false,
+			wantLiveTrust: true,
 			wantDurable:   true,
 		},
 	}

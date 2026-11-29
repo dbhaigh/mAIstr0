@@ -41,7 +41,6 @@ func TestTaskDispatchDoesNotHedgeSideEffectingExecution(t *testing.T) {
 	defer hedge.Close()
 
 	srv := newTestServer(t)
-	srv.dispatcher.configureSpeculativeHedging(true, 1)
 	for _, duration := range []int64{10, 20, 30, 40, 50} {
 		if _, err := srv.Memory().Record(memory.Experience{
 			Kind: "subtask", NodeID: "node-a", Model: "shared-model", TaskType: "general",

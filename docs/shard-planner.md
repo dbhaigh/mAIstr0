@@ -28,7 +28,10 @@ cannot fit weights, KV cache, and the reserve together.
 
 - `llamacpp-rpc` accepts heterogeneous devices and allocates contiguous layer
   ranges in proportion to free device memory, subject to each device's memory
-  limit and safety margin. A non-validated NPU can only be selected as a
+  limit and safety margin. The planner first selects a single node when that
+  node's devices can hold the complete model. If cross-node sharding is
+  required, it searches for the smallest fitting node set before allocating
+  layers proportionally. A non-validated NPU can only be selected as a
   single-device whole-model placement; using an NPU as a layer shard requires
   `Capabilities.ValidatedRPC`. The plan's `RPC` and `TensorSplit` fields are
   the comma-separated values for `--rpc` and `--tensor-split`. Tensor-split
@@ -39,7 +42,9 @@ cannot fit weights, KV cache, and the reserve together.
   pipeline parallelism across nodes (`pipeline_parallel_size = node_count`).
   `VLLMParallelismAuto` selects cross-node tensor parallelism only when every
   node advertises a link meeting `MinimumLinkSpeedMbps`; otherwise it selects
-  pipeline parallelism. An explicit cross-node tensor-parallel request returns
+  pipeline parallelism. As with llama.cpp, a complete single-node placement is
+  preferred, then the smallest homogeneous multi-node set that fits. An
+  explicit cross-node tensor-parallel request returns
   a typed `RefusalLinkTooSlow` when the minimum is not met.
 
 Every successful plan carries a `Rationale` list with selected and rejected

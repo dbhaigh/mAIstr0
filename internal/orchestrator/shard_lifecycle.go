@@ -109,6 +109,7 @@ func (m *ShardManager) startOrRestart(ctx context.Context, id string, restart bo
 	}
 	request := CreateShardGroupRequest{
 		Model: group.Model, Mode: group.Mode, PinnedNodes: group.PinnedNodes,
+		requireAllNodes: len(group.PinnedNodes) > 0,
 	}
 	if group.Mode == shard.ModeLlamaCPPRPC {
 		for _, member := range group.Members {

@@ -27,6 +27,17 @@ func (s *Server) memorySnapshotForPeer(version int, watermarks map[string]uint64
 	return s.syncerComponent().memorySnapshotForPeer(version, watermarks)
 }
 
+func (s *Server) memorySnapshotPageForPeer(
+	version int,
+	watermarks, cursor, upper map[string]uint64,
+	maxBytes int64,
+	envelopeBytes int,
+) (memory.Snapshot, map[string]uint64, map[string]uint64, bool, error) {
+	return s.syncerComponent().memorySnapshotPageForPeer(
+		version, watermarks, cursor, upper, maxBytes, envelopeBytes,
+	)
+}
+
 func (s *Server) syncerComponent() syncerAPI {
 	if s.syncer != nil {
 		return s.syncer

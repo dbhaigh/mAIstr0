@@ -94,7 +94,11 @@ func trustTLS(t *testing.T, identity *peeridentity.Identity) *tls.ConnectionStat
 }
 
 func nodeJoin(node *peeridentity.Identity, pin string) pairingJoinRequest {
-	return pairingJoinRequest{ID: node.ID(), Role: "node", PIN: pin, CertificatePEM: node.CertificatePEM()}
+	return pairingJoinRequest{
+		ID: node.ID(), Role: "node", PIN: pin, CertificatePEM: node.CertificatePEM(),
+		ClusterID: "test-cluster", RaftAddress: "192.0.2.200:7454",
+		PeerAddr: "https://192.0.2.200:7451",
+	}
 }
 
 func TestRemotePairingJoinRejectionsLeaveTrustUnchanged(t *testing.T) {

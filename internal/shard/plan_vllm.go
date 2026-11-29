@@ -100,6 +100,20 @@ func planVLLMMP(
 		}
 		return ShardPlan{}, &Refusal{Code: code, Message: message, Rationale: rationale}
 	}
+	if !policy.RequireAllNodes {
+		if whole, ok := wholeModelVLLMNode(eligible, weightsBytes, kvBytes, marginBytes); ok {
+			eligible = []eligibleNode{whole}
+			rationale = append(rationale, fmt.Sprintf(
+				"node %q selected for whole-model execution; cross-node vLLM parallelism is unnecessary", whole.node.ID,
+			))
+		} else if subset, ok := minimumVLLMNodeSet(eligible, model, weightsBytes, kvBytes, marginBytes); ok {
+			eligible = subset
+			rationale = append(rationale, fmt.Sprintf(
+				"selected the smallest homogeneous fitting set of %d node(s); additional eligible nodes were not needed",
+				len(subset),
+			))
+		}
+	}
 	if len(eligible) > model.LayerCount {
 		return ShardPlan{}, &Refusal{
 			Code: RefusalInvalidPolicy,
@@ -210,8 +224,106 @@ func planVLLMMP(
 	return ShardPlan{
 		Mode: ModeVLLMMP, Model: model, Nodes: nodePlans,
 		TensorParallelSize: tensorParallelSize, PipelineParallelSize: pipelineParallelSize,
-		VLLMParallelism: topology, Rationale: rationale,
+		VLLMParallelism: topology, WholeModel: nodeCount == 1, Rationale: rationale,
 	}, nil
+}
+
+func wholeModelVLLMNode(
+	nodes []eligibleNode,
+	weightsBytes, kvBytes, marginBytes uint64,
+) (eligibleNode, bool) {
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].node.ID < nodes[j].node.ID })
+	for _, candidate := range nodes {
+		deviceCount := uint64(len(candidate.devices))
+		weights, weightErr := multiplyDivideCeil(weightsBytes, 1, deviceCount)
+		kv, kvErr := multiplyDivideCeil(kvBytes, 1, deviceCount)
+		required, ok := addThree(weights, kv, marginBytes)
+		if weightErr != nil || kvErr != nil || !ok {
+			continue
+		}
+		fits := true
+		for _, device := range candidate.devices {
+			free, valid := mbToBytes(device.FreeMemoryMB)
+			if !valid || required > free {
+				fits = false
+				break
+			}
+		}
+		if fits {
+			return candidate, true
+		}
+	}
+	return eligibleNode{}, false
+}
+
+func minimumVLLMNodeSet(
+	nodes []eligibleNode,
+	model ModelProfile,
+	weightsBytes, kvBytes, marginBytes uint64,
+) ([]eligibleNode, bool) {
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].node.ID < nodes[j].node.ID })
+	var found []eligibleNode
+	for size := 2; size <= len(nodes) && size <= model.LayerCount; size++ {
+		chosen := make([]eligibleNode, 0, size)
+		var choose func(int, int)
+		choose = func(index, remaining int) {
+			if len(found) > 0 {
+				return
+			}
+			if remaining == 0 {
+				if homogeneityViolation(chosen) == "" &&
+					vllmPipelineSubsetFits(chosen, model, weightsBytes, kvBytes, marginBytes) {
+					found = append([]eligibleNode(nil), chosen...)
+				}
+				return
+			}
+			for i := index; i <= len(nodes)-remaining; i++ {
+				chosen = append(chosen, nodes[i])
+				choose(i+1, remaining-1)
+				chosen = chosen[:len(chosen)-1]
+			}
+		}
+		choose(0, size)
+		if len(found) > 0 {
+			return found, true
+		}
+	}
+	return nil, false
+}
+
+func vllmPipelineSubsetFits(
+	nodes []eligibleNode,
+	model ModelProfile,
+	weightsBytes, kvBytes, marginBytes uint64,
+) bool {
+	_, maxLayers := layerRange(model.LayerCount, len(nodes), 0)
+	weights, weightErr := multiplyDivideCeil(weightsBytes, uint64(maxLayers), uint64(model.LayerCount))
+	kv, kvErr := multiplyDivideCeil(kvBytes, uint64(maxLayers), uint64(model.LayerCount))
+	if weightErr != nil || kvErr != nil {
+		return false
+	}
+	for _, candidate := range nodes {
+		deviceCount := uint64(len(candidate.devices))
+		deviceWeights, err := multiplyDivideCeil(weights, 1, deviceCount)
+		if err != nil {
+			return false
+		}
+		deviceKV, err := multiplyDivideCeil(kv, 1, deviceCount)
+		if err != nil {
+			return false
+		}
+		required, ok := addThree(deviceWeights, deviceKV, marginBytes)
+		if !ok {
+			return false
+		}
+		for _, device := range candidate.devices {
+			free, valid := mbToBytes(device.FreeMemoryMB)
+			if !valid || required > free {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func chooseVLLMParallelism(nodes []eligibleNode, policy Policy) (VLLMParallelism, []string, *Refusal) {

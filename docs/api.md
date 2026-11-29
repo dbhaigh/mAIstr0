@@ -118,13 +118,20 @@ orchestrator, just like installation.
 
 ## Compatible model acquisition
 
-Task submission automatically attempts local GGUF loading before Hugging Face
-downloads when no ready model satisfies planning or subtask requirements.
+Task, `/router`, OpenAI-compatible generation, and the local agent providers
+share a per-model shard-intent reconciler. When a requested model is not ready,
+the reconciler reuses a compatible deployment or serializes one creation
+attempt for concurrent callers. It first prefers a whole-node model on a
+node that can fit it, then attempts local GGUF loading and curated Hugging
+Face downloads for a minimum-node shard placement.
 Only idle nodes with sufficient known GPU memory are eligible; active groups
 and operator-configured heads are preserved. Successful acquisition starts a
-managed single-node shard group visible in **Shard groups**, then retries task
-assignment against the refreshed inventory. Use its normal Stop/Start/Delete
-controls afterwards. Downloaded weights remain cached when a group is deleted.
+managed shard group visible in **Shard groups**, then retries assignment
+against the refreshed inventory. Failed desired deployments are reconciled
+with bounded retries, and unused automatic groups are drained and evicted by
+their idle policy. Operator-created groups are protected from automatic idle
+eviction. Use the normal Stop/Start/Delete controls for manual intervention.
+Downloaded weights remain cached when a group is deleted.
 Update both the orchestrator and any nodes that should download GGUFs.
 
 For manual acquisition, install the managed runtime first, then submit:

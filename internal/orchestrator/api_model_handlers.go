@@ -482,6 +482,27 @@ func (s *Server) handleGenerateRequest(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 
+	taskType := strings.TrimSpace(req.TaskType)
+	if taskType == "" {
+		taskType = "general"
+	}
+	if req.Model != "" && req.NodeID == "" && !s.hasReadyModel(req.Model) {
+		intent := DefaultShardIntent(scheduler.Subtask{
+			ID: "generate", TaskType: taskType,
+			PreferredModel: req.Model,
+		})
+		intent.Model = req.Model
+		if s.shardIntents == nil {
+			err := apperr.NotFoundError(fmt.Errorf("model not found on any cluster node: %s", req.Model))
+			writeJSONError(w, err, generateAPIResponse{Error: err.Error()})
+			return
+		}
+		if _, err := s.shardIntents.Ensure(r.Context(), intent); err != nil {
+			appErr := apperr.UnavailableError(fmt.Errorf("model %q is unavailable and automatic shard deployment failed: %w", req.Model, err))
+			writeJSONError(w, appErr, generateAPIResponse{Error: appErr.Error()})
+			return
+		}
+	}
 	nodes := s.schedulerNodes()
 	if len(nodes) == 0 {
 		err := apperr.UnavailableError(errors.New("no healthy nodes in cluster"))
@@ -523,10 +544,6 @@ func (s *Server) handleGenerateRequest(w http.ResponseWriter, r *http.Request, r
 		}
 	}
 
-	taskType := strings.TrimSpace(req.TaskType)
-	if taskType == "" {
-		taskType = "general"
-	}
 	assignments, err := scheduler.AssignWithExperience([]scheduler.Subtask{{
 		ID: "generate", Description: req.Prompt, TaskType: taskType,
 	}}, candidates, s.experience())
@@ -548,6 +565,12 @@ func (s *Server) handleGenerateRequest(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 	targetModel := assignment.Model
+	if s.shardIntents != nil {
+		if err := s.shardIntents.Touch(targetModel); err != nil {
+			writeJSONError(w, apperr.InternalError(fmt.Errorf("persist shard demand: %w", err)), generateAPIResponse{Error: err.Error()})
+			return
+		}
+	}
 
 	fullPrompt := req.Prompt
 	if req.System != "" {
@@ -605,6 +628,18 @@ func (s *Server) handleGenerateRequest(w http.ResponseWriter, r *http.Request, r
 		Output:      output,
 		DurationMs:  duration,
 	})
+}
+
+func (s *Server) hasReadyModel(model string) bool {
+	for _, node := range s.schedulerNodes() {
+		for _, candidate := range node.Models {
+			if strings.EqualFold(candidate.Name, model) &&
+				(candidate.Engine == "" || node.EngineReady(candidate.Engine)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (s *Server) handleNodeGenerate(w http.ResponseWriter, r *http.Request) {

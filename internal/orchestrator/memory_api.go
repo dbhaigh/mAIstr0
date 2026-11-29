@@ -354,28 +354,23 @@ func (s *Server) handleMemorySyncGet(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "memory sync pagination requires protocol version 2", http.StatusBadRequest)
 			return
 		}
-		snapshot, err = s.memorySnapshotForPeer(peerVersion, memory.FilterMemoryWatermarks(watermarks))
-		if err != nil {
-			logging.FileErrorf("orchestrator", "FILE_ONLY: orchestrator: memory sync direction=orchestrator->node event=send_failed %s remote=%s status=%d stage=snapshot error=%v",
-				syncLogFields(requestID, nodeID, time.Since(started), "snapshot"), r.RemoteAddr, http.StatusInternalServerError, err)
-			http.Error(w, "could not read memory snapshot: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
-		responseWatermarks = snapshot.Watermarks
+		filteredWatermarks := memory.FilterMemoryWatermarks(watermarks)
 		if memory.SupportsSyncPages(peerVersion) {
-			if cursor == nil {
-				cursor = make(map[string]uint64)
-				upper = snapshot.Watermarks
-			}
-			page, nextCursor, more, err := memory.PageSnapshot(snapshot, cursor, upper, s.maxSyncBytes(), 0)
+			page, nextCursor, pageUpper, more, err := s.memorySnapshotPageForPeer(
+				peerVersion, filteredWatermarks, cursor, upper, s.maxSyncBytes(), 0,
+			)
 			if err != nil {
+				status := http.StatusInternalServerError
+				if errors.Is(err, memory.ErrSyncRecordTooLarge) {
+					status = http.StatusRequestEntityTooLarge
+				}
 				logging.FileErrorf("orchestrator", "FILE_ONLY: orchestrator: memory sync direction=orchestrator->node event=send_failed %s remote=%s status=%d stage=page error=%v",
-					syncLogFields(requestID, nodeID, time.Since(started), "page"), r.RemoteAddr, http.StatusRequestEntityTooLarge, err)
-				http.Error(w, "could not page memory snapshot: "+err.Error(), http.StatusRequestEntityTooLarge)
+					syncLogFields(requestID, nodeID, time.Since(started), "page"), r.RemoteAddr, status, err)
+				http.Error(w, "could not page memory snapshot: "+err.Error(), status)
 				return
 			}
 			snapshot = page
-			responseWatermarks = upper
+			responseWatermarks = pageUpper
 			if more {
 				if err := memory.SetSyncPageResponseHeader(w, nextCursor); err != nil {
 					logging.FileErrorf("orchestrator", "FILE_ONLY: orchestrator: memory sync direction=orchestrator->node event=send_failed %s remote=%s status=%d stage=page_cursor error=%v",
@@ -388,6 +383,15 @@ func (s *Server) handleMemorySyncGet(w http.ResponseWriter, r *http.Request) {
 			logging.FileInfof("orchestrator", "FILE_ONLY: orchestrator: memory sync direction=orchestrator->node event=page_served %s remote=%s records=%d more=%t",
 				syncLogFields(requestID, nodeID, time.Since(started), "none"), r.RemoteAddr,
 				len(snapshot.Experiences)+len(snapshot.Facts)+len(snapshot.Performances)+len(snapshot.Dialogues), more)
+		} else {
+			snapshot, err = s.memorySnapshotForPeer(peerVersion, filteredWatermarks)
+			if err != nil {
+				logging.FileErrorf("orchestrator", "FILE_ONLY: orchestrator: memory sync direction=orchestrator->node event=send_failed %s remote=%s status=%d stage=snapshot error=%v",
+					syncLogFields(requestID, nodeID, time.Since(started), "snapshot"), r.RemoteAddr, http.StatusInternalServerError, err)
+				http.Error(w, "could not read memory snapshot: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			responseWatermarks = snapshot.Watermarks
 		}
 	}
 	if err := memory.SetSyncResponseHeadersForPeer(w, responseWatermarks, peerVersion); err != nil {

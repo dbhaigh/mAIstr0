@@ -17,6 +17,9 @@ type syncerAPI interface {
 	recoverTaskHistory()
 	mergeMemorySnapshot(memory.Snapshot, string) error
 	memorySnapshotForPeer(int, map[string]uint64) (memory.Snapshot, error)
+	memorySnapshotPageForPeer(
+		int, map[string]uint64, map[string]uint64, map[string]uint64, int64, int,
+	) (memory.Snapshot, map[string]uint64, map[string]uint64, bool, error)
 }
 
 type taskHistoryClient interface {
@@ -74,4 +77,30 @@ func (s *syncerComponent) memorySnapshotForPeer(version int, watermarks map[stri
 		return memory.Snapshot{SyncVersion: memory.SyncProtocolVersion}, nil
 	}
 	return memory.LoadSnapshotForPeer(s.memory, version, watermarks)
+}
+
+func (s *syncerComponent) memorySnapshotPageForPeer(
+	version int,
+	watermarks, cursor, upper map[string]uint64,
+	maxBytes int64,
+	envelopeBytes int,
+) (memory.Snapshot, map[string]uint64, map[string]uint64, bool, error) {
+	if s.memory == nil {
+		return memory.Snapshot{SyncVersion: memory.SyncProtocolVersion},
+			cloneStringUint64Map(cursor), cloneStringUint64Map(upper), false, nil
+	}
+	return memory.LoadSnapshotPageForPeer(
+		s.memory, version, watermarks, cursor, upper, maxBytes, envelopeBytes,
+	)
+}
+
+func cloneStringUint64Map(source map[string]uint64) map[string]uint64 {
+	if source == nil {
+		return nil
+	}
+	cloned := make(map[string]uint64, len(source))
+	for key, value := range source {
+		cloned[key] = value
+	}
+	return cloned
 }

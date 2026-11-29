@@ -351,7 +351,11 @@ func (i *Identity) PinnedPeerServerTLSConfig() *tls.Config {
 // PinnedClientTLSConfig authenticates this identity and accepts only a
 // currently pinned server certificate with the requested stable peer ID.
 func (i *Identity) PinnedClientTLSConfig(expectedID string) *tls.Config {
+	i.mu.RLock()
+	certificate := i.certificate
+	i.mu.RUnlock()
 	config := &tls.Config{
+		Certificates:       []tls.Certificate{certificate},
 		InsecureSkipVerify: true, // The self-signed certificate is verified by its pin below.
 		MinVersion:         tls.VersionTLS13,
 		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
@@ -884,15 +888,10 @@ func (i *Identity) RemovePairedOrchestrators() error {
 	i.mu.Lock()
 	changed := false
 	removedCount := 0
-	var removed map[string]trustedPeer
-	if i.protectedKeyRef != "" {
-		removed = make(map[string]trustedPeer)
-	}
+	removed := make(map[string]trustedPeer)
 	for id, peer := range i.trusted {
 		if peer.Role == "orchestrator" {
-			if removed != nil {
-				removed[id] = peer
-			}
+			removed[id] = peer
 			delete(i.trusted, id)
 			changed = true
 			removedCount++
@@ -901,7 +900,7 @@ func (i *Identity) RemovePairedOrchestrators() error {
 	var err error
 	if changed {
 		err = i.persistLocked()
-		if err != nil && i.protectedKeyRef != "" {
+		if err != nil {
 			for id, peer := range removed {
 				i.trusted[id] = peer
 			}
@@ -1087,7 +1086,7 @@ func (i *Identity) RemovePeer(id string) error {
 	previous, exists := i.trusted[id]
 	delete(i.trusted, id)
 	err := i.persistLocked()
-	if err != nil && i.protectedKeyRef != "" {
+	if err != nil {
 		i.restoreTrustLocked(id, previous, exists)
 		exists = false
 	}
@@ -1272,19 +1271,8 @@ func (i *Identity) persistLocked() (resultErr error) {
 		}()
 		return i.persistProtectedLocked(raw)
 	}
-	file, err := os.OpenFile(i.path, os.O_WRONLY|os.O_CREATE, 0o600)
-	if err != nil {
-		return fmt.Errorf("peeridentity: persist identity file: %w", err)
-	}
-	if err := file.Chmod(0o600); err != nil {
-		return fmt.Errorf("peeridentity: restrict identity permissions: %w", errors.Join(err, file.Close()))
-	}
-	if err := file.Truncate(0); err != nil {
-		return fmt.Errorf("peeridentity: truncate identity file: %w", errors.Join(err, file.Close()))
-	}
-	_, writeErr := file.Write(raw)
-	if err := errors.Join(writeErr, file.Close()); err != nil {
-		return fmt.Errorf("peeridentity: persist identity file: %w", err)
+	if err := writePrivateFile(i.path, raw); err != nil {
+		return fmt.Errorf("peeridentity: persist identity file atomically: %w", err)
 	}
 	return nil
 }

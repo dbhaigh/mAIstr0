@@ -29,12 +29,6 @@ func (p *autoModelProvisioner) provisioningNodes() []cluster.NodeStatus {
 }
 
 func (p *autoModelProvisioner) provisionGGUF(ctx context.Context, subtask scheduler.Subtask) error {
-	select {
-	case p.ggufGate <- struct{}{}:
-		defer func() { <-p.ggufGate }()
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 	if _, err := scheduler.Assign([]scheduler.Subtask{subtask}, p.provisioningNodes()); err == nil {
 		return nil
 	}

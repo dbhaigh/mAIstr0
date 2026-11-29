@@ -44,6 +44,7 @@ type Policy struct {
 	AllowCPUOffload        bool            `json:"allow_cpu_offload,omitempty"`
 	MinimumLinkSpeedMbps   uint64          `json:"minimum_link_speed_mbps,omitempty"`
 	VLLMParallelism        VLLMParallelism `json:"vllm_parallelism,omitempty"`
+	RequireAllNodes        bool            `json:"require_all_nodes,omitempty"`
 }
 
 type RefusalCode string

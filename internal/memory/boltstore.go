@@ -21,6 +21,9 @@ var (
 	bucketMeta          = []byte("meta")
 	bucketAgentSessions = []byte("agent_sessions")
 	bucketShardGroups   = []byte("shard_groups")
+	bucketShardIntents  = []byte("shard_intents")
+	bucketSyncIndex     = []byte("sync-index-v1")
+	bucketSyncEntities  = []byte("sync-entities-v1")
 )
 
 var experienceFingerprintIndexKey = []byte("experience-fingerprint-index-v1")
@@ -73,7 +76,10 @@ func Open(path, owner string) (Store, error) {
 	db.MaxBatchDelay = 250 * time.Microsecond // Bound coalescing delay for synchronous memory writes.
 
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bucketExperiences, bucketFacts, bucketPerf, bucketDialogues, bucketMeta, bucketAgentSessions, bucketShardGroups} {
+		for _, b := range [][]byte{
+			bucketExperiences, bucketFacts, bucketPerf, bucketDialogues, bucketMeta,
+			bucketAgentSessions, bucketShardGroups, bucketShardIntents, bucketSyncIndex, bucketSyncEntities,
+		} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}
@@ -98,6 +104,10 @@ func Open(path, owner string) (Store, error) {
 	if err := s.backfillRecordMetadata(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("memory: backfill record metadata: %w", err)
+	}
+	if err := s.ensureSyncIndex(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("memory: build synchronization index: %w", err)
 	}
 	if err := s.ensureExperienceFingerprintIndex(); err != nil {
 		_ = db.Close()

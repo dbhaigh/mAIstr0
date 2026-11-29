@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -28,6 +29,7 @@ type PeerCertificateValidator func(id string, certificate *x509.Certificate) err
 
 type TLSStreamConfig struct {
 	Listener         net.Listener
+	AdvertiseAddress string
 	ClusterID        string
 	LocalID          string
 	ServerTLS        *tls.Config
@@ -41,6 +43,7 @@ type TLSStreamConfig struct {
 // peer-identity callbacks, and a cluster-ID handshake before Raft RPC bytes.
 type TLSStreamLayer struct {
 	listener         net.Listener
+	advertiseAddress string
 	clusterID        string
 	localID          string
 	serverTLS        *tls.Config
@@ -60,6 +63,11 @@ func NewTLSStreamLayer(cfg TLSStreamConfig) (*TLSStreamLayer, error) {
 	}
 	if err := validateIdentifier("node ID", cfg.LocalID); err != nil {
 		return nil, err
+	}
+	if cfg.AdvertiseAddress != "" {
+		if err := validateRaftAddress(cfg.AdvertiseAddress); err != nil {
+			return nil, err
+		}
 	}
 	serverTLS := cfg.ServerTLS.Clone()
 	if len(serverTLS.Certificates) == 0 {
@@ -86,6 +94,7 @@ func NewTLSStreamLayer(cfg TLSStreamConfig) (*TLSStreamLayer, error) {
 	}
 	return &TLSStreamLayer{
 		listener:         cfg.Listener,
+		advertiseAddress: cfg.AdvertiseAddress,
 		clusterID:        cfg.ClusterID,
 		localID:          cfg.LocalID,
 		serverTLS:        serverTLS,
@@ -150,8 +159,13 @@ func (l *TLSStreamLayer) Accept() (net.Conn, error) {
 	}
 }
 
-func (l *TLSStreamLayer) Close() error   { return l.listener.Close() }
-func (l *TLSStreamLayer) Addr() net.Addr { return l.listener.Addr() }
+func (l *TLSStreamLayer) Close() error { return l.listener.Close() }
+func (l *TLSStreamLayer) Addr() net.Addr {
+	if l.advertiseAddress != "" {
+		return streamAddress(l.advertiseAddress)
+	}
+	return l.listener.Addr()
+}
 
 func (l *TLSStreamLayer) Dial(address raft.ServerAddress, timeout time.Duration) (net.Conn, error) {
 	if timeout <= 0 {
@@ -229,6 +243,23 @@ func (l *TLSStreamLayer) Dial(address raft.ServerAddress, timeout time.Duration)
 		return nil, err
 	}
 	return conn, nil
+}
+
+type streamAddress string
+
+func (a streamAddress) Network() string { return "tcp" }
+func (a streamAddress) String() string  { return string(a) }
+
+func validateRaftAddress(address string) error {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || host == "" {
+		return fmt.Errorf("consensus: invalid advertised Raft address %q", address)
+	}
+	portNumber, err := strconv.Atoi(port)
+	if err != nil || portNumber < 1 || portNumber > 65535 {
+		return fmt.Errorf("consensus: invalid advertised Raft port in %q", address)
+	}
+	return nil
 }
 
 func writeHandshake(writer io.Writer, clusterID, peerID string) error {

@@ -25,6 +25,7 @@ import (
 	"github.com/maistr0/maistr0/internal/closeutil"
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/config"
+	"github.com/maistr0/maistr0/internal/consensus"
 	"github.com/maistr0/maistr0/internal/discovery"
 	"github.com/maistr0/maistr0/internal/fileguard"
 	"github.com/maistr0/maistr0/internal/hardware"
@@ -57,6 +58,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "migrate-identity" {
 		if err := runMigrateIdentity(os.Args[2:], os.Stdout, os.Stderr); err != nil {
 			fmt.Fprintf(os.Stderr, "migrate-identity failed: %v\n", err)
+			os.Exit(2)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "create-cluster" {
+		if err := runCreateCluster(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "create-cluster failed: %v\n", err)
 			os.Exit(2)
 		}
 		return
@@ -278,6 +286,9 @@ func main() {
 		if *orchestratorFingerprint != "" {
 			electionNodeCfg.OrchestratorFingerprint = *orchestratorFingerprint
 		}
+		if *memoryPath != "" {
+			electionNodeCfg.MemoryPath = *memoryPath
+		}
 		if *trayMode != "" {
 			electionNodeCfg.TrayMode = *trayMode
 		}
@@ -287,66 +298,90 @@ func main() {
 		if err := electionNodeCfg.Validate(); err != nil {
 			exitConfigValidation(err)
 		}
-		if electionOrchCfg.DiscoveryHMACSecret != electionNodeCfg.DiscoveryHMACSecret {
-			fatal("node and orchestrator discovery_hmac_secret must match in auto or both roles")
-		}
-		candidateID := electionOrchCfg.OrchestratorID
-		if candidateID == "" {
-			candidateID = "orchestrator-" + discovery.OutboundIP()
-		}
-		candidateAddress, err := discovery.DefaultAdvertisedAddress(electionOrchCfg.ListenAddr)
-		if err != nil {
-			fatalf("cannot determine orchestrator candidate address: %v", err)
-		}
-		candidate := discovery.Announcement{
-			Role: "candidate", ID: candidateID,
-			PeerAddr: candidateAddress,
-			Score:    cluster.SelfScore(hardware.Detect()),
-		}
-		probe := discovery.ListenWithSecret(electionOrchCfg.DiscoveryHMACKey(), candidate.ID)
-		if err := probe.WaitReady(2 * time.Second); err != nil {
-			probe.Close()
-			fatalf("cannot elect a single orchestrator without LAN discovery: %v", err)
-		}
-		initialDiscoveryHealth := probe.Health()
-		if !initialDiscoveryHealth.Bound {
-			probe.Close()
-			fatal("cannot start an election while the LAN discovery listener is unavailable")
-		}
-		stop := make(chan struct{})
-		beaconDone := make(chan struct{})
-		go func() {
-			defer close(beaconDone)
-			discovery.BeaconWithSecretOnInterfaces(func() discovery.Announcement { return candidate },
-				func(ann discovery.Announcement, local net.IP) discovery.Announcement {
-					ann.PeerAddr = discovery.AdvertisedAddressOnInterface(ann.PeerAddr, electionOrchCfg.ListenAddr, local)
-					return ann
-				}, 250*time.Millisecond, stop, electionOrchCfg.DiscoveryHMACKey())
-		}()
-		logging.Infof("main", "main: checking for an active orchestrator and startup candidates for %s", startupElectionWindow)
-		started := background.Wait(runCtx, startupElectionWindow)
-		close(stop)
-		<-beaconDone
-		peers := probe.Snapshot()
-		finalDiscoveryHealth := probe.Health()
-		probe.Close()
-		if !started {
-			return
-		}
-		if !electionDiscoveryStable(initialDiscoveryHealth, finalDiscoveryHealth) {
-			fatal("LAN discovery listener failed during the startup election; refusing automatic promotion")
-		}
-		winner := startupOrchestratorWinner(candidate, peers, preferActiveOrchestrator)
-		if winner.ID != candidate.ID {
-			if winner.PeerAddr == "" {
-				fatalf("orchestrator election selected %s without an HTTPS address", winner.ID)
+		if electionNodeCfg.QuorumEnabled {
+			if err := checkQuorumStartup(electionNodeCfg); err != nil {
+				fatal(err.Error())
 			}
-			logging.Infof("main", "main: joining orchestrator %s at %s as a node", winner.ID, winner.PeerAddr)
-			*orchestratorAddr = winner.PeerAddr
-			*role = "node"
+			quorumState, err := consensus.InspectCluster(
+				nodeagent.ConsensusDataDir(electionNodeCfg.NodeID, electionNodeCfg.MemoryPath),
+				electionNodeCfg.NodeID,
+			)
+			if err != nil {
+				fatalf("inspect quorum enrollment: %v", err)
+			}
+			if quorumState.JoinIntent != nil && *role != "node" {
+				fatal("an enrolled non-bootstrap voter must start with --role=node; only the bootstrap voter may host the orchestrator")
+			}
+			if *role == "auto" || *role == "orchestrator" {
+				*role = "both"
+			}
+			if *role != "node" &&
+				(!electionOrchCfg.ProtectedIdentity || electionOrchCfg.OrchestratorID == "") {
+				fatal("quorum-enabled combined role requires protected_identity and a stable orchestrator_id in the orchestrator config")
+			}
+			logging.Infof("main", "main: quorum mode skips LAN election; serving read-only until voter admission and authority fencing are complete")
 		} else {
-			logging.Infof("main", "main: elected orchestrator for this cluster; starting local node worker")
-			*role = "both"
+			if electionOrchCfg.DiscoveryHMACSecret != electionNodeCfg.DiscoveryHMACSecret {
+				fatal("node and orchestrator discovery_hmac_secret must match in auto or both roles")
+			}
+			candidateID := electionOrchCfg.OrchestratorID
+			if candidateID == "" {
+				candidateID = "orchestrator-" + discovery.OutboundIP()
+			}
+			candidateAddress, err := discovery.DefaultAdvertisedAddress(electionOrchCfg.ListenAddr)
+			if err != nil {
+				fatalf("cannot determine orchestrator candidate address: %v", err)
+			}
+			candidate := discovery.Announcement{
+				Role: "candidate", ID: candidateID,
+				PeerAddr: candidateAddress,
+				Score:    cluster.SelfScore(hardware.Detect()),
+			}
+			probe := discovery.ListenWithSecret(electionOrchCfg.DiscoveryHMACKey(), candidate.ID)
+			if err := probe.WaitReady(2 * time.Second); err != nil {
+				probe.Close()
+				fatalf("cannot elect a single orchestrator without LAN discovery: %v", err)
+			}
+			initialDiscoveryHealth := probe.Health()
+			if !initialDiscoveryHealth.Bound {
+				probe.Close()
+				fatal("cannot start an election while the LAN discovery listener is unavailable")
+			}
+			stop := make(chan struct{})
+			beaconDone := make(chan struct{})
+			go func() {
+				defer close(beaconDone)
+				discovery.BeaconWithSecretOnInterfaces(func() discovery.Announcement { return candidate },
+					func(ann discovery.Announcement, local net.IP) discovery.Announcement {
+						ann.PeerAddr = discovery.AdvertisedAddressOnInterface(ann.PeerAddr, electionOrchCfg.ListenAddr, local)
+						return ann
+					}, 250*time.Millisecond, stop, electionOrchCfg.DiscoveryHMACKey())
+			}()
+			logging.Infof("main", "main: checking for an active orchestrator and startup candidates for %s", startupElectionWindow)
+			started := background.Wait(runCtx, startupElectionWindow)
+			close(stop)
+			<-beaconDone
+			peers := probe.Snapshot()
+			finalDiscoveryHealth := probe.Health()
+			probe.Close()
+			if !started {
+				return
+			}
+			if !electionDiscoveryStable(initialDiscoveryHealth, finalDiscoveryHealth) {
+				fatal("LAN discovery listener failed during the startup election; refusing automatic promotion")
+			}
+			winner := startupOrchestratorWinner(candidate, peers, preferActiveOrchestrator)
+			if winner.ID != candidate.ID {
+				if winner.PeerAddr == "" {
+					fatalf("orchestrator election selected %s without an HTTPS address", winner.ID)
+				}
+				logging.Infof("main", "main: joining orchestrator %s at %s as a node", winner.ID, winner.PeerAddr)
+				*orchestratorAddr = winner.PeerAddr
+				*role = "node"
+			} else {
+				logging.Infof("main", "main: elected orchestrator for this cluster; starting local node worker")
+				*role = "both"
+			}
 		}
 	}
 
@@ -354,6 +389,7 @@ func main() {
 	var autoOpen bool
 	var closeOrchestrator func()
 	var closeNode func()
+	var closeQuorumConsensus func()
 	var updateNode *nodeagent.Agent
 	var updateOrchestrator *orchestrator.Server
 	var updateFailover *failoverCoordinator
@@ -404,6 +440,9 @@ func main() {
 		if err := cfg.Validate(); err != nil {
 			exitConfigValidation(err)
 		}
+		if err := checkQuorumStartup(cfg); err != nil {
+			fatal(err.Error())
+		}
 		runtimeSettings.AutoOpenBrowser = boolPointer(cfg.AutoOpenBrowser)
 		runtimeSettings.DiscoveryEnabled = boolPointer(cfg.DiscoveryEnabled)
 		runtimeSettings.TrayMode = stringPointer(cfg.TrayMode)
@@ -423,10 +462,21 @@ func main() {
 		if err := agent.InitializeIdentity(); err != nil {
 			fatalf("failed to initialize node identity: %v", err)
 		}
+		if cfg.QuorumEnabled {
+			quorum, err := startQuorumConsensus(cfg, agent)
+			if err != nil {
+				fatalf("failed to start quorum consensus: %v", err)
+			}
+			closeQuorumConsensus = func() {
+				if err := quorum.Close(); err != nil {
+					logging.Errorf("main", "quorum consensus shutdown: %v", err)
+				}
+			}
+		}
 		sensitiveFilePaths = append(sensitiveFilePaths, agent.IdentityPath())
 		updateNode = agent
 		var nodeDiscovery *discovery.Listener
-		if cfg.DiscoveryEnabled {
+		if cfg.DiscoveryEnabled && !cfg.QuorumEnabled {
 			nodeDiscovery = discovery.ListenWithSecret(cfg.DiscoveryHMACKey(), agent.ID())
 			agent.SetDiscovery(nodeDiscovery)
 
@@ -488,6 +538,9 @@ func main() {
 		if err := nodeCfg.Validate(); err != nil {
 			exitConfigValidation(err)
 		}
+		if err := checkQuorumStartup(nodeCfg); err != nil {
+			fatal(err.Error())
+		}
 		srv, err := orchestrator.NewWithConfig(orchCfg)
 		if err != nil {
 			fatalf("failed to configure orchestrator agent: %v", err)
@@ -501,7 +554,9 @@ func main() {
 				logging.Errorf("main", "orchestrator shutdown: %v", err)
 			}
 		}
-		srv.SetDiscoveryEnabled(orchCfg.DiscoveryEnabled)
+		srv.SetQuorumMode(nodeCfg.QuorumEnabled)
+		srv.SetQuorumReadOnly(nodeCfg.QuorumEnabled)
+		srv.SetDiscoveryEnabled(orchCfg.DiscoveryEnabled && !nodeCfg.QuorumEnabled)
 		if err := srv.SetLocalNodeDashboard(localURL(nodeCfg.ListenAddr)); err != nil {
 			fatalf("failed to configure local worker dashboard: %v", err)
 		}
@@ -525,6 +580,23 @@ func main() {
 		if err := agent.InitializeIdentity(); err != nil {
 			fatalf("failed to initialize node identity: %v", err)
 		}
+		if nodeCfg.QuorumEnabled {
+			quorum, err := startQuorumConsensus(nodeCfg, agent)
+			if err != nil {
+				fatalf("failed to start quorum consensus: %v", err)
+			}
+			if err := srv.SetQuorumMembership(quorum, agent.ID(), agent); err != nil {
+				fatalf("failed to configure quorum membership: %v", err)
+			}
+			if err := srv.ReconcileQuorumMembership(runCtx); err != nil {
+				fatalf("failed to reconcile quorum membership: %v", err)
+			}
+			closeQuorumConsensus = func() {
+				if err := quorum.Close(); err != nil {
+					logging.Errorf("main", "quorum consensus shutdown: %v", err)
+				}
+			}
+		}
 		sensitiveFilePaths = append(sensitiveFilePaths, srv.IdentityPath(), agent.IdentityPath())
 		orchestratorCertificate, err := srv.IdentityCertificate()
 		if err != nil {
@@ -544,7 +616,7 @@ func main() {
 		// A single process running both roles must share one UDP discovery
 		// socket instead of each binding its own (which would conflict).
 		// This is only used to find *other* peers on the LAN now.
-		if orchCfg.DiscoveryEnabled || nodeCfg.DiscoveryEnabled {
+		if !nodeCfg.QuorumEnabled && (orchCfg.DiscoveryEnabled || nodeCfg.DiscoveryEnabled) {
 			shared := discovery.ListenWithSecret(orchCfg.DiscoveryHMACKey(), srv.SelfID(), agent.ID())
 			if err := shared.WaitReady(2 * time.Second); err != nil {
 				shared.Close()
@@ -584,6 +656,9 @@ func main() {
 	shutdown := func() {
 		shutdownOnce.Do(func() {
 			stopRuntime()
+			if closeQuorumConsensus != nil {
+				closeQuorumConsensus()
+			}
 			if closeNode != nil {
 				closeNode()
 			}
@@ -591,6 +666,13 @@ func main() {
 				closeOrchestrator()
 			}
 		})
+		os.Exit(0)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "join-cluster" {
+		if err := runJoinCluster(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "join-cluster failed: %v\n", err)
+			os.Exit(1)
+		}
 		os.Exit(0)
 	}
 	updaterDone := make(chan struct{})

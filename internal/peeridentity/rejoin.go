@@ -347,11 +347,8 @@ func writePrivateFile(path string, data []byte) error {
 	if err := os.Rename(tempPath, path); err != nil {
 		return fmt.Errorf("replace private file: %w", err)
 	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return fmt.Errorf("restrict private file mode: %w", err)
-	}
-	if err := fileguard.RestrictToCurrentUser(path); err != nil {
-		return fmt.Errorf("restrict private file ACL: %w", err)
+	if err := syncPrivateDirectory(filepath.Dir(path)); err != nil {
+		return fmt.Errorf("sync private file directory: %w", err)
 	}
 	return nil
 }

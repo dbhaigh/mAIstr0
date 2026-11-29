@@ -66,6 +66,11 @@ Changing the selected coordinator cancels its predecessor's election and
 starts a fresh failure count; a new election waits for the old callback to end.
 The failed coordinator is excluded from that node's election view while the
 visible startup candidates are ranked for one 15-second discovery lease.
+When the node selects a different coordinator, it resumes accepting the old
+coordinator's announcements after the previous election callback exits.
+Recovery also restores discovery after cancellation completes, so a late
+election callback cannot leave the recovered coordinator excluded. Receiving
+an announcement does not by itself establish trust or reachability.
 Startup and failover refuse an election if the receive socket fails during
 that window, even if it has recovered by the end. A node retries failover
 after a transient listener failure while the coordinator remains unreachable.
@@ -217,3 +222,9 @@ to startup and all mutation paths, the runtime does not guarantee one global
 coordinator across partitions. The guarantees that do and do not hold across
 tasks, capacity, synchronization, and shard groups are summarized in
 [Distributed-system guarantees and limits](./distributed-guarantees.md).
+The opt-in `quorum_enabled` setting starts Raft only on the explicitly
+bootstrapped first voter, defaults the Raft listener to `:7454`, and disables
+LAN election and discovery. HTTP mutations are rejected with `503 Service
+Unavailable` until voter admission and quorum-backed authority fencing exist.
+This staged read-only behavior is not a global split-brain guarantee; see
+[`consensus-migration.md`](./consensus-migration.md) before enabling it.

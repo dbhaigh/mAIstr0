@@ -86,3 +86,23 @@ func TestSystemStatusExposesOrchestratorView(t *testing.T) {
 		t.Fatalf("status body changed from its existing wire shape: %s", response.Body.String())
 	}
 }
+
+func TestQuorumReadOnlyRejectsMutationsIncludingPairing(t *testing.T) {
+	srv := newTestServer(t)
+	srv.SetQuorumReadOnly(true)
+	handler := srv.fenceStateChangingRequests(srv.Mux())
+	for _, path := range []string{"/api/agent/sessions", "/api/pairing/join"} {
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{}`))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusServiceUnavailable {
+			t.Errorf("POST %s status = %d, want 503: %s", path, response.Code, response.Body.String())
+		}
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET /api/status status = %d, want 200: %s", response.Code, response.Body.String())
+	}
+}

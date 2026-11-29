@@ -241,7 +241,10 @@ func mergeFactTx(tx *bolt.Tx, incoming Fact, sourceOrigin string) error {
 	if err != nil {
 		return err
 	}
-	return b.Put(key, buf)
+	if err := b.Put(key, buf); err != nil {
+		return err
+	}
+	return putSyncIndexRecord(tx, syncIndexFact, key, incoming.Origin, incoming.Sequence, buf)
 }
 
 func factWinsTie(incoming, current Fact) bool {
@@ -323,6 +326,9 @@ func mergeExperienceTx(tx *bolt.Tx, e Experience, sourceOrigin string) (Experien
 	if err := meta.Put(key, []byte{1}); err != nil {
 		return Experience{}, false, err
 	}
+	if err := putSyncIndexRecord(tx, syncIndexExperience, itob(id), e.Origin, e.Sequence, buf); err != nil {
+		return Experience{}, false, err
+	}
 	return e, true, nil
 }
 
@@ -396,7 +402,11 @@ func mergeDialogueTx(tx *bolt.Tx, incoming DialogueRecord, sourceOrigin, owner s
 	if err != nil {
 		return err
 	}
-	return b.Put([]byte(current.ID), buf)
+	recordKey := []byte(current.ID)
+	if err := b.Put(recordKey, buf); err != nil {
+		return err
+	}
+	return putSyncIndexRecord(tx, syncIndexDialogue, recordKey, current.Origin, current.Sequence, buf)
 }
 
 // Open creates or opens the memory database at path. The parent directory

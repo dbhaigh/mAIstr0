@@ -248,6 +248,18 @@ func (f *stateMachine) Read(key string) ([]byte, bool) {
 	return bytes.Clone(value), ok
 }
 
+func (f *stateMachine) ListPrefix(prefix string) map[string][]byte {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	values := make(map[string][]byte)
+	for key, value := range f.values {
+		if strings.HasPrefix(key, prefix) {
+			values[key] = bytes.Clone(value)
+		}
+	}
+	return values
+}
+
 func (f *stateMachine) readAndWatch(key, workerID, coordinatorID string) ([]byte, bool, bool, <-chan struct{}, error) {
 	f.mu.RLock()
 	defer f.mu.RUnlock()

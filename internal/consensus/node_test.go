@@ -130,6 +130,46 @@ func TestReadWaitsForCommittedFSMApplication(t *testing.T) {
 	}
 }
 
+func TestListPrefixReturnsCommittedCopiesOnly(t *testing.T) {
+	address := raft.ServerAddress("127.0.0.1:7400")
+	_, transport := raft.NewInmemTransport(address)
+	node, err := Open(testConfig("prefix-list", address, t.TempDir(), transport, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := node.Close(); err != nil {
+			t.Errorf("close node: %v", err)
+		}
+	})
+	waitForNodeLeader(t, node)
+	for _, mutation := range []Mutation{
+		{OperationID: "membership-a", Kind: MutationPut, Key: "membership/node/a", Value: []byte("a")},
+		{OperationID: "membership-b", Kind: MutationPut, Key: "membership/node/b", Value: []byte("b")},
+		{OperationID: "unrelated", Kind: MutationPut, Key: "tasks/one", Value: []byte("task")},
+	} {
+		if _, err := node.Apply(context.Background(), mutation); err != nil {
+			t.Fatalf("apply %q: %v", mutation.Key, err)
+		}
+	}
+	records, err := node.ListPrefix(context.Background(), "membership/node/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 2 || string(records["membership/node/a"]) != "a" ||
+		string(records["membership/node/b"]) != "b" {
+		t.Fatalf("prefix records = %#v", records)
+	}
+	records["membership/node/a"][0] = 'x'
+	if string(records["membership/node/a"]) != "x" {
+		t.Fatal("returned record did not expose a caller-owned copy")
+	}
+	value, found, err := node.Read(context.Background(), "membership/node/a")
+	if err != nil || !found || string(value) != "a" {
+		t.Fatalf("stored record = %q, present %t, err %v; want unchanged value", value, found, err)
+	}
+}
+
 func TestSubmittedLeadershipLossHasUnknownOutcome(t *testing.T) {
 	for _, cause := range []error{raft.ErrLeadershipLost, raft.ErrRaftShutdown} {
 		err := waitFuture(context.Background(), resultFuture{err: cause}, true)
@@ -1051,6 +1091,64 @@ func testConfig(id string, address raft.ServerAddress, dataDir string, transport
 		SnapshotInterval:   5 * time.Second,
 		SnapshotThreshold:  16,
 		TrailingLogs:       8,
+	}
+}
+
+func TestPeerIDForAddressUsesAppliedCommittedConfiguration(t *testing.T) {
+	address := raft.ServerAddress("127.0.0.1:7400")
+	_, transport := raft.NewInmemTransport(address)
+	node, err := Open(testConfig("address-owner", address, t.TempDir(), transport, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := node.Close(); err != nil {
+			t.Errorf("close node: %v", err)
+		}
+	})
+	waitForNodeLeader(t, node)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if peerID, ok := node.PeerIDForAddress(address); ok && peerID == node.ID() {
+			break
+		}
+		if time.Now().After(deadline) {
+			peerID, ok := node.PeerIDForAddress(address)
+			t.Fatalf("resolved self address to %q, %t; want %q", peerID, ok, node.ID())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if peerID, ok := node.PeerIDForAddress("127.0.0.1:7401"); ok || peerID != "" {
+		t.Fatalf("resolved unknown address to %q, %t", peerID, ok)
+	}
+}
+
+func TestPeerIDForAddressResolvesPendingPeersBeforeCommit(t *testing.T) {
+	address := raft.ServerAddress("127.0.0.1:7400")
+	_, transport := raft.NewInmemTransport(address)
+	node, err := Open(testConfig("pending-owner", address, t.TempDir(), transport, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := node.Close(); err != nil {
+			t.Errorf("close node: %v", err)
+		}
+	})
+	waitForNodeLeader(t, node)
+
+	if err := node.SetPendingPeer("joining-node", "127.0.0.1:7401"); err != nil {
+		t.Fatal(err)
+	}
+	if peerID, ok := node.PeerIDForAddress("127.0.0.1:7401"); !ok || peerID != "joining-node" {
+		t.Fatalf("pending address resolved to %q, %t; want joining-node", peerID, ok)
+	}
+	if err := node.SetPendingPeer("other-node", "127.0.0.1:7401"); err == nil {
+		t.Fatal("duplicate pending address was accepted")
+	}
+	node.RemovePendingPeer("joining-node", "127.0.0.1:7401")
+	if peerID, ok := node.PeerIDForAddress("127.0.0.1:7401"); ok || peerID != "" {
+		t.Fatalf("removed pending address resolved to %q, %t", peerID, ok)
 	}
 }
 

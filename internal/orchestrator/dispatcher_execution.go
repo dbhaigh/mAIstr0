@@ -556,6 +556,11 @@ func (d *dispatcherComponent) executeSubtaskWithIDs(
 		if owner, found := d.shards.GroupForModel(assignment.Model); !found || owner.ID != group.ID {
 			return dispatchOutcome{err: errors.New("assigned shard group has been replaced"), failureClass: "shard_group_unavailable"}
 		}
+		if d.shardIntents != nil {
+			if err := d.shardIntents.Touch(assignment.Model); err != nil {
+				return dispatchOutcome{err: fmt.Errorf("persist shard demand: %w", err), failureClass: "shard_intent_persistence"}
+			}
+		}
 		d.metrics.recordDispatch()
 		output, err := d.shardModel.generateShardGroupWithIDs(ctx, group, assignment.Address, prompt, 0, 0, requestID, attemptID)
 		if err != nil {

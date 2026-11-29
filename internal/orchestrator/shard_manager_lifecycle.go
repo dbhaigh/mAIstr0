@@ -90,6 +90,7 @@ func (m *ShardManager) startGroup(ctx context.Context, id string, request Create
 	}
 	plan, err := m.planner(request.Model, candidates, shard.Policy{
 		Mode: request.Mode, SafetyMarginMB: managedShardSafetyMarginMB,
+		RequireAllNodes: request.requireAllNodes,
 	})
 	if err != nil {
 		return m.failCreate(id, err)

@@ -40,7 +40,10 @@ func (s *boltStore) PutFact(f Fact) (Fact, error) {
 		if err != nil {
 			return err
 		}
-		return b.Put(key, buf)
+		if err := b.Put(key, buf); err != nil {
+			return err
+		}
+		return putSyncIndexRecord(tx, syncIndexFact, key, f.Origin, f.Sequence, buf)
 	})
 	if err == nil {
 		s.invalidateWatermarksCache()
@@ -75,7 +78,10 @@ func (s *boltStore) GetFact(scope, key string) (Fact, error) {
 		if err != nil {
 			return err
 		}
-		return b.Put(k, buf)
+		if err := b.Put(k, buf); err != nil {
+			return err
+		}
+		return putSyncIndexRecord(tx, syncIndexFact, k, f.Origin, f.Sequence, buf)
 	})
 	if err == nil {
 		s.invalidateWatermarksCache()
@@ -124,7 +130,11 @@ func (s *boltStore) DeleteFact(scope, key string) error {
 		scope = "cluster"
 	}
 	err := s.db.Batch(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketFacts).Delete([]byte(scope + "|" + key))
+		recordKey := []byte(scope + "|" + key)
+		if err := tx.Bucket(bucketFacts).Delete(recordKey); err != nil {
+			return err
+		}
+		return deleteSyncIndexRecord(tx, syncIndexFact, recordKey)
 	})
 	if err == nil {
 		s.invalidateSnapshotCache()
@@ -201,6 +211,36 @@ func (s *boltStore) DeleteShardGroup(id string) error {
 	})
 }
 
+func (s *boltStore) SaveShardIntent(model string, intent []byte) error {
+	if model == "" || len(intent) == 0 {
+		return errors.New("memory: shard intent model and payload are required")
+	}
+	payload := append([]byte(nil), intent...)
+	return s.db.Batch(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketShardIntents).Put([]byte(model), payload)
+	})
+}
+
+func (s *boltStore) ShardIntents() ([][]byte, error) {
+	var intents [][]byte
+	err := s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketShardIntents).ForEach(func(_, value []byte) error {
+			intents = append(intents, append([]byte(nil), value...))
+			return nil
+		})
+	})
+	return intents, err
+}
+
+func (s *boltStore) DeleteShardIntent(model string) error {
+	if model == "" {
+		return errors.New("memory: shard intent model is required")
+	}
+	return s.db.Batch(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketShardIntents).Delete([]byte(model))
+	})
+}
+
 // --- Dialogues ---
 
 // SaveDialogue persists (or replaces) a conversation transcript.
@@ -223,7 +263,10 @@ func (s *boltStore) SaveDialogue(d DialogueRecord) error {
 		if err != nil {
 			return err
 		}
-		return tx.Bucket(bucketDialogues).Put([]byte(d.ID), buf)
+		if err := tx.Bucket(bucketDialogues).Put([]byte(d.ID), buf); err != nil {
+			return err
+		}
+		return putSyncIndexRecord(tx, syncIndexDialogue, []byte(d.ID), d.Origin, d.Sequence, buf)
 	})
 	if err == nil {
 		s.invalidateWatermarksCache()
@@ -281,7 +324,10 @@ func (s *boltStore) AppendDialogueTurns(id string, participants []string, topic 
 		if err != nil {
 			return err
 		}
-		return b.Put([]byte(id), buf)
+		if err := b.Put([]byte(id), buf); err != nil {
+			return err
+		}
+		return putSyncIndexRecord(tx, syncIndexDialogue, []byte(id), d.Origin, d.Sequence, buf)
 	})
 	if err == nil {
 		s.invalidateWatermarksCache()

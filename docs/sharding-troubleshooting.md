@@ -59,13 +59,18 @@
 
 Health sweeps run every five seconds. A lost managed process or unavailable
 member first marks the group `degraded`; the next sweep stops the head and
-remaining workers and marks it `failed`. All inference is refused while not
-ready. Node heartbeats alone do not prove managed processes are healthy.
-Automatic process restart/backoff can race with health observation; do not
-assume the five-second sweep is a guaranteed outage-detection deadline.
+remaining workers and marks it `failed`. The shard-intent reconciler then
+attempts a bounded repair or replacement placement for desired deployments,
+with fresh telemetry and per-model deduplication. All inference is refused
+while the replacement is not ready. Node heartbeats alone do not prove managed
+processes are healthy. Automatic process restart/backoff can race with health
+observation; do not assume the five-second sweep is a guaranteed
+outage-detection deadline.
 
-Fix the failure, verify fresh node telemetry, and create a new group with the
-same model name. The router selects the replacement over failed history.
+Inspect the intent and group failure reasons if repair stops. Fix the
+underlying failure and verify fresh node telemetry; the reconciler retries
+desired deployments, or an operator can create a replacement with the same
+model name. The router selects the ready replacement over failed history.
 Delete obsolete records only after recording diagnostics. If teardown fails,
 inspect the reported error and remaining PIDs before retrying deletion; do
 not kill processes by executable name.
@@ -85,12 +90,14 @@ and rebuild without GPUs. It cannot diagnose real tensor/backend failures.
 
 ## Automatic task-model acquisition
 
-When a task has no compatible installed model, the orchestrator first considers
-the local Ollama catalog and can pull a fitting Ollama model. If that does not
-work, managed llama.cpp recovery considers locally available GGUFs and the
+When a task or direct compatible request has no ready model, the per-model
+intent reconciler first prefers a fitting whole-node Ollama model. If that does
+not work, managed llama.cpp recovery considers locally available GGUFs and the
 curated public Hugging Face GGUF recommendations. For GGUF recovery, available
-device memory is planned across idle cluster nodes, including the per-device
-safety margin and KV cache; the model need not fit on one node. The selected
+device memory is planned across the smallest fitting set of idle cluster nodes,
+including the per-device safety margin and KV cache; the model need not fit on
+one node. Existing deployments are reused and concurrent demand is deduplicated.
+The selected
 cluster must have the managed RPC runtime and an authenticated relay on every
 planned worker. The orchestrator may install its official managed worker on
 idle nodes to make them candidates. Active tasks and shard groups are not

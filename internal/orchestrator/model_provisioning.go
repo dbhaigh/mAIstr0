@@ -45,10 +45,10 @@ type modelPullAttempt struct {
 }
 
 type autoModelProvisioner struct {
-	shards   *ShardManager
-	ggufGate chan struct{}
-	registry *cluster.Registry
-	client   modelProvisionNodeClient
+	shards     *ShardManager
+	reconciler *ShardReconciler
+	registry   *cluster.Registry
+	client     modelProvisionNodeClient
 
 	mu       sync.Mutex
 	inFlight map[string]*modelPullAttempt
@@ -59,32 +59,29 @@ func newAutoModelProvisioner(registry *cluster.Registry, client modelProvisionNo
 		registry: registry,
 		client:   client,
 		inFlight: make(map[string]*modelPullAttempt),
-		ggufGate: make(chan struct{}, 1),
 	}
 }
 
 func (p *autoModelProvisioner) provision(ctx context.Context, subtasks []scheduler.Subtask) error {
+	if p.reconciler != nil {
+		for _, subtask := range subtasks {
+			intent := DefaultShardIntent(subtask)
+			if _, err := p.reconciler.Ensure(ctx, intent); err != nil {
+				return fmt.Errorf("reconcile model for subtask %s: %w", subtask.ID, err)
+			}
+		}
+		return nil
+	}
+	return p.provisionDirect(ctx, subtasks)
+}
+
+func (p *autoModelProvisioner) provisionDirect(ctx context.Context, subtasks []scheduler.Subtask) error {
 	for _, subtask := range subtasks {
 		nodes := p.provisioningNodes()
 		if _, err := scheduler.Assign([]scheduler.Subtask{subtask}, nodes); err == nil {
 			continue
 		}
-		var ggufErr error
-		if p.shards != nil {
-			ggufErr = p.provisionGGUF(ctx, subtask)
-			if ggufErr == nil {
-				continue
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-		}
-
 		candidates := modelCandidates(subtask, nodes)
-		if len(candidates) == 0 {
-			return fmt.Errorf("no compatible local or recommended model fits subtask %s (required capabilities: %v); GGUF recovery: %v; no curated Ollama model fits the reported node capabilities", subtask.ID, subtask.RequiredCapabilities, ggufErr)
-		}
-
 		triedNodes := make(map[string]bool)
 		var pullErrors []string
 		provisioned := false
@@ -100,9 +97,26 @@ func (p *autoModelProvisioner) provision(ctx context.Context, subtasks []schedul
 			provisioned = true
 			break
 		}
-		if !provisioned {
-			return fmt.Errorf("could not provision a model for subtask %s: %s", subtask.ID, strings.Join(pullErrors, "; "))
+		if provisioned {
+			continue
 		}
+		var ggufErr error
+		if p.shards != nil {
+			ggufErr = p.provisionGGUF(ctx, subtask)
+			if ggufErr == nil {
+				continue
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+		}
+		if len(candidates) == 0 {
+			return fmt.Errorf("no compatible local or recommended model fits subtask %s (required capabilities: %v); whole-node acquisition failed: no curated Ollama model fits; GGUF recovery: %v", subtask.ID, subtask.RequiredCapabilities, ggufErr)
+		}
+		if len(pullErrors) > 0 {
+			return fmt.Errorf("could not provision a whole-node model for subtask %s: %s; GGUF recovery: %v", subtask.ID, strings.Join(pullErrors, "; "), ggufErr)
+		}
+		return fmt.Errorf("could not provision a model for subtask %s; GGUF recovery: %v", subtask.ID, ggufErr)
 	}
 	return nil
 }

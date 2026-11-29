@@ -52,6 +52,17 @@ func (a *Agent) handleTransparentProxy(w http.ResponseWriter, r *http.Request) {
 	target.Path = strings.TrimRight(target.Path, "/") + route.Path
 	target.RawPath = ""
 	upstreamTarget := *target
+	release, err := a.executorComponent.beginExecution(r.Context())
+	if err != nil {
+		status := http.StatusServiceUnavailable
+		message := "node execution capacity unavailable"
+		if r.Context().Err() != nil {
+			status, message = http.StatusRequestTimeout, "inference request canceled while waiting for capacity"
+		}
+		http.Error(w, message, status)
+		return
+	}
+	defer release()
 
 	proxy := &httputil.ReverseProxy{
 		FlushInterval: -1,

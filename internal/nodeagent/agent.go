@@ -337,6 +337,8 @@ type nodePairingRequest struct {
 	ID             string `json:"id"`
 	Role           string `json:"role"`
 	PeerAddr       string `json:"peer_addr,omitempty"`
+	ClusterID      string `json:"cluster_id,omitempty"`
+	RaftAddress    string `json:"raft_address,omitempty"`
 	PIN            string `json:"pin"`
 	CertificatePEM string `json:"certificate_pem"`
 }

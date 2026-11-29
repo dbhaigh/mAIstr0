@@ -109,6 +109,7 @@ func (s *Server) handleCreateShardGroup(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	request.requireAllNodes = len(request.PinnedNodes) > 0
 	group, err := s.shards.Create(r.Context(), request)
 	if err != nil {
 		switch {
@@ -129,6 +130,16 @@ func (s *Server) handleCreateShardGroup(w http.ResponseWriter, r *http.Request) 
 			}
 		}
 		return
+	}
+	if s.shardIntents != nil {
+		if err := s.shardIntents.RememberGroup(group, true); err != nil {
+			deleteErr := s.shards.Delete(r.Context(), group.ID)
+			writeError(w, apperr.InternalError(errors.Join(
+				fmt.Errorf("persist manual shard intent: %w", err),
+				deleteErr,
+			)))
+			return
+		}
 	}
 	writeJSON(w, http.StatusCreated, group)
 }
@@ -159,7 +170,13 @@ func (s *Server) handleDeleteShardGroup(w http.ResponseWriter, r *http.Request) 
 		writeError(w, apperr.UnavailableError(errors.New("shard group persistence is unavailable")))
 		return
 	}
-	if err := s.shards.Delete(r.Context(), r.PathValue("id")); err != nil {
+	var err error
+	if s.shardIntents != nil {
+		err = s.shardIntents.DeleteDeployment(r.Context(), r.PathValue("id"))
+	} else {
+		err = s.shards.Delete(r.Context(), r.PathValue("id"))
+	}
+	if err != nil {
 		if errors.Is(err, errShardGroupNotFound) {
 			writeError(w, apperr.NotFoundError(err))
 			return

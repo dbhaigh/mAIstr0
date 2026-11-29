@@ -44,6 +44,9 @@ func (s *boltStore) Record(e Experience) (Experience, error) {
 		if err := b.Put(itob(id), buf); err != nil {
 			return err
 		}
+		if err := putSyncIndexRecord(tx, syncIndexExperience, itob(id), e.Origin, e.Sequence, buf); err != nil {
+			return err
+		}
 		if err := tx.Bucket(bucketMeta).Put(experienceFingerprintKey(e), []byte{1}); err != nil {
 			return err
 		}
@@ -60,7 +63,11 @@ func (s *boltStore) Record(e Experience) (Experience, error) {
 		if err != nil {
 			return err
 		}
-		return tx.Bucket(bucketPerf).Put([]byte(performanceKey), encodedPerformance)
+		if err := tx.Bucket(bucketPerf).Put([]byte(performanceKey), encodedPerformance); err != nil {
+			return err
+		}
+		return putSyncIndexRecord(tx, syncIndexPerformance, []byte(performanceKey),
+			performance.Origin, performance.Sequence, encodedPerformance)
 	})
 	if trackPerformance {
 		if err == nil {

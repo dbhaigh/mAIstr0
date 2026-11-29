@@ -2,6 +2,51 @@
 
 ## Unreleased
 
+- Added durable per-model shard intents and a reconciler for whole-node reuse,
+  concurrent creation deduplication, managed llama.cpp/vLLM placement, failure
+  repair, and idle deployment eviction. Task, router, OpenAI-compatible, and
+  local-agent paths now share automatic model availability resolution. Shard
+  planning prefers one node and otherwise searches for the smallest fitting
+  node set instead of spreading across every eligible node.
+- Made legacy trust-roster persistence crash-safe by writing owner-restricted
+  temporary files, syncing them, replacing atomically, and syncing the
+  containing directory on supported platforms. Failed trust additions and
+  revocations now restore a consistent previous in-memory/durable state.
+- Applied the node execution-capacity gate to direct generate, chat, transparent
+  proxy, managed-engine proxy, and dialogue inference. Draining now rejects
+  every inference-bearing proxy/dashboard route.
+- Added an additive bbolt memory-sync index and bounded store-side version 2/3
+  paging. Existing databases rebuild the index on first open without changing
+  record buckets or wire payloads; custom stores retain the snapshot fallback.
+- Added explicit `join-cluster --confirm-join` intent creation and wired
+  quorum pairing to commit pending membership, add an authenticated voter, and
+  then activate it. Quorum mode remains globally read-only until application
+  mutations and worker authority are replicated.
+- Fixed the Windows external-process runtime-limit test to allow a fresh helper
+  process to initialize before enforcing a still-bounded deadline.
+- Removed unreachable speculative task-hedging machinery. The accepted
+  configuration keys remain inert compatibility inputs.
+- Added opt-in quorum bootstrap and a staged runtime: `quorum_enabled` requires
+  `protected_identity`, and an explicit, one-time
+  `maistr0 create-cluster --confirm-new-cluster` command. The command records a
+  persistent cluster ID and bootstrap intent. Interrupted or concurrent creation
+  converges on one ID, and joined nodes can never bootstrap a second cluster.
+  Quorum mode starts Raft only on the bootstrapped first voter, defaults the
+  listener to `:7454`, and skips LAN election and discovery. Since voter
+  admission and quorum-backed application authority are not complete, HTTP
+  mutations return 503 and the application remains read-only. This is not a
+  global split-brain guarantee; existing configurations are unaffected.
+- Added the initial quorum membership slice for already-committed voters:
+  pairing records are replicated before trust changes, ejection removes voters
+  before replicated revocation, startup reconciles committed membership to both
+  local trust rosters and fails closed on legacy or inconsistent pins, and node
+  registration checks the committed certificate and voter state. Voter
+  admission is not available, and membership handlers remain behind the
+  read-only guard.
+- Fixed failover discovery exclusions persisting after a node selects a
+  different coordinator. Excluded peers are restored after the old election
+  exits, including when coordinator recovery races election cancellation.
+  Discovery remains partition-local and does not provide quorum fencing.
 - Expanded local diagnostics with redacted cluster endpoints, node identity,
   discovery authentication mode, IPv4 interface snapshots, and available local
   discovery, pairing, registration, cached version status, and listener health.

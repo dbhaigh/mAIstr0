@@ -167,6 +167,10 @@ func (s *boltStore) mergePerformancesFrom(incoming []Performance, sourceOrigin s
 			if err := b.Put([]byte(key), buf); err != nil {
 				return err
 			}
+			if err := putSyncIndexRecord(tx, syncIndexPerformance, []byte(key),
+				in.Origin, in.Sequence, buf); err != nil {
+				return err
+			}
 			merged[key] = in
 		}
 		return nil
@@ -372,6 +376,9 @@ func (s *boltStore) Prune(olderThan time.Duration) (int, error) {
 		}
 		for _, k := range doomed {
 			if err := b.Delete(k); err != nil {
+				return err
+			}
+			if err := deleteSyncIndexRecord(tx, syncIndexExperience, k); err != nil {
 				return err
 			}
 			removed++

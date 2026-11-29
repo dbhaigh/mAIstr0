@@ -35,6 +35,7 @@ type dispatchHTTPClient interface {
 
 type dispatcherComponent struct {
 	shards          *ShardManager
+	shardIntents    *ShardReconciler
 	shardModel      *nodeClient
 	registry        *cluster.Registry
 	tasks           *taskmgr.Manager
@@ -46,8 +47,6 @@ type dispatcherComponent struct {
 	retryPolicy     dispatchRetryPolicy
 	limit           int
 	dispatchTimeout time.Duration
-	hedgingEnabled  bool
-	hedgeSlots      chan struct{}
 	// These atomics are independent live metrics; they are not guarded by a
 	// mutex and never impose lock ordering on dispatch paths.
 	dependencyWaiters   atomic.Int64
@@ -95,14 +94,6 @@ func newDispatcherComponent(
 		workpool.Options{PropagateSubmitterContext: false},
 	)
 	return dispatcher
-}
-
-func (d *dispatcherComponent) configureSpeculativeHedging(enabled bool, maxConcurrent int) {
-	d.hedgingEnabled = enabled
-	d.hedgeSlots = nil
-	if enabled && maxConcurrent > 0 {
-		d.hedgeSlots = make(chan struct{}, min(maxConcurrent, 4))
-	}
 }
 
 func (d *dispatcherComponent) close() {

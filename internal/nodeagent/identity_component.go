@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -31,6 +32,17 @@ func identityFilePath(nodeID, memoryPath string) string {
 		return memoryPath + ".identity"
 	}
 	return peeridentity.DefaultPath(nodeID)
+}
+
+// ConsensusDataDir returns the directory holding this node's cluster identity
+// and Raft state. It sits beside the node identity so both follow memory_path.
+func ConsensusDataDir(nodeID, memoryPath string) string {
+	if memoryPath != "" {
+		return memoryPath + ".consensus"
+	}
+	identityPath := peeridentity.DefaultPath(nodeID)
+	name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(identityPath), "identity-"), ".json")
+	return filepath.Join(filepath.Dir(identityPath), "consensus-"+name)
 }
 
 func (c *identityComponent) path(nodeID, memoryPath string) string {
@@ -194,4 +206,19 @@ func (c *identityComponent) serverTLSConfig() *tls.Config {
 // and any orchestrator promoted on this process.
 func (a *Agent) ClusterIdentity() *peeridentity.Identity {
 	return a.identityComponent.identity
+}
+
+// TrustPeerDetails adds a trusted peer to the node agent's identity.
+func (a *Agent) TrustPeerDetails(id, certificate, role, address string) error {
+	return a.identityComponent.TrustPeerDetails(id, certificate, role, address)
+}
+
+// TrustedPeers returns the node agent's trusted peer certificates.
+func (a *Agent) TrustedPeers() map[string]string {
+	return a.identityComponent.TrustedPeers()
+}
+
+// RemovePeer revokes a trusted peer from the node agent's identity.
+func (a *Agent) RemovePeer(id string) error {
+	return a.identityComponent.RemovePeer(id)
 }

@@ -47,43 +47,53 @@ import (
 // References: [request paths](../../docs/architecture.md#request-paths),
 // [server_test.go](server_test.go).
 type Server struct {
-	background         background.Group
-	publisherOnce      sync.Once
-	publisher          *hub.Publisher
-	registry           *cluster.Registry
-	tasks              *taskmgr.Manager
-	nodeClient         *nodeClient
-	dispatcher         *dispatcherComponent
-	shardedModels      map[string]config.ShardedModelConfig
-	pipelinePlans      *pipelinePlanStore
-	pipelineLocker     *pipelinePlanLocker
-	pipelineMetrics    *pipelineStageMetrics
-	pipelineRequests   *pipelineRequestGate
-	planner            *taskPlanner
-	election           *electionComponent
-	events             *hub.Hub
-	routerEvents       *routerEventLog
-	harness            *harnessManager
-	syncer             syncerAPI
-	metrics            *operationalMetrics
-	routerBreakers     *routerCircuitBreakers
-	routerClients      *routerClientLimiter
-	mem                memory.Store
-	shards             *ShardManager
-	modelCache         modelInventoryCache
-	modelPageCache     modelPageCache
-	identityPath       string
-	protectedIdentity  bool
-	identity           *peeridentity.Identity
-	orchestratorEpoch  string
-	advertiseAddr      string
-	automaticAddress   bool
-	localNodeDashboard string
-	mode               string
-	syncMaxBytes       int64
-	syncTimeout        time.Duration
-	routerTTFBTimeout  time.Duration
-	routerIdleTimeout  time.Duration
+	background        background.Group
+	publisherOnce     sync.Once
+	publisher         *hub.Publisher
+	registry          *cluster.Registry
+	tasks             *taskmgr.Manager
+	nodeClient        *nodeClient
+	dispatcher        *dispatcherComponent
+	shardedModels     map[string]config.ShardedModelConfig
+	pipelinePlans     *pipelinePlanStore
+	pipelineLocker    *pipelinePlanLocker
+	pipelineMetrics   *pipelineStageMetrics
+	pipelineRequests  *pipelineRequestGate
+	planner           *taskPlanner
+	election          *electionComponent
+	events            *hub.Hub
+	routerEvents      *routerEventLog
+	harness           *harnessManager
+	syncer            syncerAPI
+	metrics           *operationalMetrics
+	routerBreakers    *routerCircuitBreakers
+	routerClients     *routerClientLimiter
+	mem               memory.Store
+	shards            *ShardManager
+	shardIntents      *ShardReconciler
+	modelCache        modelInventoryCache
+	modelPageCache    modelPageCache
+	identityPath      string
+	protectedIdentity bool
+	identity          *peeridentity.Identity
+	quorumMode        bool
+	quorumReadOnly    bool
+	quorumConsensus   quorumMembershipConsensus
+	quorumNodeTrust   quorumPeerTrust
+	quorumLocalNodeID string
+	// quorumAdmissionMu protects the per-node admission flight map only;
+	// consensus, persistence, and network operations run without it held.
+	quorumAdmissionMu       sync.Mutex
+	quorumAdmissionInFlight map[string]chan struct{}
+	orchestratorEpoch       string
+	advertiseAddr           string
+	automaticAddress        bool
+	localNodeDashboard      string
+	mode                    string
+	syncMaxBytes            int64
+	syncTimeout             time.Duration
+	routerTTFBTimeout       time.Duration
+	routerIdleTimeout       time.Duration
 	// pairingPolicyMu protects the cluster-wide enrollment policy.
 	pairingPolicyMu            sync.RWMutex
 	requirePairingVerification bool
@@ -342,7 +352,6 @@ func NewWithConfigAndBackends(cfg config.OrchestratorConfig, additional ...agent
 	if err != nil {
 		return nil, err
 	}
-	srv.dispatcher.configureSpeculativeHedging(cfg.SpeculativeHedgingEnabled, cfg.MaxConcurrentHedges)
 	srv.protectedIdentity = cfg.ProtectedIdentity
 	srv.configureRouter(cfg)
 	return srv, nil
@@ -529,6 +538,22 @@ func newWithMemoryHarnessAndConcurrency(
 		dispatcher.shards = srv.shards
 		dispatcher.shardModel = nodeClient
 		provisioner.shards = srv.shards
+		automaticAdapter := automaticGGUFShardAdapter{provisioner: provisioner}
+		adapters := []shardDeploymentAdapter{
+			managedShardAdapter{mode: shard.ModeLlamaCPPRPC, manager: srv.shards},
+			managedShardAdapter{mode: shard.ModeVLLMMP, manager: srv.shards},
+			automaticAdapter,
+		}
+		intentStore, _ := store.(ShardIntentStore)
+		srv.shardIntents, err = NewShardReconciler(intentStore, srv.shards, adapters...)
+		if err != nil {
+			if closeErr := srv.Close(); closeErr != nil {
+				logging.Errorf("orchestrator", "orchestrator: cleanup after shard intent initialization failure: %v", closeErr)
+			}
+			return nil, fmt.Errorf("orchestrator: initialize shard intent reconciler: %w", err)
+		}
+		provisioner.reconciler = srv.shardIntents
+		dispatcher.shardIntents = srv.shardIntents
 	}
 	if srv.harness != nil {
 		if err := srv.harness.restoreAgentSessions(); err != nil {

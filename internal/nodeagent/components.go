@@ -195,7 +195,9 @@ type dialogueComponent struct {
 		enabledModels() []engine.Model
 		engineFor(string) engine.Engine
 	}
-	executor interface{ beginActiveTask() func() }
+	executor interface {
+		beginExecution(context.Context) (func(), error)
+	}
 	remember func(memory.Experience)
 }
 
@@ -301,18 +303,20 @@ func newOrchestratorLink(
 		events:           events,
 		statusUpdates:    make(chan struct{}, 1),
 	}
+	includePeer := func(id string) {
+		if id != "" && link.discoveryListener != nil {
+			link.discoveryListener.IncludePeer(id)
+		}
+	}
 	link.heartbeat = newHeartbeatMonitor(
 		link.getOrchestratorAddr,
 		link.heartbeatOrchestratorID,
 		func(ctx context.Context, address, id string) error {
 			return authenticatedStatusProbe(ctx, address, id, link.trust.ClientTransportForID)
 		},
-		func(id string) {
-			if id != "" && link.discoveryListener != nil {
-				link.discoveryListener.IncludePeer(id)
-			}
-		},
+		includePeer,
 	)
+	link.heartbeat.onElectionAbandoned = includePeer
 	return link
 }
 
@@ -355,7 +359,9 @@ func newDialogueComponent(
 		enabledModels() []engine.Model
 		engineFor(string) engine.Engine
 	},
-	executor interface{ beginActiveTask() func() },
+	executor interface {
+		beginExecution(context.Context) (func(), error)
+	},
 	remember func(memory.Experience),
 ) *dialogueComponent {
 	return &dialogueComponent{

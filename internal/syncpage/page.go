@@ -6,6 +6,8 @@ import (
 	"sort"
 )
 
+var ErrRecordTooLarge = errors.New("syncpage: record exceeds page limit")
+
 type Record[T any] struct {
 	Value    T
 	Origin   string
@@ -134,7 +136,8 @@ func next[T any](
 				if key != nil {
 					recordKey = key.Format(record.Value)
 				}
-				return nil, nil, false, fmt.Errorf("sync record %q from %q exceeds the %d-byte page limit", recordKey, record.Origin, maxBytes)
+				return nil, nil, false, fmt.Errorf("%w: sync record %q from %q exceeds %d bytes",
+					ErrRecordTooLarge, recordKey, record.Origin, maxBytes)
 			}
 			return page, nextCursor, true, nil
 		}

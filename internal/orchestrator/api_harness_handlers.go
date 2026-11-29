@@ -14,6 +14,7 @@ import (
 	"github.com/maistr0/maistr0/internal/apperr"
 	"github.com/maistr0/maistr0/internal/handler_utils"
 	"github.com/maistr0/maistr0/internal/httpx"
+	"github.com/maistr0/maistr0/internal/scheduler"
 )
 
 type createSessionRequest struct {
@@ -66,6 +67,21 @@ func (s *Server) handleAgentSessionsCreate(w http.ResponseWriter, r *http.Reques
 	if req.CoordinatorModel != "" && !registration.Capabilities.ModelSelection {
 		writeError(w, apperr.NotImplementedError(fmt.Errorf("agent backend %q does not support model selection", harness)))
 		return
+	}
+	if (harness == "pi" || harness == "deepseek") &&
+		req.CoordinatorModel != "" && !s.hasReadyModel(req.CoordinatorModel) {
+		if s.shardIntents == nil {
+			writeError(w, apperr.UnavailableError(fmt.Errorf("coordinator model %q is unavailable", req.CoordinatorModel)))
+			return
+		}
+		intent := DefaultShardIntent(scheduler.Subtask{
+			ID: "agent-session", TaskType: "general", PreferredModel: req.CoordinatorModel,
+		})
+		intent.Model = req.CoordinatorModel
+		if _, err := s.shardIntents.Ensure(r.Context(), intent); err != nil {
+			writeError(w, apperr.UnavailableError(fmt.Errorf("prepare coordinator model %q: %w", req.CoordinatorModel, err)))
+			return
+		}
 	}
 	session, err := backend.CreateSession(req.Title, agent.SessionConfig{
 		CoordinatorModel: req.CoordinatorModel,

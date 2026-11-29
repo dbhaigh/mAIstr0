@@ -196,6 +196,17 @@ func (a *Agent) handleManagedEngineProxy(w http.ResponseWriter, r *http.Request)
 	}
 	request.Header = r.Header.Clone()
 	stripManagedProxyHopHeaders(request.Header)
+	release, err := a.executorComponent.beginExecution(r.Context())
+	if err != nil {
+		status := http.StatusServiceUnavailable
+		message := "node execution capacity unavailable"
+		if r.Context().Err() != nil {
+			status, message = http.StatusRequestTimeout, "inference request canceled while waiting for capacity"
+		}
+		http.Error(w, message, status)
+		return
+	}
+	defer release()
 	response, err := httpx.NewClient(httpx.ClientOptions{}).Do(request)
 	if err != nil {
 		http.Error(w, "managed engine request failed", http.StatusBadGateway)

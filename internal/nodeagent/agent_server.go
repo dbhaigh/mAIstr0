@@ -175,7 +175,7 @@ func (a *Agent) run(ctx context.Context) error {
 	mux.Handle("/", web.NewHandler(staticFS))
 
 	cfg := a.configSnapshot()
-	if cfg.DiscoveryEnabled {
+	if cfg.DiscoveryEnabled && !cfg.QuorumEnabled {
 		if a.discoveryListener == nil {
 			a.discoveryListener = discovery.ListenWithSecret(cfg.DiscoveryHMACKey(), cfg.NodeID)
 			defer a.discoveryListener.Close()
@@ -230,11 +230,11 @@ func (a *Agent) run(ctx context.Context) error {
 
 	cfg = a.configSnapshot()
 	logging.Infof("nodeagent", "node agent %q listening on %s (advertised as %s)", cfg.NodeID, cfg.ListenAddr, cfg.AdvertiseAddr)
-	handler := a.rejectDrainingWork(mux)
+	handler := a.rejectQuorumReadOnlyWrites(a.rejectDrainingWork(mux))
 	trustedHandler := a.identityComponent.requireTrustedPeer(a.currentCoordinatorWriteFence(handler))
 	secureHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/api/pairing/invitation" {
-			a.handlePairingInvitation(w, r)
+			handler.ServeHTTP(w, r)
 			return
 		}
 		trustedHandler.ServeHTTP(w, r)

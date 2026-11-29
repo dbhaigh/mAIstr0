@@ -29,6 +29,8 @@ type pairingJoinRequest struct {
 	ID             string            `json:"id"`
 	Role           string            `json:"role"`
 	PeerAddr       string            `json:"peer_addr,omitempty"`
+	ClusterID      string            `json:"cluster_id,omitempty"`
+	RaftAddress    string            `json:"raft_address,omitempty"`
 	PIN            string            `json:"pin"`
 	CertificatePEM string            `json:"certificate_pem"`
 	Peers          map[string]string `json:"peers,omitempty"`
@@ -206,9 +208,61 @@ func (s *Server) handlePairingJoin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
+	var existingQuorumMember *quorumPeerMembership
+	if s.quorumMode {
+		if s.quorumConsensus == nil {
+			writeError(w, apperr.UnavailableError(errors.New("quorum membership is unavailable")))
+			return
+		}
+		if request.ClusterID == "" || request.RaftAddress == "" {
+			writeError(w, apperr.Invalid(errors.New("quorum enrollment requires cluster_id and raft_address")))
+			return
+		}
+		if request.ClusterID != s.quorumConsensus.ClusterID() {
+			writeError(w, apperr.ConflictError(errors.New("quorum cluster identity does not match this orchestrator")))
+			return
+		}
+		record, found, err := s.readQuorumMember(r.Context(), request.ID)
+		if err != nil {
+			writeError(w, apperr.UnavailableError(fmt.Errorf("read quorum membership: %w", err)))
+			return
+		}
+		if found && (record.State == quorumMemberActive || record.State == quorumMemberPending) {
+			matches, err := sameQuorumPeerCertificate(record.CertificatePEM, request.CertificatePEM)
+			if err != nil {
+				writeError(w, apperr.UnavailableError(fmt.Errorf("validate committed peer certificate: %w", err)))
+				return
+			}
+			if matches {
+				existingQuorumMember = &record
+			} else {
+				writeError(w, apperr.ConflictError(errors.New("quorum membership certificate differs from this enrollment request")))
+				return
+			}
+		}
+	}
+	peerAddr := request.PeerAddr
+	if peerAddr == "" {
+		for _, peer := range s.electionPort().discoverySnapshot() {
+			if peer.ID == request.ID && peer.PeerAddr != "" {
+				peerAddr = peer.PeerAddr
+				break
+			}
+		}
+	}
+	if s.quorumMode && existingQuorumMember == nil {
+		peerAddr, err = normalizeQuorumPeerAddress(peerAddr)
+		if err != nil {
+			writeError(w, apperr.Invalid(err))
+			return
+		}
+	}
 	sameSubnet := requestOnSameSubnet(r)
 	pinValid := false
-	if request.PIN != "" {
+	if existingQuorumMember != nil {
+		// A retry after an uncertain response is recognized by the committed
+		// node identity and certificate, so it does not consume the PIN twice.
+	} else if request.PIN != "" {
 		pinValid = s.identity.ConsumePairingPIN(request.PIN)
 		if !pinValid {
 			logging.Errorf("orchestrator", "orchestrator: rejected pairing request from %s: PIN invalid, expired, or already used", r.RemoteAddr)
@@ -220,26 +274,47 @@ func (s *Server) handlePairingJoin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "pairing PIN is invalid or expired", http.StatusUnauthorized)
 		return
 	}
-	peerAddr := request.PeerAddr
-	if peerAddr == "" {
-		for _, peer := range s.electionPort().discoverySnapshot() {
-			if peer.ID == request.ID && peer.PeerAddr != "" {
-				peerAddr = peer.PeerAddr
-				break
+	if s.quorumMode {
+		var record quorumPeerMembership
+		switch {
+		case existingQuorumMember != nil && existingQuorumMember.State == quorumMemberActive:
+			record, err = s.reconcileQuorumMember(r.Context(), request.ID)
+			if err == nil && (record.State != quorumMemberActive || record.CertificatePEM != existingQuorumMember.CertificatePEM) {
+				err = errors.New("membership changed while pairing; refresh cluster membership and retry")
+			}
+		default:
+			err = s.promoteQuorumVoter(
+				r.Context(), request.ID, request.CertificatePEM, peerAddr, request.RaftAddress,
+			)
+			if err == nil {
+				record, _, err = s.readQuorumMember(r.Context(), request.ID)
 			}
 		}
-	}
-	if err := s.identity.TrustPeerDetails(request.ID, request.CertificatePEM, request.Role, peerAddr); err != nil {
+		if err != nil {
+			logging.Errorf("orchestrator", "orchestrator: could not commit paired membership for %q: %v", request.ID, err)
+			writeError(w, apperr.UnavailableError(fmt.Errorf("quorum membership was not fully applied: %w", err)))
+			return
+		}
+	} else if err := s.identity.TrustPeerDetails(request.ID, request.CertificatePEM, request.Role, peerAddr); err != nil {
 		logging.Errorf("orchestrator", "orchestrator: failed to save paired peer from %s: %v", r.RemoteAddr, err)
 		writeError(w, apperr.Invalid(err))
 		return
 	}
-	if pinValid {
+	refreshPIN := pinValid
+	if s.quorumMode && existingQuorumMember != nil {
+		_, _, active := s.identity.ActivePairingPIN()
+		refreshPIN = refreshPIN || !active
+	}
+	if refreshPIN {
 		if _, err := s.identity.NewPairingPIN(); err != nil {
 			writeError(w, apperr.InternalError(errors.New("peer paired but could not create the next pairing PIN")))
 			return
 		}
+	}
+	if pinValid {
 		logging.Infof("orchestrator", "orchestrator: successfully paired peer role=%s from %s using PIN", request.Role, r.RemoteAddr)
+	} else if existingQuorumMember != nil {
+		logging.Infof("orchestrator", "orchestrator: successfully retried committed pairing for peer role=%s from %s", request.Role, r.RemoteAddr)
 	} else {
 		logging.Infof("orchestrator", "orchestrator: successfully paired peer role=%s from %s under the same-subnet pairing policy", request.Role, r.RemoteAddr)
 	}

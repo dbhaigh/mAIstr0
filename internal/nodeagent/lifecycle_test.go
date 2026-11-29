@@ -41,3 +41,24 @@ func TestDrainingAllowsReadsAndExistingTaskControls(t *testing.T) {
 		}
 	}
 }
+
+func TestQuorumReadOnlyRejectsAllMutationsAndAllowsReads(t *testing.T) {
+	agent := &Agent{agentState: &agentState{cfg: config.NodeConfig{QuorumEnabled: true}}}
+	handler := agent.rejectQuorumReadOnlyWrites(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		request := httptest.NewRequest(method, "/api/pairing/invitation", nil)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s mutation status = %d, want 503: %s", method, response.Code, response.Body.String())
+		}
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("GET status = %d, want read passthrough", response.Code)
+	}
+}

@@ -169,7 +169,10 @@ func (c *dialogueComponent) turnContext(ctx context.Context, id, model, system, 
 			fmt.Errorf("model not found on node %s: %s", c.nodeID, modelName)
 	}
 
-	release := c.executor.beginActiveTask()
+	release, err := c.executor.beginExecution(turnCtx)
+	if err != nil {
+		return dialogueMessageResponse{DialogueID: id, Model: modelName}, err
+	}
 	defer release()
 
 	start := time.Now()

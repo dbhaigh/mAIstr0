@@ -13,10 +13,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/maistr0/maistr0/internal/closeutil"
+	"github.com/maistr0/maistr0/internal/config"
+	"github.com/maistr0/maistr0/internal/consensus"
+	"github.com/maistr0/maistr0/internal/discovery"
 	"github.com/maistr0/maistr0/internal/peeridentity"
 )
 
@@ -122,9 +126,13 @@ func (c *orchestratorLink) pairWithAddressContextAndSubnetPolicy(
 	if autoPairOnSubnet && verifiedFingerprint == "" {
 		pin = ""
 	}
+	clusterID, raftAddress, err := c.quorumPairingMetadata(cfg)
+	if err != nil {
+		return err
+	}
 	body, err := json.Marshal(nodePairingRequest{
 		ID: cfg.NodeID, Role: "node", PeerAddr: cfg.AdvertiseAddr, PIN: pin,
-		CertificatePEM: c.trust.CertificatePEM(),
+		ClusterID: clusterID, RaftAddress: raftAddress, CertificatePEM: c.trust.CertificatePEM(),
 	})
 	if err != nil {
 		return fmt.Errorf("encode pairing request: %w", err)
@@ -174,6 +182,32 @@ func (c *orchestratorLink) pairWithAddressContextAndSubnetPolicy(
 	}
 	logging.Infof("nodeagent", "nodeagent: successfully paired with orchestrator %s at %s", result.ID, address)
 	return nil
+}
+
+func (c *orchestratorLink) quorumPairingMetadata(cfg config.NodeConfig) (string, string, error) {
+	if !cfg.QuorumEnabled {
+		return "", "", nil
+	}
+	state, err := consensus.InspectCluster(ConsensusDataDir(cfg.NodeID, cfg.MemoryPath), cfg.NodeID)
+	if err != nil {
+		return "", "", fmt.Errorf("inspect quorum enrollment before pairing: %w", err)
+	}
+	address := cfg.AdvertiseAddr
+	if address == "" {
+		address, err = discovery.DefaultAdvertisedAddress(cfg.ListenAddr)
+		if err != nil {
+			return "", "", fmt.Errorf("determine advertised quorum address: %w", err)
+		}
+	}
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
+		return "", "", errors.New("quorum pairing requires a valid HTTPS advertised address")
+	}
+	_, port, err := net.SplitHostPort(cfg.RaftListenAddr)
+	if err != nil {
+		return "", "", fmt.Errorf("quorum pairing requires a valid Raft listen address: %w", err)
+	}
+	return state.Identity.ClusterID, net.JoinHostPort(parsed.Hostname(), port), nil
 }
 
 func dialSameSubnet(ctx context.Context, network, address string) (net.Conn, error) {

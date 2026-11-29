@@ -54,6 +54,7 @@ type NodeConfig struct {
 	ControlAddress               string                `json:"-"`
 	Draining                     bool                  `json:"-"`
 	ListenAddr                   string                `json:"listen_addr"`
+	RaftListenAddr               string                `json:"raft_listen_addr"`
 	RPCRelayListenAddr           string                `json:"rpc_relay_listen_addr"`
 	LogLevel                     string                `json:"log_level,omitempty"`
 	AdvertiseAddr                string                `json:"advertise_addr"`
@@ -79,6 +80,7 @@ type NodeConfig struct {
 	TrayMode                     string                `json:"tray_mode"`   // "taskbar" or "hidden" (Windows console behavior)
 	MemoryPath                   string                `json:"memory_path"` // empty = default per-user data dir
 	ProtectedIdentity            bool                  `json:"protected_identity,omitempty"`
+	QuorumEnabled                bool                  `json:"quorum_enabled,omitempty"`
 	explicitInvalidConcurrency   bool
 	SyncMaxBytes                 int64 `json:"sync_max_bytes,omitempty"`
 	SyncTimeoutSeconds           int   `json:"sync_timeout_seconds,omitempty"`
@@ -93,6 +95,9 @@ func (cfg *NodeConfig) Normalize() {
 	}
 	if cfg.RPCRelayListenAddr == "" {
 		cfg.RPCRelayListenAddr = DefaultNodeConfig().RPCRelayListenAddr
+	}
+	if cfg.RaftListenAddr == "" {
+		cfg.RaftListenAddr = DefaultNodeConfig().RaftListenAddr
 	}
 	if cfg.MaxConcurrentTasks <= 0 {
 		cfg.explicitInvalidConcurrency = cfg.explicitInvalidConcurrency || cfg.MaxConcurrentTasks < 0
@@ -144,6 +149,15 @@ func (cfg NodeConfig) Validate() error {
 		portNumber, err := strconv.Atoi(port)
 		if err != nil || portNumber < 1 || portNumber > 65535 {
 			violations = append(violations, errors.New("rpc_relay_listen_addr must use a fixed port between 1 and 65535"))
+		}
+	}
+	if err := validateListenAddr(cfg.RaftListenAddr); err != nil {
+		violations = append(violations, fmt.Errorf("raft_listen_addr: %w", err))
+	} else {
+		_, port, _ := net.SplitHostPort(cfg.RaftListenAddr)
+		portNumber, err := strconv.Atoi(port)
+		if err != nil || portNumber < 1 || portNumber > 65535 {
+			violations = append(violations, errors.New("raft_listen_addr must use a fixed port between 1 and 65535"))
 		}
 	}
 	if cfg.MaxConcurrentTasks <= 0 || cfg.explicitInvalidConcurrency {
@@ -217,6 +231,9 @@ func (cfg NodeConfig) Validate() error {
 			violations = append(violations, fmt.Errorf("central_update_publisher_key: %w", err))
 		}
 	}
+	if cfg.QuorumEnabled && !cfg.ProtectedIdentity {
+		violations = append(violations, errors.New("quorum_enabled requires protected_identity so the node keeps a stable consensus certificate"))
+	}
 	if err := validateMemoryPath(cfg.MemoryPath); err != nil {
 		violations = append(violations, err)
 	}
@@ -226,6 +243,7 @@ func (cfg NodeConfig) Validate() error {
 func DefaultNodeConfig() NodeConfig {
 	return NodeConfig{
 		ListenAddr:         ":7451",
+		RaftListenAddr:     ":7454",
 		RPCRelayListenAddr: ":7452",
 		LogLevel:           DefaultLogLevel,
 		AdvertiseAddr:      "",

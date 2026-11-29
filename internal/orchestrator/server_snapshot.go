@@ -35,6 +35,11 @@ func (s *Server) healthSweepLoop(ctx context.Context) {
 			if err := s.shards.CheckHealth(ctx); err != nil {
 				logging.Errorf("orchestrator", "orchestrator: shard group health check failed: %v", err)
 			}
+			if s.shardIntents != nil {
+				if err := s.shardIntents.Sweep(ctx); err != nil {
+					logging.Errorf("orchestrator", "orchestrator: shard intent reconciliation failed: %v", err)
+				}
+			}
 		}
 		s.publishSnapshot()
 	})

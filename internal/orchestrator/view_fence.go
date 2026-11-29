@@ -13,12 +13,22 @@ const (
 	HeaderOrchestratorEpoch = "X-Maistr0-Orchestrator-Epoch"
 )
 
+var errQuorumReadOnly = errors.New("quorum mode is in its staged read-only phase; mutations remain disabled until voter admission and authority fencing are complete")
+
 func (s *Server) fenceStateChangingRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(HeaderOrchestratorID, s.SelfID())
 		w.Header().Set(HeaderOrchestratorEpoch, s.orchestratorEpoch)
 
-		if !stateChangingRequest(r) || isPairingRequest(r.URL.Path) {
+		if !stateChangingRequest(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if s.quorumReadOnly {
+			writeError(w, apperr.UnavailableError(errQuorumReadOnly))
+			return
+		}
+		if isPairingRequest(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}

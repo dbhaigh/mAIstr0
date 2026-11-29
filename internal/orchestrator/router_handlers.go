@@ -136,6 +136,22 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), routerRequestTimeout)
 	defer cancel()
+	if preferredModel != "" && !s.hasReadyModel(preferredModel) {
+		intent := DefaultShardIntent(scheduler.Subtask{
+			ID: "router", TaskType: "general", PreferredModel: preferredModel,
+		})
+		intent.Model = preferredModel
+		if s.shardIntents == nil {
+			writeRouterError(w, http.StatusServiceUnavailable, "requested model is not ready")
+			return
+		}
+		if _, err := s.shardIntents.Ensure(ctx, intent); err != nil {
+			writeRouterError(w, http.StatusServiceUnavailable, apperr.UnavailableError(
+				fmt.Errorf("model %q is unavailable and automatic shard deployment failed: %w", preferredModel, err),
+			).Error())
+			return
+		}
+	}
 	tried := make(map[string]bool)
 	backoff := 100 * time.Millisecond
 	dispatchedAttempts := 0
@@ -172,6 +188,13 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		pairKey := routerPairKey(assignment.NodeID, assignment.Model)
+		if strings.HasPrefix(assignment.Engine, "shard-group:") && s.shardIntents != nil {
+			if err := s.shardIntents.Touch(assignment.Model); err != nil {
+				recordEvent(routerRequestEvent{RequestID: requestID, Phase: "finished", Timestamp: time.Now(), FailureClass: "shard_intent_persistence"})
+				writeRouterError(w, http.StatusInternalServerError, apperr.InternalError(fmt.Errorf("persist shard demand: %w", err)).Error())
+				return
+			}
+		}
 		if !s.routerBreakers.acquire(assignment.NodeID, assignment.Model) {
 			tried[pairKey] = true
 			continue

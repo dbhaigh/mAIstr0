@@ -609,6 +609,37 @@ func waitForTLSReplication(t *testing.T, nodes []*Node, key, expected string) {
 	}
 }
 
+func TestTLSStreamLayerReportsAdvertisedAddress(t *testing.T) {
+	identity, err := peeridentity.Open(filepath.Join(t.TempDir(), "identity.json"), "advertised-node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientTLS := identity.ClientTransport().TLSClientConfig.Clone()
+	layer, err := NewTLSStreamLayer(TLSStreamConfig{
+		Listener: listener, AdvertiseAddress: "192.0.2.10:7454",
+		ClusterID: "advertised-cluster", LocalID: identity.ID(),
+		ServerTLS:     identity.ServerTLSConfig(),
+		ClientTLS:     func(raft.ServerAddress) (*tls.Config, error) { return clientTLS.Clone(), nil },
+		ResolvePeerID: func(raft.ServerAddress) (string, bool) { return "", false },
+		ValidatePeer:  func(string, *x509.Certificate) error { return nil },
+	})
+	if err != nil {
+		_ = listener.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = layer.Close() })
+	if got := layer.Addr().String(); got != "192.0.2.10:7454" {
+		t.Fatalf("transport address = %q, want advertised address", got)
+	}
+	if got := listener.Addr().String(); got == layer.Addr().String() {
+		t.Fatal("advertised address unexpectedly changed the bound listener address")
+	}
+}
+
 func newIdentityTLSLayer(
 	t *testing.T,
 	listener net.Listener,

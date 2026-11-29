@@ -91,7 +91,7 @@ func TestPlanGoldens(t *testing.T) {
 	}
 }
 
-func TestPlanLlamaRPCProducesMemoryProportionalSplit(t *testing.T) {
+func TestPlanLlamaRPCPrefersWholeModelOnOneNode(t *testing.T) {
 	plan, err := Plan(profile7B(), []CandidateNode{
 		llamaNode("a-small", "small:50052", gpu("nvidia", "A10", 0, 24576, 8192)),
 		llamaNode("b-large", "large:50052", gpu("nvidia", "A10", 0, 24576, 16384)),
@@ -99,20 +99,16 @@ func TestPlanLlamaRPCProducesMemoryProportionalSplit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Plan() error = %v", err)
 	}
-	if plan.RPC != "small:50052,large:50052" || plan.TensorSplit != "11,21" {
-		t.Fatalf("RPC/tensor split = %q/%q", plan.RPC, plan.TensorSplit)
+	if plan.RPC != "small:50052" || plan.TensorSplit != "32" || !plan.WholeModel {
+		t.Fatalf("RPC/tensor split/whole = %q/%q/%t", plan.RPC, plan.TensorSplit, plan.WholeModel)
 	}
-	if plan.Nodes[0].EndLayer-plan.Nodes[0].StartLayer != 11 ||
-		plan.Nodes[1].EndLayer-plan.Nodes[1].StartLayer != 21 {
-		t.Fatalf("layer split = [%d,%d), [%d,%d)",
-			plan.Nodes[0].StartLayer, plan.Nodes[0].EndLayer,
-			plan.Nodes[1].StartLayer, plan.Nodes[1].EndLayer,
-		)
+	if len(plan.Nodes) != 1 || plan.Nodes[0].StartLayer != 0 || plan.Nodes[0].EndLayer != 32 {
+		t.Fatalf("whole-model placement = %+v", plan.Nodes)
 	}
 }
 
 func TestPlanLlamaRPCRedistributesLayersAroundDeviceCapacity(t *testing.T) {
-	model := profileWithWeights(32, 30*testGiB)
+	model := profileWithWeights(32, 38*testGiB)
 	plan, err := Plan(model, []CandidateNode{
 		llamaNode("a-small", "small:50052", gpu("nvidia", "A10", 0, 4096, 4096)),
 		llamaNode("b-large", "large:50052", gpu("nvidia", "A10", 0, 40960, 40960)),
@@ -120,8 +116,11 @@ func TestPlanLlamaRPCRedistributesLayersAroundDeviceCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Plan() error = %v", err)
 	}
-	if plan.Nodes[0].EndLayer-plan.Nodes[0].StartLayer != 2 ||
-		plan.Nodes[1].EndLayer-plan.Nodes[1].StartLayer != 30 {
+	if len(plan.Nodes) != 2 {
+		t.Fatalf("expected cross-node placement, got %+v", plan.Nodes)
+	}
+	if plan.Nodes[0].EndLayer-plan.Nodes[0].StartLayer != 1 ||
+		plan.Nodes[1].EndLayer-plan.Nodes[1].StartLayer != 31 {
 		t.Fatalf("capacity-adjusted split = [%d,%d), [%d,%d)",
 			plan.Nodes[0].StartLayer, plan.Nodes[0].EndLayer,
 			plan.Nodes[1].StartLayer, plan.Nodes[1].EndLayer,
@@ -144,9 +143,9 @@ func TestPlanUsesSpecifiedKVFormulaAndPerDeviceMargin(t *testing.T) {
 	}
 	for _, node := range plan.Nodes {
 		device := node.Devices[0]
-		if device.WeightsBytes != 512 || device.KVCacheBytes != 256 ||
+		if device.WeightsBytes != 1024 || device.KVCacheBytes != 512 ||
 			device.SafetyMarginBytes != testMiB ||
-			device.RequiredBytes != 512+256+testMiB {
+			device.RequiredBytes != 1024+512+testMiB {
 			t.Fatalf("device memory accounting = %+v", device)
 		}
 	}
@@ -154,7 +153,7 @@ func TestPlanUsesSpecifiedKVFormulaAndPerDeviceMargin(t *testing.T) {
 
 func TestPlanVLLMParallelismAndLinkPolicy(t *testing.T) {
 	nodes := vllmNodes(1_000)
-	plan, err := Plan(profile7B(), nodes, Policy{
+	plan, err := Plan(profileWithWeights(32, 36*testGiB), nodes, Policy{
 		Mode: ModeVLLMMP, VLLMParallelism: VLLMParallelismAuto,
 		MinimumLinkSpeedMbps: 10_000,
 	})
@@ -171,7 +170,7 @@ func TestPlanVLLMParallelismAndLinkPolicy(t *testing.T) {
 	}
 
 	nodes = vllmNodes(100_000)
-	plan, err = Plan(profile7B(), nodes, Policy{
+	plan, err = Plan(profileWithWeights(32, 36*testGiB), nodes, Policy{
 		Mode: ModeVLLMMP, VLLMParallelism: VLLMParallelismAuto,
 		MinimumLinkSpeedMbps: 10_000,
 	})
@@ -200,15 +199,15 @@ func TestPlanTypedRefusals(t *testing.T) {
 			policy: Policy{Mode: ModeLlamaCPPRPC}, want: RefusalInsufficientMemory,
 		},
 		{
-			name: "vllm heterogeneity", model: profile7B(),
+			name: "vllm heterogeneity", model: profileWithWeights(32, 36*testGiB),
 			nodes: []CandidateNode{
-				vllmNode("one", "A10", 65536, 24000),
-				vllmNode("two", "L40", 65536, 24000),
+				vllmNode("one", "A10", 24576, 24000),
+				vllmNode("two", "L40", 24576, 24000),
 			},
 			policy: Policy{Mode: ModeVLLMMP}, want: RefusalHeterogeneity,
 		},
 		{
-			name: "link too slow", model: profile7B(), nodes: vllmNodes(1000),
+			name: "link too slow", model: profileWithWeights(32, 36*testGiB), nodes: vllmNodes(1000),
 			policy: Policy{
 				Mode: ModeVLLMMP, VLLMParallelism: VLLMParallelismTensorAcrossNodes,
 				MinimumLinkSpeedMbps: 10_000,

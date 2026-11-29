@@ -1,6 +1,7 @@
 package nodeagent
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -15,6 +16,27 @@ type lifecycleSnapshot struct {
 	ActiveTasks   int                    `json:"active_tasks"`
 	Idle          bool                   `json:"idle"`
 	UpgradeStatus *cluster.UpgradeStatus `json:"upgrade_status,omitempty"`
+}
+
+var errQuorumReadOnly = errors.New("quorum mode is in its staged read-only phase; mutations remain disabled until voter admission and authority fencing are complete")
+
+func (a *Agent) rejectQuorumReadOnlyWrites(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a.configSnapshot().QuorumEnabled && isQuorumStateChangingMethod(r.Method) {
+			writeError(w, apperr.UnavailableError(errQuorumReadOnly))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isQuorumStateChangingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
 }
 
 func (a *Agent) SetShutdownHandler(shutdown func()) {
@@ -87,7 +109,11 @@ func (a *Agent) rejectDrainingWork(next http.Handler) http.Handler {
 
 func isWorkRequest(path string) bool {
 	switch {
-	case path == "/execute", path == "/submit", path == "/generate", path == "/chat":
+	case path == "/execute", path == "/submit", path == "/generate", path == "/chat",
+		path == "/api/generate", path == "/api/chat", path == "/api/peer/converse":
+		return true
+	case strings.HasPrefix(path, "/proxy/"),
+		strings.Contains(path, "/proxy/"):
 		return true
 	case path == "/api/tasks":
 		return true

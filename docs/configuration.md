@@ -47,6 +47,32 @@ default identity. Existing files require the stopped-process migration in
 [pairing and security](./pairing-and-security.md#protected-identity-migration).
 The option does not enable quorum or prevent split brain.
 
+The node overlay's `"quorum_enabled": true` (default `false`) opts into the
+staged quorum runtime. It requires `"protected_identity": true`. The Raft
+listener defaults to `"raft_listen_addr": ":7454"` and must use a fixed port.
+Allow this port only between intended cluster members. Create the cluster once,
+on exactly one node, with:
+
+```sh
+maistr0 create-cluster --confirm-new-cluster [--node-config node.json] [--memory-path path]
+```
+
+The command uses the same runtime settings, node config, and memory path as
+startup. It records a persistent cluster ID and bootstrap intent beside the
+node identity (`<memory_path>.consensus`, or a `consensus-<node>` directory
+in the per-user data directory). It refuses to run again or over an existing
+cluster identity. Currently only the explicitly bootstrapped first voter can
+start the Raft runtime; joining additional voters is not yet available. In
+quorum mode the application skips
+LAN election and discovery and runs read-only: state-changing HTTP requests
+return `503 Service Unavailable`. The initial membership slice replicates trust
+for already-committed voters and reconciles it at startup; it does not add
+voters or enable membership handlers through HTTP. This prevents unsupported
+writes during the staged rollout, but is not yet quorum-backed application
+write enforcement. Do not treat this phase as a completed split-brain
+guarantee. See
+[consensus migration](./consensus-migration.md#explicit-cluster-creation).
+
 Use `auto` for normal LAN election: the process joins an active orchestrator or
 starts the orchestrator and its local worker if elected. Use `node` to join a
 cluster as a node. `both` runs the orchestrator and local worker when this
@@ -321,9 +347,9 @@ high concurrency can still exhaust node capacity and encounter the latter
 routing failures.
 
 `speculative_hedging_enabled` and `max_concurrent_hedges` remain accepted for
-configuration compatibility, but side-effecting task `/execute` calls are not
-hedged, even when enabled. See the [API reference](./api.md) for the
-request-level `routing_preference`.
+configuration compatibility but do not enable runtime hedging. Side-effecting
+task `/execute` calls are deliberately single-flight. See the
+[API reference](./api.md) for request-level `routing_preference`.
 
 ## Model engines
 

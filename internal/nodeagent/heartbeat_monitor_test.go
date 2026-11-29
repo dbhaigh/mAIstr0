@@ -308,6 +308,155 @@ func TestHeartbeatMonitorCancelsOldElectionWhenCoordinatorChanges(t *testing.T) 
 	}
 }
 
+func TestHeartbeatMonitorRestoresDiscoveryAfterCoordinatorChange(t *testing.T) {
+	for _, waitForCancellation := range []bool{false, true} {
+		name := "completed election"
+		if waitForCancellation {
+			name = "election still cancelling"
+		}
+		t.Run(name, func(t *testing.T) {
+			var replacement atomic.Bool
+			started := make(chan struct{})
+			finished := make(chan struct{})
+			cancelled := make(chan struct{})
+			release := make(chan struct{})
+			restored := make(chan string, 1)
+			recoveries := make(chan string, 1)
+			monitor := newHeartbeatMonitor(
+				func() string {
+					if replacement.Load() {
+						return "https://replacement:7450"
+					}
+					return "https://original:7450"
+				},
+				func() string {
+					if replacement.Load() {
+						return "replacement"
+					}
+					return "original"
+				},
+				func(_ context.Context, _ string, id string) error {
+					if id == "replacement" {
+						return nil
+					}
+					return errors.New("unreachable")
+				},
+				func(id string) { recoveries <- id },
+			)
+			monitor.interval = 5 * time.Millisecond
+			monitor.failureLimit = 1
+			monitor.onElectionAbandoned = func(id string) { restored <- id }
+			monitor.setCancellableElectionStarter(func(ctx context.Context, _ string) bool {
+				close(started)
+				if waitForCancellation {
+					<-ctx.Done()
+					close(cancelled)
+					<-release
+				}
+				close(finished)
+				return false
+			})
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { monitor.Run(ctx); close(done) }()
+			defer func() {
+				cancel()
+				select {
+				case <-release:
+				default:
+					close(release)
+				}
+				<-done
+			}()
+			receiveSignal(t, started)
+			if !waitForCancellation {
+				receiveSignal(t, finished)
+				select {
+				case id := <-restored:
+					t.Fatalf("restored %q while the original coordinator remained selected", id)
+				case <-time.After(30 * time.Millisecond):
+				}
+			}
+			replacement.Store(true)
+			if waitForCancellation {
+				receiveSignal(t, cancelled)
+				select {
+				case id := <-restored:
+					t.Fatalf("restored %q before the election finished", id)
+				default:
+				}
+				close(release)
+			}
+			if id := receiveString(t, restored); id != "original" {
+				t.Fatalf("restored peer = %q, want original", id)
+			}
+			select {
+			case id := <-recoveries:
+				t.Fatalf("coordinator switch falsely reported recovery of %q", id)
+			default:
+			}
+		})
+	}
+}
+
+func TestHeartbeatMonitorRestoresDiscoveryAfterRecoveryAndElectionExit(t *testing.T) {
+	var healthy atomic.Bool
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	release := make(chan struct{})
+	recovered := make(chan string, 1)
+	restored := make(chan string, 1)
+	monitor := newHeartbeatMonitor(
+		func() string { return "https://original:7450" },
+		func() string { return "original" },
+		func(context.Context, string, string) error {
+			if healthy.Load() {
+				return nil
+			}
+			return errors.New("unreachable")
+		},
+		func(id string) { recovered <- id },
+	)
+	monitor.interval = 5 * time.Millisecond
+	monitor.failureLimit = 1
+	monitor.onElectionAbandoned = func(id string) { restored <- id }
+	monitor.setCancellableElectionStarter(func(ctx context.Context, _ string) bool {
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+		<-release
+		return false
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { monitor.Run(ctx); close(done) }()
+	defer func() {
+		cancel()
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		<-done
+	}()
+
+	receiveSignal(t, started)
+	healthy.Store(true)
+	receiveSignal(t, cancelled)
+	if id := receiveString(t, recovered); id != "original" {
+		t.Fatalf("recovered peer = %q, want original", id)
+	}
+	select {
+	case id := <-restored:
+		t.Fatalf("restored %q before the election finished", id)
+	default:
+	}
+	close(release)
+	if id := receiveString(t, restored); id != "original" {
+		t.Fatalf("restored peer = %q, want original", id)
+	}
+}
+
 func TestStatusProbeRequestsAPIStatusAndRejectsUnhealthyResponses(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

@@ -21,6 +21,14 @@ records are backfilled when databases are opened without changing their
 existing fields. A receiver advances its peer watermark only after a transfer
 has completed; intermediate pages do not advance it.
 
+The bbolt adapter maintains an additive synchronization index ordered by
+origin, sequence, record kind, and record key. Existing stores rebuild the
+index once during open; the original buckets and wire records are unchanged.
+Version 2/3 GET pagination reads only one bounded page from this index instead
+of materializing, filtering, and sorting a complete snapshot for every HTTP
+request. In-memory and other custom stores retain the snapshot compatibility
+pager.
+
 The heartbeat interval adapts through 5, 15, 30, and 60 seconds according to
 watermark progress. Store-change notifications can trigger an earlier pass
 after a 500 ms quiet window. The heartbeat remains a hard backstop even while

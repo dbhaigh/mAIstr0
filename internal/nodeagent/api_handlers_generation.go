@@ -111,14 +111,21 @@ func (a *Agent) handleGenerate(w http.ResponseWriter, r *http.Request) {
 
 	options := engine.GenerationOptions{Temperature: req.Temperature, MaxTokens: req.MaxTokens}
 	if streaming {
-		release := a.executorComponent.beginActiveTask()
+		release, err := a.executorComponent.beginExecution(r.Context())
+		if err != nil {
+			writeJSONError(w, apperr.UnavailableError(err), generateResponse{Model: modelName, Error: "node execution capacity unavailable"})
+			return
+		}
 		defer release()
 		a.streamGenerate(w, r, eng, modelName, prompt, options)
 		return
 	}
 
 	generate := func() (generateIdempotencyResult, error) {
-		release := a.executorComponent.beginActiveTask()
+		release, err := a.executorComponent.beginExecution(r.Context())
+		if err != nil {
+			return generateIdempotencyResult{}, err
+		}
 		defer release()
 		start := time.Now()
 		output, err := generateWithOptions(r.Context(), eng, modelName, prompt, options)
@@ -149,6 +156,8 @@ func (a *Agent) handleGenerate(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		switch {
+		case r.Context().Err() != nil:
+			writeJSONError(w, apperr.UnavailableError(err), generateResponse{Model: modelName, DurationMs: result.durationMs, Error: "execution interrupted while waiting for node capacity"})
 		case errors.Is(err, errIdempotencyKeyConflict):
 			writeJSONError(w, apperr.ConflictError(err), generateResponse{Model: modelName, Error: err.Error()})
 		case errors.Is(err, errIdempotencyCacheBusy):
@@ -188,7 +197,11 @@ func (a *Agent) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	release := a.executorComponent.beginActiveTask()
+	release, err := a.executorComponent.beginExecution(r.Context())
+	if err != nil {
+		writeJSONError(w, apperr.UnavailableError(err), chatResponse{Model: modelName, Error: "node execution capacity unavailable"})
+		return
+	}
 	defer release()
 
 	start := time.Now()

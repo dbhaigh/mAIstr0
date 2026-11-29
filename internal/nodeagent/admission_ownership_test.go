@@ -6,12 +6,73 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/engine"
 	"github.com/maistr0/maistr0/internal/taskmgr"
 	"github.com/maistr0/maistr0/internal/workpool"
 )
+
+func TestDirectGenerateWaitsForNodeExecutionCapacity(t *testing.T) {
+	a := newTestAgent(t, "direct-admission-node")
+	a.refreshReportedModels()
+	a.modelMu.Lock()
+	a.defaultModel = "simulated-general"
+	a.modelMu.Unlock()
+	releases := make([]func(), 0, cap(a.executorComponent.executionSlots))
+	for range cap(a.executorComponent.executionSlots) {
+		release, err := a.executorComponent.beginExecution(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		releases = append(releases, release)
+	}
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(
+		http.MethodPost, "/generate", strings.NewReader(`{"model":"simulated-general","prompt":"capacity probe"}`),
+	).WithContext(ctx)
+	done := make(chan struct{})
+	go func() {
+		a.handleGenerate(response, request)
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatalf("direct generation bypassed saturated node capacity: %d %s", response.Code, response.Body.String())
+	case <-time.After(25 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("canceled direct generation did not leave its capacity wait")
+	}
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("saturated direct generation status = %d: %s", response.Code, response.Body.String())
+	}
+}
+
+func TestDrainingClassifiesProxyAndDashboardInferenceAsWork(t *testing.T) {
+	for _, path := range []string{
+		"/proxy/v1/chat/completions",
+		"/api/engines/managed/engine/proxy/v1/chat/completions",
+		"/api/generate",
+		"/api/chat",
+		"/api/peer/converse",
+	} {
+		if !isWorkRequest(path) {
+			t.Fatalf("%q is not classified as work while draining", path)
+		}
+	}
+}
 
 func TestPeerSubmissionRejectsSaturatedQueueAndPersistsFailure(t *testing.T) {
 	a := newTestAgent(t, "admission-node")

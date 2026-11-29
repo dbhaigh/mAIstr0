@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/maistr0/maistr0/internal/syncpage"
 )
 
 const (
@@ -27,6 +29,7 @@ const (
 const legacyOrigin = "legacy"
 
 var ErrSyncBodyTooLarge = errors.New("sync body exceeds configured limit")
+var ErrSyncRecordTooLarge = syncpage.ErrRecordTooLarge
 
 const (
 	SyncVersionHeader    = "X-Maistr0-Sync-Version"
@@ -312,6 +315,15 @@ type snapshotLoader interface {
 	loadSnapshot() (Snapshot, error)
 }
 
+type snapshotPageLoader interface {
+	loadPageSnapshot(
+		peerVersion int,
+		peerWatermarks, cursor, upper map[string]uint64,
+		maxBytes int64,
+		envelopeBytes int,
+	) (Snapshot, map[string]uint64, map[string]uint64, bool, error)
+}
+
 // LoadSnapshotForPeer selects the same records as SnapshotForPeer but reports
 // store read failures, so sync callers do not mistake them for "no changes"
 // and do not advance watermarks. Stores without a fallible snapshot path
@@ -321,6 +333,7 @@ func LoadSnapshotForPeer(store Store, peerVersion int, watermarks map[string]uin
 	if !ok {
 		return SnapshotForPeer(store, peerVersion, watermarks), nil
 	}
+
 	full := !SupportsIncrementalSync(peerVersion)
 	if !full {
 		localWatermarks := store.Watermarks()
@@ -339,6 +352,34 @@ func LoadSnapshotForPeer(store Store, peerVersion int, watermarks map[string]uin
 		return snapshot, nil
 	}
 	return snapshotSince(snapshot, watermarks), nil
+}
+
+// LoadSnapshotPageForPeer reads one bounded incremental page when the store
+// exposes an indexed pager. Other stores retain the existing snapshot fallback.
+func LoadSnapshotPageForPeer(
+	store Store,
+	peerVersion int,
+	watermarks, cursor, upper map[string]uint64,
+	maxBytes int64,
+	envelopeBytes int,
+) (Snapshot, map[string]uint64, map[string]uint64, bool, error) {
+	if pager, ok := store.(snapshotPageLoader); ok {
+		return pager.loadPageSnapshot(
+			peerVersion, watermarks, cursor, upper, maxBytes, envelopeBytes,
+		)
+	}
+	snapshot, err := LoadSnapshotForPeer(store, peerVersion, watermarks)
+	if err != nil {
+		return Snapshot{}, nil, nil, false, err
+	}
+	if upper == nil {
+		upper = cloneWatermarks(snapshot.Watermarks)
+	}
+	if cursor == nil {
+		cursor = make(map[string]uint64)
+	}
+	page, nextCursor, more, err := PageSnapshot(snapshot, cursor, upper, maxBytes, envelopeBytes)
+	return page, nextCursor, upper, more, err
 }
 
 func snapshotSince(snapshot Snapshot, watermarks map[string]uint64) Snapshot {
