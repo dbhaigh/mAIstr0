@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Added a built-in external-harness catalog for Claude Code, Codex, OpenCode,
+  Gemini CLI, OpenHands, and Hermes. The dashboard now reports discovery,
+  availability, execution boundaries, and required environment configuration;
+  installed local CLIs are resolved from `PATH` when their operator-approved
+  workspace and other non-secret configuration are already present.
 - Added durable per-model shard intents and a reconciler for whole-node reuse,
   concurrent creation deduplication, managed llama.cpp/vLLM placement, failure
   repair, and idle deployment eviction. Task, router, OpenAI-compatible, and

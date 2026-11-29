@@ -334,8 +334,12 @@ func NewWithConfig(cfg config.OrchestratorConfig) (*Server, error) {
 				err = errors.Join(err, fmt.Errorf("close optional backend after startup failure: %w", closeErr))
 			}
 		}
+		return server, err
 	}
-	return server, err
+	if server.harness != nil {
+		server.harness.setBackendCatalog(externalHarnessCatalog())
+	}
+	return server, nil
 }
 
 // NewWithConfigAndBackends constructs an orchestrator with optional additional
@@ -354,6 +358,9 @@ func NewWithConfigAndBackends(cfg config.OrchestratorConfig, additional ...agent
 	}
 	srv.protectedIdentity = cfg.ProtectedIdentity
 	srv.configureRouter(cfg)
+	if srv.harness != nil {
+		srv.harness.setBackendCatalog(externalHarnessCatalog())
+	}
 	return srv, nil
 }
 

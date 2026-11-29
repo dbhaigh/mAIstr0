@@ -3,10 +3,16 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"os/exec"
 	"sort"
 	"strings"
 	"sync"
 )
+
+func DiscoverExecutable(name string) (string, bool) {
+	path, err := exec.LookPath(name)
+	return path, err == nil && strings.TrimSpace(path) != ""
+}
 
 type Capabilities struct {
 	SessionResume      bool `json:"session_resume"`

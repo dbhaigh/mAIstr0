@@ -123,6 +123,11 @@ func NewFromEnvironment() (*Backend, bool, error) {
 	if !hasExecutable && !hasWorkspace {
 		return nil, false, nil
 	}
+	if strings.TrimSpace(executable) == "" && strings.TrimSpace(workspace) != "" {
+		if discovered, ok := agent.DiscoverExecutable("claude"); ok {
+			executable = discovered
+		}
+	}
 	if strings.TrimSpace(executable) == "" || strings.TrimSpace(workspace) == "" {
 		return nil, true, errors.New("Claude Code opt-in requires both MAISTR0_CLAUDE_CODE_EXECUTABLE and MAISTR0_CLAUDE_CODE_WORKSPACE")
 	}

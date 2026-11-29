@@ -1485,7 +1485,12 @@ test("Harness cards show declared availability, capabilities, execution policy, 
       last_prompt: "raw prompt",
       tool_output: "sensitive tool output",
     },
-    { name: "disabled-agent", available: false, execution: { location: "unknown" } },
+    {
+      name: "disabled-agent", available: false, discovered: true,
+      reason: "Installed CLI discovered; complete configuration.",
+      required_environment: ["MAISTR0_AGENT_WORKSPACE"],
+      execution: { location: "local" },
+    },
   ]);
 
   assert.match(element.innerHTML, /remote-agent<span class="agent-backend-availability available">Available/);
@@ -1495,7 +1500,9 @@ test("Harness cards show declared availability, capabilities, execution policy, 
   assert.match(element.innerHTML, /Cancellation: No/);
   assert.match(element.innerHTML, /Isolation: Workspace-scoped; not an OS sandbox/);
   assert.match(element.innerHTML, /Approvals: No approval interaction/);
-  assert.match(element.innerHTML, /disabled-agent<span class="agent-backend-availability unavailable">Unavailable \/ not registered/);
+  assert.match(element.innerHTML, /disabled-agent<span class="agent-backend-availability unavailable">Installed \/ configuration needed/);
+  assert.match(element.innerHTML, /Installed CLI discovered; complete configuration/);
+  assert.match(element.innerHTML, /Required environment: MAISTR0_AGENT_WORKSPACE/);
   assert.match(element.innerHTML, /Capabilities: not reported/);
   assert.doesNotMatch(element.innerHTML, /secret-token|raw prompt|sensitive tool output/i);
 });

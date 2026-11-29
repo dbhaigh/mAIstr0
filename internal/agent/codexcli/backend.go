@@ -186,6 +186,12 @@ func NewFromEnvironment() (*Backend, bool, error) {
 	if !hasExecutable && !hasWorkspace && !hasCodexHome {
 		return nil, false, nil
 	}
+	if strings.TrimSpace(executable) == "" &&
+		strings.TrimSpace(workspace) != "" && strings.TrimSpace(codexHome) != "" {
+		if discovered, ok := agent.DiscoverExecutable("codex"); ok {
+			executable = discovered
+		}
+	}
 	if strings.TrimSpace(executable) == "" || strings.TrimSpace(workspace) == "" ||
 		strings.TrimSpace(codexHome) == "" {
 		return nil, true, errors.New("Codex opt-in requires MAISTR0_CODEX_EXECUTABLE, MAISTR0_CODEX_WORKSPACE, and MAISTR0_CODEX_HOME")

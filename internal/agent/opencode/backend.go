@@ -297,6 +297,11 @@ func NewFromEnvironment() (*Backend, bool, error) {
 	case ModeManaged:
 		config.Executable = values["MAISTR0_OPENCODE_EXECUTABLE"]
 		config.OpenCodeHome = values["MAISTR0_OPENCODE_HOME"]
+		if config.Executable == "" && workspace != "" && config.OpenCodeHome != "" {
+			if discovered, ok := agent.DiscoverExecutable("opencode"); ok {
+				config.Executable = discovered
+			}
+		}
 		if config.Executable == "" || workspace == "" || config.OpenCodeHome == "" ||
 			values["MAISTR0_OPENCODE_SERVER_URL"] != "" || values["MAISTR0_OPENCODE_SERVER_PASSWORD"] != "" {
 			return nil, true, errors.New("managed OpenCode mode requires MAISTR0_OPENCODE_EXECUTABLE, MAISTR0_OPENCODE_WORKSPACE, and MAISTR0_OPENCODE_HOME only")

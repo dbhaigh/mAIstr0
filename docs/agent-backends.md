@@ -1,5 +1,18 @@
 # Agent backends
 
+The built-in dashboard catalog always lists the supported external adapters:
+Claude Code, Codex, OpenCode, Gemini CLI, OpenHands, and Hermes. Unconfigured
+adapters are shown as unavailable with their required environment-variable
+names. For local CLIs, mAIstr0 detects executables already present on `PATH`;
+operators still configure an approved workspace, local data directory, and
+provider authentication explicitly. Discovery never selects, starts, or
+authenticates an external harness automatically.
+
+Once the non-executable configuration is present, the installed CLI path is
+used automatically when the corresponding `MAISTR0_*_EXECUTABLE` variable is
+omitted. This convenience does not apply to remote server adapters. Restart
+mAIstr0 after changing backend environment configuration.
+
 The orchestrator uses a capability-aware registry for interactive agent
 backends. Pi remains the default, and the built-in Pi and DeepSeek adapters
 retain their existing session and tool behavior. An integration can provide

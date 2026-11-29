@@ -838,10 +838,11 @@
       const capabilities = backend.capabilities ? capabilityLabels.map(
         ([key, label]) => `${label}: ${backend.capabilities[key] === true ? "Yes" : backend.capabilities[key] === false ? "No" : "Unknown"}`
       ).join(" · ") : "Capabilities: not reported";
-      const availability = backend.available === true ? "Available" : "Unavailable / not registered";
+      const availability = backend.available === true ? "Available" : backend.discovered === true ? "Installed / configuration needed" : "Not configured";
       const workspace = execution.workspace || "Not configured or not reported";
       const isolation = execution.isolation || "Not reported";
       const approvals = execution.approval_limitations || "Not reported";
+      const requiredEnvironment = Array.isArray(backend.required_environment) && backend.required_environment.length > 0 ? `<small>Required environment: ${escapeHtml(backend.required_environment.join(", "))}</small>` : "";
       return `
       <article class="agent-backend-card">
         <h4>${escapeHtml(backendLabel(backend.name))}<span class="agent-backend-availability ${backend.available === true ? "available" : "unavailable"}">${availability}</span></h4>
@@ -849,6 +850,8 @@
         <small>Execution: ${location} · Workspace: ${escapeHtml(workspace)}</small>
         <small>Isolation: ${escapeHtml(isolation)}</small>
         <small>Approvals: ${escapeHtml(approvals)}</small>
+        ${backend.reason ? `<small>${escapeHtml(backend.reason)}</small>` : ""}
+        ${requiredEnvironment}
         ${backend.available === true ? "" : "<small>Stored conversations keep their owner and history; no other harness is substituted.</small>"}
       </article>
     `;

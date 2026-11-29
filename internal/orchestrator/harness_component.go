@@ -15,6 +15,7 @@ type harnessManager struct {
 	mu               sync.RWMutex
 	registry         *agent.Registry
 	activeHarness    string
+	backendCatalog   []agentBackendView
 	sessionHarnesses map[string]string
 	sessionSnapshots map[string]*agent.Session
 	sessionReady     map[string]bool
@@ -56,6 +57,9 @@ type agentSessionView struct {
 type agentBackendView struct {
 	Name         string                 `json:"name"`
 	Available    bool                   `json:"available"`
+	Discovered   bool                   `json:"discovered,omitempty"`
+	Reason       string                 `json:"reason,omitempty"`
+	RequiredEnv  []string               `json:"required_environment,omitempty"`
 	Capabilities *agent.Capabilities    `json:"capabilities,omitempty"`
 	Execution    agent.ExecutionProfile `json:"execution"`
 }
@@ -200,6 +204,11 @@ func (h *harnessManager) backendViews() []agentBackendView {
 			views[name] = unavailableBackendView(name, agentBackendView{})
 		}
 	}
+	for _, available := range h.backendCatalog {
+		if _, exists := views[available.Name]; !exists {
+			views[available.Name] = available
+		}
+	}
 	h.mu.RUnlock()
 	out := make([]agentBackendView, 0, len(views))
 	for _, view := range views {
@@ -207,6 +216,12 @@ func (h *harnessManager) backendViews() []agentBackendView {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+func (h *harnessManager) setBackendCatalog(catalog []agentBackendView) {
+	h.mu.Lock()
+	h.backendCatalog = append([]agentBackendView(nil), catalog...)
+	h.mu.Unlock()
 }
 
 func unavailableBackendView(name string, existing agentBackendView) agentBackendView {

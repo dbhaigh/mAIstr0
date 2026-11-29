@@ -292,6 +292,43 @@ func TestMissingOptionalBackendRetainsReadableSessionAndOwnership(t *testing.T) 
 	}
 }
 
+func TestExternalHarnessCatalogIsBuiltIn(t *testing.T) {
+	cfg := config.DefaultOrchestratorConfig()
+	cfg.MemoryPath = filepath.Join(t.TempDir(), "orchestrator.db")
+	srv, err := NewWithConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	response := httptest.NewRecorder()
+	srv.Mux().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/agent/backend", nil))
+	var status struct {
+		Backends []agentBackendView `json:"backends"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]bool{
+		"claude-code": false, "codex": false, "gemini-cli": false,
+		"opencode": false, "openhands": false, "hermes": false,
+	}
+	for _, backend := range status.Backends {
+		if _, ok := expected[backend.Name]; !ok {
+			continue
+		}
+		expected[backend.Name] = len(backend.RequiredEnv) > 0 && backend.Reason != ""
+	}
+	for name, complete := range expected {
+		if !complete {
+			t.Errorf("external harness %q missing discovery/configuration metadata", name)
+		}
+	}
+	if strings.Contains(response.Body.String(), os.Getenv("ANTHROPIC_API_KEY")) && os.Getenv("ANTHROPIC_API_KEY") != "" {
+		t.Fatal("backend catalog exposed a credential")
+	}
+}
+
 func TestBackendWithoutResumeRetainsSessionAsUnavailable(t *testing.T) {
 	cfg := config.DefaultOrchestratorConfig()
 	cfg.Harness = "external"

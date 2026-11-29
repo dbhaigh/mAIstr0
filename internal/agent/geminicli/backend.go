@@ -257,6 +257,11 @@ func NewFromEnvironment() (*Backend, bool, error) {
 	home := strings.TrimSpace(os.Getenv("MAISTR0_GEMINI_HOME"))
 	sandbox := strings.TrimSpace(os.Getenv("MAISTR0_GEMINI_SANDBOX"))
 	authMode := strings.TrimSpace(os.Getenv("MAISTR0_GEMINI_AUTH_MODE"))
+	if executable == "" && workspace != "" && home != "" && sandbox != "" && authMode != "" {
+		if discovered, ok := agent.DiscoverExecutable("gemini"); ok {
+			executable = discovered
+		}
+	}
 	if executable == "" || workspace == "" || home == "" || sandbox == "" || authMode == "" {
 		return nil, true, errors.New("Gemini CLI opt-in requires MAISTR0_GEMINI_EXECUTABLE, MAISTR0_GEMINI_WORKSPACE, MAISTR0_GEMINI_HOME, MAISTR0_GEMINI_SANDBOX, and MAISTR0_GEMINI_AUTH_MODE")
 	}
