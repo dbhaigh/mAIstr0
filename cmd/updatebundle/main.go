@@ -17,6 +17,8 @@ import (
 
 	"github.com/maistr0/maistr0/internal/selfupdate"
 	"github.com/maistr0/maistr0/internal/version"
+
+	"github.com/maistr0/maistr0/internal/closeutil"
 )
 
 func main() {
@@ -111,7 +113,7 @@ func copyUpdateArtifact(sourcePath, targetPath string) error {
 	if err != nil {
 		return fmt.Errorf("open release binary: %w", err)
 	}
-	defer source.Close()
+	defer closeutil.Discard(source)
 	info, err := source.Stat()
 	if err != nil {
 		return fmt.Errorf("inspect release binary: %w", err)

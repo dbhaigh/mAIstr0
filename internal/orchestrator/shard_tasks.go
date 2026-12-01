@@ -121,7 +121,17 @@ func (c *nodeClient) generateShardGroup(ctx context.Context, group ShardGroup, a
 
 func (c *nodeClient) generateShardGroupWithIDs(ctx context.Context, group ShardGroup, address, prompt string, temperature float64, maxTokens int, requestID, attemptID string) (output string, resultErr error) {
 	started := time.Now()
+	callerCtx := ctx
+	var requestCtx context.Context
 	defer func() {
+		if resultErr != nil && requestCtx != nil && callerCtx.Err() == nil &&
+			errors.Is(context.Cause(requestCtx), errShardGroupDegraded) {
+			// The manager stopped this request, not the caller. Report the
+			// member loss rather than a cancellation so the failure is
+			// treated like any other interrupted shard generation.
+			resultErr = fmt.Errorf("shard group %s model %s: %w", group.ID, group.Model.Name, errShardGroupDegraded)
+			return
+		}
 		var timeout interface{ Timeout() bool }
 		if resultErr != nil && (errors.Is(resultErr, context.DeadlineExceeded) || (errors.As(resultErr, &timeout) && timeout.Timeout())) {
 			resultErr = fmt.Errorf("shard group %s model %s did not complete generation within %s; check head engine logs for stalled or slow inference and increase dispatch_timeout_seconds if needed: %w",
@@ -148,7 +158,7 @@ func (c *nodeClient) generateShardGroupWithIDs(ctx context.Context, group ShardG
 	if !ok || !node.Healthy || node.Address != head.Address || head.Address != address || head.EngineID == "" {
 		return "", errors.New("shard group head is no longer available")
 	}
-	release, err := c.shards.AcquireRequest(ctx, group.ID)
+	requestCtx, release, err := c.shards.AcquireRequestContext(ctx, group.ID)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return "", fmt.Errorf("shard group %s model %s timed out waiting for its request slot after %s (dispatch_timeout_seconds controls the generation budget): %w",
@@ -157,6 +167,7 @@ func (c *nodeClient) generateShardGroupWithIDs(ctx context.Context, group ShardG
 		return "", fmt.Errorf("acquire shard group request: %w", err)
 	}
 	defer release()
+	ctx = requestCtx
 	if err := c.VerifyModel(ctx, head.Address, head.EngineID, group.Model, false); err != nil {
 		return "", fmt.Errorf("shard head model does not match saved group; stop and start the group to restore its model: %w", err)
 	}

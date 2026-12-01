@@ -830,13 +830,8 @@ func TestOpenRejectsSnapshotConfigurationMismatch(t *testing.T) {
 
 func TestDynamicVoterMembershipAndLastVoterProtection(t *testing.T) {
 	nodes, _, addresses := startTestCluster(t, 3)
+	addVotersTolerantOfLeaderChange(t, nodes, addresses)
 	leader := waitForClusterLeader(t, nodes)
-	for index := 1; index < len(nodes); index++ {
-		if err := leader.AddVoter(context.Background(), nodes[index].ID(), string(addresses[index])); err != nil {
-			t.Fatalf("add voter %s: %v", nodes[index].ID(), err)
-		}
-	}
-	leader = waitForClusterLeader(t, nodes)
 	waitForVoterCount(t, leader, 3)
 
 	// Remove a follower; the leader is elected dynamically and may be any node.
@@ -938,13 +933,8 @@ func TestMembershipReadsAndRetriesDoNotTreatPendingConfigurationAsCommitted(t *t
 
 func TestPartitionedMinorityCannotCommitMutations(t *testing.T) {
 	nodes, transports, addresses := startTestCluster(t, 3)
+	addVotersTolerantOfLeaderChange(t, nodes, addresses)
 	leader := waitForClusterLeader(t, nodes)
-	for index := 1; index < len(nodes); index++ {
-		if err := leader.AddVoter(context.Background(), nodes[index].ID(), string(addresses[index])); err != nil {
-			t.Fatalf("add voter %s: %v", nodes[index].ID(), err)
-		}
-	}
-	leader = waitForClusterLeader(t, nodes)
 	waitForVoterCount(t, leader, 3)
 	minority := leader
 	minorityIndex := indexOfNode(nodes, minority)
@@ -1003,6 +993,30 @@ func TestPartitionedMinorityCannotCommitMutations(t *testing.T) {
 // Slow runners can lose leadership while the configuration change commits, so
 // the outcome is unknown; retry through the new leader, and accept
 // ErrMemberNotFound once an earlier ambiguous attempt may have committed.
+// addVotersTolerantOfLeaderChange adds every follower as a voter. Membership
+// changes can briefly cost the leader its lease on a loaded host; AddVoter is
+// idempotent, so the request is retried against the current leader.
+func addVotersTolerantOfLeaderChange(t *testing.T, nodes []*Node, addresses []raft.ServerAddress) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for index := 1; index < len(nodes); index++ {
+		for {
+			leader := waitForClusterLeader(t, nodes)
+			err := leader.AddVoter(context.Background(), nodes[index].ID(), string(addresses[index]))
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, raft.ErrLeadershipLost) && !errors.Is(err, ErrNotLeader) &&
+				!errors.Is(err, raft.ErrLeadershipTransferInProgress) {
+				t.Fatalf("add voter %s: %v", nodes[index].ID(), err)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("add voter %s: leadership kept changing: %v", nodes[index].ID(), err)
+			}
+		}
+	}
+}
+
 func removeVoterTolerantOfLeaderChange(t *testing.T, nodes []*Node, id string) *Node {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)

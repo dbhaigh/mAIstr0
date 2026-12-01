@@ -41,6 +41,7 @@ func (m *Manager) BeginDispatchAttemptChecked(taskID, subtaskID string, assignme
 		}
 		number := len(result.Attempts) + 1
 		now := time.Now()
+		previousUpdate := t.UpdatedAt
 		result.Attempts = append(result.Attempts, DispatchAttempt{
 			ID:        DispatchAttemptID(taskID, subtaskID, number),
 			RequestID: DispatchRequestID(taskID, subtaskID),
@@ -50,6 +51,12 @@ func (m *Manager) BeginDispatchAttemptChecked(taskID, subtaskID string, assignme
 		t.UpdatedAt = now
 		signalChanged(t)
 		if err := m.persistLocked(t); err != nil {
+			// The caller sends nothing after this error. A running attempt
+			// left behind would block every retry and be closed as an
+			// unknown outcome on restart. The task lock is still held.
+			result.Attempts = result.Attempts[:number-1]
+			t.UpdatedAt = previousUpdate
+			signalChanged(t)
 			return 0, err
 		}
 		return number, nil

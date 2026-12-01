@@ -199,14 +199,14 @@ func (cfg NodeConfig) Validate() error {
 		if engine.NewConfigured(configured.Name, configured.URL) == nil {
 			violations = append(violations, fmt.Errorf("engines[%d].name %q is not supported", index, configured.Name))
 		}
-		if err := ValidateManagedEngines(cfg.ManagedEngines, cfg.ManagedEngineBinaryAllowlist, cfg.ManagedEngineModelAllowlist); err != nil {
-			violations = append(violations, err)
-		}
 		if configured.URL == "" {
 			violations = append(violations, fmt.Errorf("engines[%d].url must be a valid HTTP or HTTPS URL", index))
 		} else if err := validateHTTPURL(fmt.Sprintf("engines[%d].url", index), configured.URL); err != nil {
 			violations = append(violations, err)
 		}
+	}
+	if err := ValidateManagedEngines(cfg.ManagedEngines, cfg.ManagedEngineBinaryAllowlist, cfg.ManagedEngineModelAllowlist); err != nil {
+		violations = append(violations, err)
 	}
 	if cfg.PairingPIN != "" && !ValidPairingPIN(cfg.PairingPIN) {
 		violations = append(violations, fmt.Errorf("pairing_pin must be empty or exactly six digits"))
@@ -282,6 +282,7 @@ type OrchestratorConfig struct {
 	MaxConcurrentDispatches             int                  `json:"max_concurrent_dispatches"`
 	DispatchTimeoutSeconds              int                  `json:"dispatch_timeout_seconds"`
 	ShardedModels                       []ShardedModelConfig `json:"sharded_models,omitempty"`
+	AutoDeployVLLM                      bool                 `json:"auto_deploy_vllm,omitempty"` // First-time vLLM deployment for requests that name a model.
 	DiscoveryEnabled                    bool                 `json:"discovery_enabled"`
 	DiscoveryHMACSecret                 string               `json:"discovery_hmac_secret,omitempty"`
 	UpdateManifestURL                   string               `json:"update_manifest_url,omitempty"`

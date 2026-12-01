@@ -47,10 +47,103 @@ func (m *ShardManager) AcquireRequest(ctx context.Context, id string) (func(), e
 		gate <- struct{}{}
 		return nil, errShardGroupUnavailable
 	}
+	m.recordActivity(id)
 	var once sync.Once
 	return func() {
-		once.Do(func() { gate <- struct{}{} })
+		once.Do(func() {
+			// Long generations count as use until they finish.
+			m.recordActivity(id)
+			gate <- struct{}{}
+		})
 	}, nil
+}
+
+// AcquireRequestContext reserves the group's request slot like AcquireRequest
+// and returns a context for the request's upstream calls. The context is
+// cancelled with errShardGroupDegraded when the group stays degraded past
+// shardDegradedRequestGrace, so the holder returns and releases the slot.
+//
+// Parameters: ctx (context.Context) controls waiting and is the parent of the
+// returned context; id (string) is the shard-group ID.
+// Returns: the request context and a release function that is safe to call
+// more than once, or the AcquireRequest error.
+func (m *ShardManager) AcquireRequestContext(ctx context.Context, id string) (context.Context, func(), error) {
+	release, err := m.AcquireRequest(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	requestCtx, cancel := context.WithCancelCause(ctx)
+	m.mu.Lock()
+	m.requestCancels[id] = cancel
+	m.mu.Unlock()
+	var once sync.Once
+	return requestCtx, func() {
+		once.Do(func() {
+			// The slot admits one holder, so the entry is this request's
+			// until the slot is released below.
+			m.mu.Lock()
+			delete(m.requestCancels, id)
+			m.mu.Unlock()
+			cancel(nil)
+			release()
+		})
+	}, nil
+}
+
+// cancelRequestAfterGrace cancels the request holding a degraded group's slot
+// once the group has been degraded for shardDegradedRequestGrace. It does not
+// wait for the request to return; a later health sweep tears the group down
+// after the slot is released.
+//
+// Returns: whether a request was cancelled.
+func (m *ShardManager) cancelRequestAfterGrace(id string, now time.Time) bool {
+	m.mu.Lock()
+	since, known := m.degradedSince[id]
+	if !known {
+		m.degradedSince[id] = now
+	}
+	cancel := m.requestCancels[id]
+	m.mu.Unlock()
+	if !known || cancel == nil || now.Sub(since) < shardDegradedRequestGrace {
+		return false
+	}
+	cancel(errShardGroupDegraded)
+	return true
+}
+
+func (m *ShardManager) recordActivity(id string) {
+	now := time.Now()
+	m.activityMu.Lock()
+	m.activity[id] = now
+	m.activityMu.Unlock()
+}
+
+// LastActivity reports when the group last began or finished serving a
+// request, or when this process first saw it. The value is process-local, so
+// every group receives a full idle window after a restart.
+func (m *ShardManager) LastActivity(id string) (time.Time, bool) {
+	m.activityMu.Lock()
+	at, ok := m.activity[id]
+	m.activityMu.Unlock()
+	return at, ok
+}
+
+// RequestInFlight reports whether a request currently holds the group's
+// single request slot.
+func (m *ShardManager) RequestInFlight(id string) bool {
+	m.mu.RLock()
+	gate := m.requestGates[id]
+	m.mu.RUnlock()
+	if gate == nil {
+		return false
+	}
+	select {
+	case <-gate:
+		gate <- struct{}{}
+		return false
+	default:
+		return true
+	}
 }
 
 func (m *ShardManager) waitForRequestIdle(ctx context.Context, id string) error {
@@ -166,7 +259,12 @@ func (m *ShardManager) removeInMemory(id string) {
 	delete(m.recovery, id)
 	delete(m.operations, id)
 	delete(m.requestGates, id)
+	delete(m.requestCancels, id)
+	delete(m.degradedSince, id)
 	m.mu.Unlock()
+	m.activityMu.Lock()
+	delete(m.activity, id)
+	m.activityMu.Unlock()
 }
 
 func newShardRequestGate() chan struct{} {

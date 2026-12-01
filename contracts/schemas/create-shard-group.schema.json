@@ -9,6 +9,10 @@
     "mode": {"type": "string", "enum": ["llamacpp-rpc", "vllm-mp"]},
     "head_node_id": {"type": "string", "minLength": 1},
     "head_engine_id": {"type": "string", "minLength": 1},
+    "auto_manage": {
+      "type": "boolean",
+      "description": "Hand the group to the shard reconciler: restart or replan it after failure, evict it when idle, and redeploy it on demand. Defaults to false (manual lifecycle)."
+    },
     "pinned_nodes": {
       "type": "array",
       "items": {"type": "string", "minLength": 1},

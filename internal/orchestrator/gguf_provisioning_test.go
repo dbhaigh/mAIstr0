@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,11 +23,17 @@ func TestGGUFProvisioningLoadsLocalBeforeDownloading(t *testing.T) {
 		local, busy   bool
 		wantDownloads int
 		vision        bool
+		// named requests one model by name, as an inference request does.
+		named          string
+		wantUndeployed bool
 	}{
-		{"local model", true, false, 0, false},
-		{"download missing model", false, false, 1, false},
-		{"never replace active model", false, true, 0, false},
-		{"unsupported vision never downloads text weights", false, false, 0, true},
+		{name: "local model", local: true},
+		{name: "download missing model", wantDownloads: 1},
+		{name: "never replace active model", busy: true},
+		{name: "unsupported vision never downloads text weights", vision: true},
+		{name: "named local model", local: true, named: "QWEN2.5-Test"},
+		{name: "named model is never downloaded", named: "qwen2.5-test", wantUndeployed: true},
+		{name: "named model ignores other local weights", local: true, named: "another-model", wantUndeployed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			profile := testShardRequest().Model
@@ -95,7 +102,20 @@ func TestGGUFProvisioningLoadsLocalBeforeDownloading(t *testing.T) {
 				task.TaskType = "vision"
 				task.RequiredCapabilities = []string{"vision"}
 			}
-			err = p.provisionGGUF(context.Background(), task)
+			provision := func() (ShardGroup, error) {
+				if test.named != "" {
+					return p.provisionLocalModel(context.Background(), test.named)
+				}
+				return p.provisionGGUF(context.Background(), task, ggufProvisionOptions{})
+			}
+			created, err := provision()
+			if test.wantUndeployed {
+				if !errors.Is(err, errShardModelNotDeployable) || started != 0 || configured != 0 || downloads != 0 {
+					t.Fatalf("start=%d configure=%d download=%d error=%v, want not deployable and no node changes",
+						started, configured, downloads, err)
+				}
+				return
+			}
 			if test.busy || test.vision {
 				if err == nil || started != 0 || configured != 0 || downloads != 0 {
 					t.Fatalf("active model replaced: start=%d configure=%d download=%d error=%v", started, configured, downloads, err)
@@ -108,8 +128,11 @@ func TestGGUFProvisioningLoadsLocalBeforeDownloading(t *testing.T) {
 			if downloads != test.wantDownloads || configured != 1 || started != 2 {
 				t.Fatalf("downloads=%d configured=%d starts=%d", downloads, configured, started)
 			}
-			if err := p.provisionGGUF(context.Background(), task); err != nil {
-				t.Fatal(err)
+			if created.State != ShardGroupReady || created.Model.Name != profile.Name {
+				t.Fatalf("created group = %+v, want the ready deployment", created)
+			}
+			if again, err := provision(); err != nil || again.ID != "" {
+				t.Fatalf("second provision = %+v, %v; want no new group", again, err)
 			}
 			if configured != 1 || downloads != test.wantDownloads {
 				t.Fatal("ready compatible model was provisioned again")

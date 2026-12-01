@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/maistr0/maistr0/internal/closeutil"
 )
 
 const (
@@ -102,8 +104,8 @@ func validProfilePrefix(value string) bool {
 		return false
 	}
 	for _, char := range parts[1] {
-		if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' ||
-			char >= '0' && char <= '9' || char == '_' || char == '-' || char == '.') {
+		alphanumeric := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9'
+		if !alphanumeric && char != '_' && char != '-' && char != '.' {
 			return false
 		}
 	}
@@ -166,7 +168,7 @@ func (b *Backend) requestJSON(ctx context.Context, method, endpoint string, body
 	if err != nil {
 		return err
 	}
-	defer response.Body.Close()
+	defer closeutil.Discard(response.Body)
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maximumResponseBytes))
 		return statusError(response.StatusCode)
@@ -210,7 +212,7 @@ func (b *Backend) verifyServer(ctx context.Context) (string, error) {
 		}
 		return "", ErrServerUnavailable
 	}
-	defer response.Body.Close()
+	defer closeutil.Discard(response.Body)
 	if response.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maximumResponseBytes))
 		return "", statusError(response.StatusCode)
@@ -256,7 +258,7 @@ func (b *Backend) submitRun(ctx context.Context, key string, body map[string]any
 		}
 		return runSubmission{}, ErrOutcomeUnknown
 	}
-	defer response.Body.Close()
+	defer closeutil.Discard(response.Body)
 	if response.StatusCode != http.StatusAccepted {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maximumResponseBytes))
 		if response.StatusCode >= http.StatusInternalServerError || response.StatusCode == http.StatusConflict {
@@ -333,7 +335,7 @@ func (b *Backend) readEvents(
 		}
 		return ErrServerUnavailable
 	}
-	defer response.Body.Close()
+	defer closeutil.Discard(response.Body)
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maximumResponseBytes))
 		return statusError(response.StatusCode)

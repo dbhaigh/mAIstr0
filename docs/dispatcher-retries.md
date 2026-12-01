@@ -23,7 +23,10 @@ responses, and failures committing a received result are not replayed.
 Retry delays for eligible retries are deterministic exponential backoff: 100,
 200, 400, then 800 ms, capped at 800 ms. There is no jitter or `Retry-After`
 handling. Router/inference retries and shard-group inference retry behavior
-remain separate and unchanged.
+remain separate and unchanged. In particular, a shard-group generation that
+the shard manager cancels because its group stayed degraded for 60 seconds is
+a retryable `shard_execution_failure`, not an unknown outcome; only
+cancellation of the task itself or of its dispatch deadline is ambiguous.
 Unhealthy-node checks and capacity reservation can cause reassignment before a
 worker request is sent; those preflight moves are not worker attempts and do
 not create dispatch-attempt rows, but still consume a dispatch-loop iteration.

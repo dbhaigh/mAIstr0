@@ -79,6 +79,8 @@ type ShardGroupMember struct {
 //
 // PinnedNodes must contain nonempty unique node IDs. HeadNodeID and HeadEngineID
 // must be provided together and are supported only for llama.cpp RPC mode.
+// AutoManage hands the group to the shard reconciler, which restarts or
+// replans it after a failure, evicts it when idle, and redeploys it on demand.
 //
 // References: [request paths](../../docs/architecture.md#request-paths),
 // [shard_manager_test.go](shard_manager_test.go).
@@ -88,9 +90,14 @@ type CreateShardGroupRequest struct {
 	PinnedNodes           []string           `json:"pinned_nodes,omitempty"`
 	HeadNodeID            string             `json:"head_node_id,omitempty"`
 	HeadEngineID          string             `json:"head_engine_id,omitempty"`
+	AutoManage            bool               `json:"auto_manage,omitempty"`
 	nodeSnapshots         map[string]cluster.NodeStatus
 	requireAllNodes       bool
 	allowHeadlessPlanning bool
+	// candidateNodeIDs, when set, limits planning to these nodes. Unlike
+	// PinnedNodes it is not recorded on the group and a listed node that is
+	// no longer healthy is simply not a candidate.
+	candidateNodeIDs []string
 }
 
 // ShardGroupStore is the persistence boundary owned by [ShardManager] for
@@ -258,25 +265,43 @@ type ShardManager struct {
 	// It is never held during store, supervisor, registry, or capacity-gate calls.
 	mu sync.RWMutex
 	// persistMu serializes snapshots written to the store; state snapshots are copied under mu.
-	persistMu    sync.Mutex
+	persistMu sync.Mutex
+	// activityMu is a leaf lock protecting activity only; it is never held
+	// with mu or across any call.
+	activityMu   sync.Mutex
+	activity     map[string]time.Time
 	groups       map[string]ShardGroup
 	operations   map[string]bool
 	verified     map[string]bool
 	recovery     map[string]ShardGroupState
 	reservations map[string]ShardCapacityReservation
 	requestGates map[string]chan struct{}
-	store        ShardGroupStore
-	registry     ShardNodeRegistry
-	engines      ManagedEngineControl
-	capacity     ShardCapacityReserver
-	planner      ShardPlanner
+	// requestCancels holds the cancel function of the request occupying each
+	// group's single slot, and degradedSince records when a health sweep
+	// marked a group degraded. Both are protected by mu.
+	requestCancels map[string]context.CancelCauseFunc
+	degradedSince  map[string]time.Time
+	store          ShardGroupStore
+	registry       ShardNodeRegistry
+	engines        ManagedEngineControl
+	capacity       ShardCapacityReserver
+	planner        ShardPlanner
 }
+
+// shardDegradedRequestGrace is how long a request may keep running on a group
+// after a health sweep marks it degraded. A request that is about to finish
+// still succeeds; one that is not is cancelled so the group can be torn down
+// and repaired instead of waiting for the dispatch timeout.
+const shardDegradedRequestGrace = 60 * time.Second
 
 var (
 	errShardGroupInvalid     = errors.New("invalid shard group request")
 	errShardGroupConflict    = errors.New("shard group conflict")
 	errShardGroupUnavailable = errors.New("shard group members are unavailable")
 	errShardGroupOperation   = errors.New("shard group operation is already in progress")
+	// errShardGroupDegraded is the cancellation cause of a request stopped
+	// because its group stayed degraded past shardDegradedRequestGrace.
+	errShardGroupDegraded = errors.New("a shard group member was lost and the request was cancelled after the grace period")
 )
 
 // NewShardManager creates a shard manager and restores persisted group
@@ -304,17 +329,20 @@ func NewShardManager(
 		planner = shard.Plan
 	}
 	manager := &ShardManager{
-		groups:       make(map[string]ShardGroup),
-		operations:   make(map[string]bool),
-		verified:     make(map[string]bool),
-		recovery:     make(map[string]ShardGroupState),
-		reservations: make(map[string]ShardCapacityReservation),
-		requestGates: make(map[string]chan struct{}),
-		store:        store,
-		registry:     registry,
-		engines:      engines,
-		capacity:     capacity,
-		planner:      planner,
+		activity:       make(map[string]time.Time),
+		groups:         make(map[string]ShardGroup),
+		operations:     make(map[string]bool),
+		verified:       make(map[string]bool),
+		recovery:       make(map[string]ShardGroupState),
+		reservations:   make(map[string]ShardCapacityReservation),
+		requestGates:   make(map[string]chan struct{}),
+		requestCancels: make(map[string]context.CancelCauseFunc),
+		degradedSince:  make(map[string]time.Time),
+		store:          store,
+		registry:       registry,
+		engines:        engines,
+		capacity:       capacity,
+		planner:        planner,
 	}
 	payloads, err := store.ShardGroups()
 	if err != nil {
@@ -335,6 +363,7 @@ func NewShardManager(
 		}
 		manager.groups[group.ID] = cloneShardGroup(group)
 		manager.requestGates[group.ID] = newShardRequestGate()
+		manager.activity[group.ID] = time.Now()
 	}
 	return manager, nil
 }

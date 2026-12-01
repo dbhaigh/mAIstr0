@@ -147,27 +147,44 @@ func (m *Manager) ResumableTasks() []*Task {
 }
 
 // ResumeTaskChecked restores an interrupted or failed task to running state
-// from its last consistent checkpoint, leaving completed subtasks intact.
+// from its last consistent checkpoint, leaving completed subtasks intact. A
+// task with no unfinished subtask has nothing to dispatch, so it returns to
+// its approval gate or is synthesized before the call returns. If the resumed
+// state cannot be saved, the task is left as it was and can be resumed again.
 func (m *Manager) ResumeTaskChecked(taskID string) (*Task, error) {
 	t, ok := m.lockTaskForUpdate(taskID)
 	if !ok {
 		return nil, fmt.Errorf("taskmgr: task %s not found", taskID)
 	}
-	defer m.unlockTaskForUpdate(t)
+	resumed, finalize, err := m.resumeTaskLocked(t)
+	taskCtx := t.ctx
+	m.unlockTaskForUpdate(t)
+	if err != nil || finalize == nil {
+		return resumed, err
+	}
+	if err := m.finishSynthesis(taskID, taskCtx, resumed, finalize, nil); err != nil {
+		return nil, err
+	}
+	current, _ := m.Get(taskID)
+	return current, nil
+}
+
+func (m *Manager) resumeTaskLocked(t *Task) (*Task, Finalizer, error) {
 	if t.HasUnknownDispatchOutcome() {
-		return nil, fmt.Errorf("taskmgr: task %s: %w", taskID, ErrOutcomeUnknown)
+		return nil, nil, fmt.Errorf("taskmgr: task %s: %w", t.ID, ErrOutcomeUnknown)
 	}
 	if t.Status == StatusCompleted {
-		return nil, fmt.Errorf("taskmgr: task %s is already completed: %w", taskID, ErrNotResumable)
+		return nil, nil, fmt.Errorf("taskmgr: task %s is already completed: %w", t.ID, ErrNotResumable)
 	}
 	if !t.Resumable {
-		return nil, fmt.Errorf("taskmgr: task %s is not marked resumable: %w", taskID, ErrNotResumable)
+		return nil, nil, fmt.Errorf("taskmgr: task %s is not marked resumable: %w", t.ID, ErrNotResumable)
 	}
 	// Live tasks are also marked resumable; resuming one would reset in-flight
 	// subtasks to pending and dispatch them a second time.
 	if t.Status != StatusFailed && t.Status != StatusCancelled {
-		return nil, fmt.Errorf("taskmgr: task %s is %s: %w", taskID, t.Status, ErrNotResumable)
+		return nil, nil, fmt.Errorf("taskmgr: task %s is %s: %w", t.ID, t.Status, ErrNotResumable)
 	}
+	previous := cloneTask(t)
 
 	// Reset task state back to running
 	t.Status = StatusRunning
@@ -175,23 +192,55 @@ func (m *Manager) ResumeTaskChecked(taskID string) (*Task, error) {
 	t.UpdatedAt = time.Now()
 
 	// Reset incomplete subtasks back to pending so they can be dispatched
+	unfinished := false
 	for i := range t.Subtasks {
 		if t.Subtasks[i].Status != StatusCompleted {
 			t.Subtasks[i].Status = StatusPending
 			t.Subtasks[i].Error = ""
+			unfinished = true
+		}
+	}
+	var finalize Finalizer
+	if !unfinished {
+		t.Result = aggregateOutputs(t.Subtasks)
+		switch {
+		case t.RequireApproval:
+			t.Status = StatusAwaitingApproval
+		case m.finalizer != nil:
+			finalize = m.finalizer
+			t.Status = StatusSynthesis
+		default:
+			t.Status = StatusCompleted
+			t.Resumable = false
 		}
 	}
 
+	signalChanged(t)
+	if _, err := m.persistTaskAndCheckpointLocked(t); err != nil {
+		// The caller dispatches nothing after this error. The task lock is
+		// still held, so no other writer has seen the resumed state.
+		restoreTaskOutcome(t, previous)
+		signalChanged(t)
+		return nil, nil, err
+	}
+	// The superseded context is replaced only once the resume is durable, so
+	// a failed resume leaves it untouched.
 	if t.cancel != nil {
 		t.cancel()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.ctx = ctx
 	t.cancel = cancel
+	return cloneTask(t), finalize, nil
+}
 
-	signalChanged(t)
-	if _, err := m.persistTaskAndCheckpointLocked(t); err != nil {
-		return nil, err
+// restoreTaskOutcome undoes an in-memory status change whose write failed.
+// previous is a clone taken under the same task lock before the change.
+func restoreTaskOutcome(t, previous *Task) {
+	t.Status, t.Error, t.Result = previous.Status, previous.Error, previous.Result
+	t.Resumable, t.UpdatedAt = previous.Resumable, previous.UpdatedAt
+	for i := range t.Subtasks {
+		t.Subtasks[i].Status = previous.Subtasks[i].Status
+		t.Subtasks[i].Error = previous.Subtasks[i].Error
 	}
-	return cloneTask(t), nil
 }

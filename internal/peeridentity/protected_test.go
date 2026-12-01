@@ -306,7 +306,7 @@ func TestProtectedIdentityLockAcrossProcesses(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprintln(os.Stdout, "locked")
+		_, _ = fmt.Fprintln(os.Stdout, "locked")
 		if _, err := io.ReadFull(os.Stdin, make([]byte, 1)); err != nil {
 			t.Fatal(err)
 		}
@@ -439,7 +439,7 @@ func TestOpenProtectedNativeCredentialStore(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprintf(os.Stdout, "native-fingerprint=%s\n", fingerprint)
+		_, _ = fmt.Fprintf(os.Stdout, "native-fingerprint=%s\n", fingerprint)
 		return
 	}
 	path := filepath.Join(t.TempDir(), "identity.json")

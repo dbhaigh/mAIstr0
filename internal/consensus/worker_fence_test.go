@@ -22,6 +22,8 @@ import (
 	"github.com/hashicorp/raft"
 	"github.com/maistr0/maistr0/internal/peeridentity"
 	"go.etcd.io/bbolt"
+
+	"github.com/maistr0/maistr0/internal/closeutil"
 )
 
 func fenceTestPeer(id string) *tls.ConnectionState {
@@ -345,13 +347,8 @@ func TestWorkerFenceRejectsOverwrittenChallenge(t *testing.T) {
 
 func TestWorkerFenceRejectsMinorityAndPinnedNonLeader(t *testing.T) {
 	nodes, transports, addresses := startTestCluster(t, 3)
+	addVotersTolerantOfLeaderChange(t, nodes, addresses)
 	leader := waitForClusterLeader(t, nodes)
-	for index := 1; index < len(nodes); index++ {
-		if err := leader.AddVoter(context.Background(), nodes[index].ID(), string(addresses[index])); err != nil {
-			t.Fatalf("add voter %s: %v", nodes[index].ID(), err)
-		}
-	}
-	leader = waitForClusterLeader(t, nodes)
 	waitForVoterCount(t, leader, 3)
 	minorityIndex := indexOfNode(nodes, leader)
 	workerIndex := (minorityIndex + 1) % len(nodes)
@@ -512,7 +509,7 @@ func TestWorkerFenceUsesPinnedMutualTLS(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			defer response.Body.Close()
+			defer closeutil.Discard(response.Body)
 			if response.StatusCode != http.StatusNoContent {
 				return fmt.Errorf("challenge returned status %d", response.StatusCode)
 			}
@@ -564,11 +561,7 @@ func TestWorkerFenceRejectsNonVoterAndRemovedVoter(t *testing.T) {
 	if _, err := leader.AuthorizeWorkerEffect(context.Background(), nodes[1].ID(), "before-join", digest); !errors.Is(err, ErrWorkerEffectNotAuthorized) {
 		t.Fatalf("non-voter authorization error = %v", err)
 	}
-	for index := 1; index < len(nodes); index++ {
-		if err := leader.AddVoter(context.Background(), nodes[index].ID(), string(addresses[index])); err != nil {
-			t.Fatalf("add voter %s: %v", nodes[index].ID(), err)
-		}
-	}
+	addVotersTolerantOfLeaderChange(t, nodes, addresses)
 	leader = waitForClusterLeader(t, nodes)
 	waitForVoterCount(t, leader, 3)
 	var worker *Node

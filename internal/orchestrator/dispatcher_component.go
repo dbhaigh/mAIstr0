@@ -35,7 +35,6 @@ type dispatchHTTPClient interface {
 
 type dispatcherComponent struct {
 	shards          *ShardManager
-	shardIntents    *ShardReconciler
 	shardModel      *nodeClient
 	registry        *cluster.Registry
 	tasks           *taskmgr.Manager

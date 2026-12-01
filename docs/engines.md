@@ -60,6 +60,12 @@ or orchestrator APIs. The typed NPU profiles only advertise documented
 vendor/backend capabilities; see the
 [configuration guide](./configuration.md#model-engines) for examples.
 
+Responses from a configured engine are size-limited so that a faulty engine
+cannot exhaust the node's memory: 8 MiB for model lists and engine properties,
+and 20 MiB for a non-streaming generation or chat result. A larger response
+fails that call with a non-retryable upstream error. Streaming generation is
+consumed incrementally and has no total limit.
+
 The `llamacpp-xdna2-npu` profile is an opt-in, experimental managed
 llama-server build for AMD Ryzen AI XDNA 2 systems. It does not replace the
 default llama.cpp engine; CPU fallback remains enabled for unsupported

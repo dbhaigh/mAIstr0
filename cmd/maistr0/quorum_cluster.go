@@ -149,3 +149,34 @@ func runJoinCluster(args []string, out, errOut io.Writer) error {
 	)
 	return err
 }
+
+// runSubcommand runs the one-shot command named by the first argument. These
+// commands must be dispatched before flag parsing and before any runtime
+// component starts.
+//
+// Returns: whether args named a subcommand, and the process exit code.
+func runSubcommand(args []string, stdout, stderr io.Writer) (bool, int) {
+	if len(args) == 0 {
+		return false, 0
+	}
+	var run func([]string, io.Writer, io.Writer) error
+	switch args[0] {
+	case "sign-release":
+		run = runSignRelease
+	case "sign-update-catalog":
+		run = runSignUpdateCatalog
+	case "migrate-identity":
+		run = runMigrateIdentity
+	case "create-cluster":
+		run = runCreateCluster
+	case "join-cluster":
+		run = runJoinCluster
+	default:
+		return false, 0
+	}
+	if err := run(args[1:], stdout, stderr); err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s failed: %v\n", args[0], err)
+		return true, 2
+	}
+	return true, 0
+}

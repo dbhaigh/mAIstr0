@@ -175,6 +175,7 @@ func (m *ShardManager) startGroup(ctx context.Context, id string, request Create
 	m.mu.Lock()
 	m.verified[id] = true
 	m.mu.Unlock()
+	m.recordActivity(id)
 	result, _ := m.Get(id)
 	return result, nil
 }

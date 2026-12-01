@@ -966,7 +966,7 @@
         agentModelSelect.appendChild(opt);
       }
       clusterModelsLoaded = true;
-    } catch {
+    } catch (err) {
       console.error("failed to load cluster models", err);
     }
   }
@@ -985,8 +985,8 @@
       } else {
         renderSessionList();
       }
-    } catch (err2) {
-      console.error("failed to load sessions", err2);
+    } catch (err) {
+      console.error("failed to load sessions", err);
     }
   }
   function sessionsForHarness(harness) {
@@ -1053,8 +1053,8 @@
         updateSessionOutcome(session);
         renderChatMessages(session);
       }
-    } catch (err2) {
-      console.error("failed to load session", id, err2);
+    } catch (err) {
+      console.error("failed to load session", id, err);
     }
   }
   async function createNewSession(title2 = "") {
@@ -1093,8 +1093,8 @@
       } else {
         renderSessionList();
       }
-    } catch (err2) {
-      console.error("failed to delete session", err2);
+    } catch (err) {
+      console.error("failed to delete session", err);
     }
   }
   function renderChatMessages(session) {
@@ -1392,8 +1392,8 @@ ${escapeHtml(tr.output.node_reply)}</div>
       appendMessageToChat({ role: "assistant", coordinator: "mAIstr0", content: summary });
       if (chatStatus) chatStatus.textContent = "";
       void refresh();
-    } catch (err2) {
-      const message = `${statusQuestion ? "Cluster status failed" : "Task dispatch failed"}: ${err2.message}`;
+    } catch (err) {
+      const message = `${statusQuestion ? "Cluster status failed" : "Task dispatch failed"}: ${err.message}`;
       directMessages.push({ role: "assistant", content: message });
       appendMessageToChat({ role: "assistant", coordinator: "mAIstr0", content: message });
       if (chatStatus) chatStatus.textContent = message;
@@ -1468,8 +1468,8 @@ ${escapeHtml(tr.output.node_reply)}</div>
       }
       await selectSession(activeSessionId);
       if (!streamError && chatStatus) chatStatus.textContent = "";
-    } catch (err2) {
-      if (err2.name === "AbortError") {
+    } catch (err) {
+      if (err.name === "AbortError") {
         if (chatStatus) {
           chatStatus.textContent = "The response stream closed; cancellation was not confirmed.";
         }
@@ -1478,7 +1478,7 @@ ${escapeHtml(tr.output.node_reply)}</div>
         } catch (e) {
         }
       } else {
-        if (chatStatus) chatStatus.textContent = safeAgentErrorStatus(err2.message);
+        if (chatStatus) chatStatus.textContent = safeAgentErrorStatus(err.message);
         appendMessageToChat({
           role: "assistant",
           content: "The harness reported an error. Sensitive details are hidden."
@@ -1574,7 +1574,7 @@ ${escapeHtml(tr.output.node_reply)}</div>
         } else if (chatStatus) {
           chatStatus.textContent = "Cancellation was not confirmed; work may still be running. Wait for reconciliation before retrying.";
         }
-      } catch (err2) {
+      } catch (err) {
         if (chatStatus) chatStatus.textContent = "Cancellation could not be confirmed; work may still be running.";
       }
     } else {
@@ -1766,8 +1766,8 @@ ${escapeHtml(tr.output.node_reply)}</div>
       pairingConnectDialog?.close();
       await loadPairingStatus();
       await refresh();
-    } catch (err2) {
-      pairingStatus.textContent = `Pairing failed: ${err2.message}`;
+    } catch (err) {
+      pairingStatus.textContent = `Pairing failed: ${err.message}`;
     } finally {
       pairingConnectButton.disabled = false;
     }
@@ -1897,8 +1897,8 @@ ${escapeHtml(tr.output.node_reply)}</div>
       }
       await loadPairingStatus();
       if (pairingState) pairingState.textContent = "New PIN generated. Enter it only on the node you intend to pair.";
-    } catch (err2) {
-      if (pairingState) pairingState.textContent = `Could not generate a new PIN: ${err2.message}`;
+    } catch (err) {
+      if (pairingState) pairingState.textContent = `Could not generate a new PIN: ${err.message}`;
     } finally {
       pairingPinRegenerateBtn.disabled = false;
       pairingPinRegenerateBtn.textContent = "Generate / replace pairing PIN";
@@ -1926,9 +1926,9 @@ ${escapeHtml(tr.output.node_reply)}</div>
       if (pairingPolicyState) {
         pairingPolicyState.textContent = saved.require_pairing_verification ? "Strict mode is on. New joins and re-pairs require both checks; existing trust is unchanged." : "Strict mode is off. Nodes on a connected local subnet may auto-join; existing trust is unchanged.";
       }
-    } catch (err2) {
+    } catch (err) {
       pairingRequireVerification.checked = !required;
-      if (pairingPolicyState) pairingPolicyState.textContent = `Could not save pairing policy: ${err2.message}`;
+      if (pairingPolicyState) pairingPolicyState.textContent = `Could not save pairing policy: ${err.message}`;
     } finally {
       pairingPolicyPending = false;
       pairingRequireVerification.disabled = false;
@@ -1995,8 +1995,8 @@ ${escapeHtml(tr.output.node_reply)}</div>
           dashboardState.pairing.dialogAutoOpened = false;
         }
       }
-    } catch (err2) {
-      if (pairingState) pairingState.textContent = `Could not load pairing status: ${err2.message}`;
+    } catch (err) {
+      if (pairingState) pairingState.textContent = `Could not load pairing status: ${err.message}`;
       if (pairingNodeConnect) pairingNodeConnect.hidden = false;
       if (pairingConnectOpenBtn) pairingConnectOpenBtn.hidden = false;
     }
@@ -2034,8 +2034,8 @@ ${escapeHtml(tr.output.node_reply)}</div>
       if (pairingInvitationStatus) pairingInvitationStatus.textContent = accept ? `Paired with ${result.orchestrator_id} at ${result.orchestrator_addr}.` : "Invitation declined.";
       await loadPairingStatus();
       await refresh();
-    } catch (err2) {
-      if (pairingInvitationStatus) pairingInvitationStatus.textContent = `${accept ? "Could not join cluster" : "Could not decline invitation"}: ${err2.message}`;
+    } catch (err) {
+      if (pairingInvitationStatus) pairingInvitationStatus.textContent = `${accept ? "Could not join cluster" : "Could not decline invitation"}: ${err.message}`;
     } finally {
       pairingInvitationAcceptBtn.disabled = false;
       pairingInvitationDeclineBtn.disabled = false;
@@ -2211,9 +2211,9 @@ ${escapeHtml(tr.output.node_reply)}</div>
           button.disabled = true;
           try {
             await fetchJSON(`/api/tasks/${encodeURIComponent(t.id)}/resume`, { method: "POST" });
-          } catch (err2) {
+          } catch (err) {
             button.disabled = false;
-            if (submitStatus) submitStatus.textContent = `Unable to resume ${t.id}: ${err2.message}`;
+            if (submitStatus) submitStatus.textContent = `Unable to resume ${t.id}: ${err.message}`;
           }
         });
         detailsRow.querySelector(".cancel-task-btn")?.addEventListener("click", async (event) => {
@@ -2221,8 +2221,8 @@ ${escapeHtml(tr.output.node_reply)}</div>
           button.disabled = true;
           try {
             await fetchJSON(`/api/tasks/${encodeURIComponent(t.id)}/cancel`, { method: "POST" });
-          } catch (err2) {
-            if (submitStatus) submitStatus.textContent = `Unable to cancel ${t.id}: ${err2.message}`;
+          } catch (err) {
+            if (submitStatus) submitStatus.textContent = `Unable to cancel ${t.id}: ${err.message}`;
           }
         });
         detailsRow.querySelector(".approve-task-btn")?.addEventListener("click", async (event) => {
@@ -2230,9 +2230,9 @@ ${escapeHtml(tr.output.node_reply)}</div>
           button.disabled = true;
           try {
             await fetchJSON(`/api/tasks/${encodeURIComponent(t.id)}/approve`, { method: "POST" });
-          } catch (err2) {
+          } catch (err) {
             button.disabled = false;
-            if (submitStatus) submitStatus.textContent = `Unable to approve ${t.id}: ${err2.message}`;
+            if (submitStatus) submitStatus.textContent = `Unable to approve ${t.id}: ${err.message}`;
           }
         });
         detailsRow.querySelectorAll("[data-copy-output]").forEach((button) => {
@@ -2328,7 +2328,7 @@ ${escapeHtml(tr.output.node_reply)}</div>
       setTimeout(() => {
         button.textContent = original;
       }, 1200);
-    } catch (err2) {
+    } catch (err) {
       button.textContent = "Copy failed";
     }
   }
@@ -2372,8 +2372,8 @@ ${s.output || s.error || ""}`)
           }
           const models = await fetchJSON(`/api/nodes/${encodeURIComponent(node.id)}/models`);
           return { node, engines, models, refreshed, error: "" };
-        } catch (err2) {
-          return { node, engines: [], models: [], refreshed: false, error: err2.message };
+        } catch (err) {
+          return { node, engines: [], models: [], refreshed: false, error: err.message };
         }
       }));
       let readyCount = 0;
@@ -2403,8 +2403,8 @@ ${s.output || s.error || ""}`)
         readyCount === nodes.length ? "ready" : "attention"
       );
       await refresh();
-    } catch (err2) {
-      setSetupStatus(`Readiness check failed: ${err2.message}`, "error");
+    } catch (err) {
+      setSetupStatus(`Readiness check failed: ${err.message}`, "error");
     } finally {
       if (setupCheckBtn) {
         setupCheckBtn.disabled = false;
@@ -2422,8 +2422,8 @@ ${s.output || s.error || ""}`)
       ]);
       setModelCatalogEntries(modelCatalogEntriesValue);
       renderModelCatalog();
-    } catch (err2) {
-      catalogStatus.textContent = `Could not load model catalog: ${err2.message}`;
+    } catch (err) {
+      catalogStatus.textContent = `Could not load model catalog: ${err.message}`;
       catalogResults.innerHTML = "";
     }
   }
@@ -2458,8 +2458,8 @@ ${s.output || s.error || ""}`)
       if (catalogEngines.some((item) => item.name === currentEngine)) catalogEngineSelect.value = currentEngine;
       catalogStatus.textContent = catalogEngines.length ? `Target: ${nodeId} · ${catalogEngineSelect.value || "Select an engine"}. Installed models are marked usable or disabled for scheduling.` : `No configured engine on ${nodeId} supports model downloads.`;
       renderModelCatalog();
-    } catch (err2) {
-      catalogStatus.textContent = `Could not inspect ${nodeId}: ${err2.message}`;
+    } catch (err) {
+      catalogStatus.textContent = `Could not inspect ${nodeId}: ${err.message}`;
       catalogResults.innerHTML = "";
     }
   }
@@ -2510,8 +2510,8 @@ ${s.output || s.error || ""}`)
       catalogStatus.textContent = `Installed ${model} on ${nodeId} using ${engineName}.`;
       renderModelCatalog();
       await refresh();
-    } catch (err2) {
-      catalogStatus.textContent = `Could not install ${model} on ${nodeId} using ${engineName}: ${err2.message}`;
+    } catch (err) {
+      catalogStatus.textContent = `Could not install ${model} on ${nodeId} using ${engineName}: ${err.message}`;
       button.disabled = false;
       button.textContent = `Retry on ${nodeId} · ${engineName}`;
     }
@@ -3453,10 +3453,10 @@ ${s.output || s.error || ""}`)
       });
       button.textContent = action === "drain" ? "Draining…" : `${action} requested`;
       await refresh();
-    } catch (err2) {
+    } catch (err) {
       button.disabled = false;
       button.textContent = original;
-      window.alert(`Unable to ${action} ${nodeId}: ${err2.message}`);
+      window.alert(`Unable to ${action} ${nodeId}: ${err.message}`);
     }
   }
   function renderSetupNodes(nodes) {
@@ -3525,8 +3525,8 @@ ${s.output || s.error || ""}`)
       const available = await fetchJSON(`/api/nodes/${encodeURIComponent(node.id)}/models`);
       models.innerHTML = available.map((m) => `<option value="${escapeHtml(m.name)}">${escapeHtml(m.name)} · ${escapeHtml(m.engine)}</option>`).join("");
       status2.textContent = available.length ? "Ready" : "No locally served models";
-    } catch (err2) {
-      status2.textContent = "Model discovery failed: " + err2.message;
+    } catch (err) {
+      status2.textContent = "Model discovery failed: " + err.message;
     }
     document.getElementById("node-terminal-input")?.focus();
   }
@@ -3565,12 +3565,12 @@ ${s.output || s.error || ""}`)
       const response = await fetchJSON(`/api/nodes/${encodeURIComponent(terminalNode.id)}/dialogues/${encodeURIComponent(terminalDialogueId)}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content }), signal: terminalAbortController.signal });
       appendTerminalMessage("assistant", response.reply || response.error || "No response");
       status2.textContent = `${response.model || model} · ${response.duration_ms || 0}ms`;
-    } catch (err2) {
-      if (err2.name === "AbortError") {
+    } catch (err) {
+      if (err.name === "AbortError") {
         appendTerminalMessage("assistant", "⚠️ Dialogue turn interrupted.");
         status2.textContent = "Interrupted";
       } else {
-        appendTerminalMessage("assistant", "Error: " + err2.message);
+        appendTerminalMessage("assistant", "Error: " + err.message);
         status2.textContent = "Request failed";
       }
     } finally {
@@ -3584,8 +3584,8 @@ ${s.output || s.error || ""}`)
         await fetchJSON(`/api/nodes/${encodeURIComponent(terminalNode.id)}/dialogues/${encodeURIComponent(terminalDialogueId)}/interrupt`, {
           method: "POST"
         });
-      } catch (err2) {
-        console.error("interrupt node dialogue failed", err2);
+      } catch (err) {
+        console.error("interrupt node dialogue failed", err);
       }
     }
     if (terminalAbortController) {
@@ -3641,8 +3641,8 @@ ${s.output || s.error || ""}`)
       document.getElementById("node-properties-subtitle").textContent = "Edit node properties and persistent startup settings. Startup changes apply after restart.";
       status2.textContent = "";
       form2.elements.namedItem("advertise_addr")?.focus();
-    } catch (err2) {
-      status2.textContent = "Unable to load properties: " + err2.message;
+    } catch (err) {
+      status2.textContent = "Unable to load properties: " + err.message;
     }
   }
   function closeNodeProperties() {
@@ -3697,8 +3697,8 @@ ${s.output || s.error || ""}`)
       status2.textContent = "Saved";
       await refresh();
       setTimeout(closeNodeProperties, 500);
-    } catch (err2) {
-      status2.textContent = "Error: " + err2.message;
+    } catch (err) {
+      status2.textContent = "Error: " + err.message;
     }
   }
   async function refreshNodeModels(nodeId) {
@@ -3708,8 +3708,8 @@ ${s.output || s.error || ""}`)
       await fetchJSON(`/api/nodes/${encodeURIComponent(nodeId)}/models/refresh`, { method: "POST" });
       lastFetchedModels.delete(nodeId);
       await refresh();
-    } catch (err2) {
-      console.error("model refresh failed", err2);
+    } catch (err) {
+      console.error("model refresh failed", err);
       if (button) button.textContent = "Refresh failed";
     }
   }
@@ -3720,9 +3720,9 @@ ${s.output || s.error || ""}`)
       await fetchJSON("/api/nodes/models/refresh", { method: "POST" });
       await refresh();
       refreshAllModelsBtn.textContent = "Rescan complete";
-    } catch (err2) {
+    } catch (err) {
       refreshAllModelsBtn.textContent = "Refresh failed";
-      console.error("all-node model refresh failed", err2);
+      console.error("all-node model refresh failed", err);
     } finally {
       setTimeout(() => {
         refreshAllModelsBtn.disabled = false;
@@ -3817,8 +3817,8 @@ ${s.output || s.error || ""}`)
       lastFetchedModels.set(nodeId, models);
       const node = dashboardState.nodes.find((item) => item.id === nodeId);
       renderModelPanel(nodeId, models, node?.engines || []);
-    } catch (err2) {
-      panel.innerHTML = `<p style="color:var(--bad)">Failed to load models: ${escapeHtml(err2.message)}</p>`;
+    } catch (err) {
+      panel.innerHTML = `<p style="color:var(--bad)">Failed to load models: ${escapeHtml(err.message)}</p>`;
     }
   }
   function renderModelPanel(nodeId, models, engines = []) {
@@ -3891,8 +3891,8 @@ ${s.output || s.error || ""}`)
       if (statusEl) statusEl.textContent = "Saved";
       lastFetchedModels.delete(nodeId);
       refresh();
-    } catch (err2) {
-      if (statusEl) statusEl.textContent = "Error: " + err2.message;
+    } catch (err) {
+      if (statusEl) statusEl.textContent = "Error: " + err.message;
     }
   }
 
@@ -4193,8 +4193,8 @@ ${s.output || s.error || ""}`)
       renderFacts(facts, memoryHistoryPages.facts.hasMore, memoryHistoryPages.facts.loading);
       renderExperiences(experiences, memoryHistoryPages.experiences.hasMore, memoryHistoryPages.experiences.loading);
       renderTranscripts(dialogues, memoryHistoryPages.dialogues.hasMore, memoryHistoryPages.dialogues.loading);
-    } catch (err2) {
-      console.error("memory refresh failed", err2);
+    } catch (err) {
+      console.error("memory refresh failed", err);
     }
   }
   async function fetchMemoryHistoryPage(name, baseURL, reset = false) {
@@ -4240,8 +4240,8 @@ ${s.output || s.error || ""}`)
     if (!state || state.loading || !state.hasMore || !state.nextCursor) return;
     try {
       await fetchMemoryHistoryPage(name, state.url);
-    } catch (err2) {
-      console.error(`loading more ${name} failed`, err2);
+    } catch (err) {
+      console.error(`loading more ${name} failed`, err);
     }
     if (name === "facts") renderFacts(state.items, state.hasMore, state.loading);
     if (name === "experiences") renderExperiences(state.items, state.hasMore, state.loading);
@@ -4395,8 +4395,8 @@ ${s.output || s.error || ""}`)
       factKey.value = "";
       factValue.value = "";
       refreshMemory();
-    } catch (err2) {
-      console.error("failed to save fact", err2);
+    } catch (err) {
+      console.error("failed to save fact", err);
     }
   });
   var memorySearchTimer = null;
@@ -4536,7 +4536,7 @@ ${s.output || s.error || ""}`)
         const total = pending + running + completed + failed + cancelled + unknown;
         const pct = (n) => total === 0 ? 0 : Math.round(n / total * 100);
         const recentHTML = recent.length ? recent.map(
-          (r) => `<div class="row"><span>${r.taskId}/${r.subtaskId} (${r.taskType}) &rarr; ${escapeHtml(r.model)}</span><span class="badge ${r.status}">${r.status}</span></div>`
+          (r) => `<div class="row"><span>${escapeHtml(r.taskId)}/${escapeHtml(r.subtaskId)} (${escapeHtml(r.taskType)}) &rarr; ${escapeHtml(r.model)}</span><span class="badge ${r.status}">${r.status}</span></div>`
         ).join("") : '<p style="color:var(--muted);font-size:0.8rem">No jobs routed yet.</p>';
         card.innerHTML = `
       <h3>${escapeHtml(node.id)} <span class="badge ${node.healthy ? "healthy" : "unhealthy"}">${node.active_tasks} active</span></h3>
@@ -4733,8 +4733,8 @@ ${s.output || s.error || ""}`)
       const tasks = normalizeHistoryPage(taskResponse).items;
       applySnapshot({ nodes, tasks, discovery: peers, build_version: build.version });
       markDashboardSynced();
-    } catch (err2) {
-      console.error(err2);
+    } catch (err) {
+      console.error(err);
     } finally {
       refreshInFlight = false;
     }
@@ -4792,8 +4792,8 @@ ${s.output || s.error || ""}`)
         taskHistoryPage2.hasMore ||= page.has_more;
       }
       taskHistoryPage2.initialized = true;
-    } catch (err2) {
-      console.error("task history refresh failed", err2);
+    } catch (err) {
+      console.error("task history refresh failed", err);
     } finally {
       if (generation === taskHistoryPage2.generation) {
         taskHistoryPage2.loading = false;
@@ -4822,8 +4822,8 @@ ${s.output || s.error || ""}`)
       taskHistoryPage2.items = sortTaskHistory([...updated.values()]);
       taskHistoryPage2.nextCursor = page.next_cursor;
       taskHistoryPage2.hasMore = page.has_more;
-    } catch (err2) {
-      console.error("loading more task history failed", err2);
+    } catch (err) {
+      console.error("loading more task history failed", err);
     } finally {
       if (generation === taskHistoryPage2.generation) {
         taskHistoryPage2.loading = false;
@@ -4865,8 +4865,8 @@ ${s.output || s.error || ""}`)
         } else {
           throw new Error("security status response omitted a recognized discovery authentication mode");
         }
-      } catch (err2) {
-        console.error("local network security status refresh failed", err2);
+      } catch (err) {
+        console.error("local network security status refresh failed", err);
       }
       applySnapshot({
         nodes: dashboardState2.nodes || [],
@@ -4874,8 +4874,8 @@ ${s.output || s.error || ""}`)
         discovery,
         discovery_authentication: discoveryAuthentication
       });
-    } catch (err2) {
-      console.error("local network refresh failed", err2);
+    } catch (err) {
+      console.error("local network refresh failed", err);
     }
   }
   setInterval(() => {
@@ -5359,8 +5359,8 @@ ${s.output || s.error || ""}`)
     try {
       await refreshActiveView();
       markDashboardSynced();
-    } catch (err2) {
-      console.error("refreshing the active view failed", err2);
+    } catch (err) {
+      console.error("refreshing the active view failed", err);
     } finally {
       refreshViewBtn.disabled = false;
       refreshViewBtn.textContent = "↻ Refresh view";

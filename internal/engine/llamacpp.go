@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -156,7 +155,7 @@ func (l *LlamaCPP) fetchProperties(ctx context.Context) (llamaCPPProperties, boo
 	}
 	defer closeutil.Discard(resp.Body)
 	var properties llamaCPPProperties
-	if err := json.NewDecoder(resp.Body).Decode(&properties); err != nil {
+	if err := decodeLimitedJSON(resp.Body, maxInventoryResponseBytes, l.Name(), "get properties", &properties); err != nil {
 		return llamaCPPProperties{}, false, fmt.Errorf("%s decode properties: %w", l.Name(), err)
 	}
 	return properties, true, nil

@@ -15,23 +15,17 @@ type broadcastRoute struct {
 	Broadcast net.IP
 }
 
-// Beacon periodically broadcasts an announcement on the LAN until stop is closed.
+// BeaconWithSecretOnInterfaces periodically broadcasts an announcement on the
+// LAN until stop is closed.
 //
 // Each announcement is sent from a socket bound to every local LAN address.
 // On multi-homed hosts (for example a Hyper-V external switch plus a bridge
 // on the same subnet) an unbound socket lets the OS pick one egress
 // interface for every subnet broadcast, which may not be the one peers can
 // hear. Binding the source address keeps each copy on its own interface.
-func Beacon(get func() Announcement, interval time.Duration, stop <-chan struct{}) {
-	BeaconWithSecret(get, interval, stop, nil)
-}
-
-func BeaconWithSecret(get func() Announcement, interval time.Duration, stop <-chan struct{}, secret []byte) {
-	beaconWithSecret(get, nil, interval, stop, secret)
-}
-
-// BeaconWithSecretOnInterfaces can adapt the existing announcement addresses
-// for each egress interface without changing the serialized wire format.
+//
+// forInterface can adapt the announcement addresses for each egress interface
+// without changing the serialized wire format.
 func BeaconWithSecretOnInterfaces(
 	get func() Announcement,
 	forInterface func(Announcement, net.IP) Announcement,

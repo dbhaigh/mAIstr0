@@ -46,18 +46,7 @@ func (c *nodeClient) VerifyModel(ctx context.Context, address, id string, expect
 		return nil
 	}
 	readProfile := func() (shard.ModelProfile, error) {
-		endpoint := managedEngineURL(address, id, "profile") + fmt.Sprintf("?requested_context=%d", expected.RequestedContext)
-		response, err := c.managedRequest(ctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return shard.ModelProfile{}, err
-		}
-		defer closeutil.Discard(response.Body)
-		if response.StatusCode != http.StatusOK {
-			return shard.ModelProfile{}, managedEngineResponseError(response)
-		}
-		var profile shard.ModelProfile
-		err = json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&profile)
-		return profile, err
+		return c.managedModelProfile(ctx, address, id, expected.RequestedContext)
 	}
 	actual, err := readProfile()
 	if err != nil {
@@ -111,6 +100,24 @@ func (c *nodeClient) VerifyModel(ctx context.Context, address, id string, expect
 		return nil
 	}
 	return fmt.Errorf("saved model %q is no longer available on the head; restore its local GGUF weights or recreate the group through the model-selection wizard", expected.Name)
+}
+
+// managedModelProfile reads the profile of the model a managed engine is
+// configured for, sized for requestedContext. The node reads metadata and
+// file sizes only.
+func (c *nodeClient) managedModelProfile(ctx context.Context, address, id string, requestedContext int) (shard.ModelProfile, error) {
+	endpoint := managedEngineURL(address, id, "profile") + fmt.Sprintf("?requested_context=%d", requestedContext)
+	response, err := c.managedRequest(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return shard.ModelProfile{}, err
+	}
+	defer closeutil.Discard(response.Body)
+	if response.StatusCode != http.StatusOK {
+		return shard.ModelProfile{}, managedEngineResponseError(response)
+	}
+	var profile shard.ModelProfile
+	err = json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&profile)
+	return profile, err
 }
 
 func matchingShardModel(expected, actual shard.ModelProfile) bool {

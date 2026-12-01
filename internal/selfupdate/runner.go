@@ -84,30 +84,10 @@ func (request UpgradeRequest) ValidateSource() error {
 	return nil
 }
 
-// Run stages at most one newer image at a time. Idle is checked only after
-// fencing new work across both roles of the process.
-func Run(ctx context.Context, source func() Source, idle func() bool, shutdown func()) {
-	RunWithControllerHandoff(ctx, source, idle, shutdown, ControllerHandoff{})
-}
-
-func RunWithControllerHandoff(ctx context.Context, source func() Source, idle func() bool, shutdown func(), handoff ControllerHandoff) {
-	RunWithControllerHandoffAndRequests(ctx, source, idle, shutdown, handoff, nil, true)
-}
-
-// RunWithControllerHandoffAndRequests serves explicitly requested upgrades
-// even when automatic peer-update checks are disabled.
-func RunWithControllerHandoffAndRequests(
-	ctx context.Context,
-	source func() Source,
-	idle func() bool,
-	shutdown func(),
-	handoff ControllerHandoff,
-	requests <-chan UpgradeRequest,
-	peerUpdatesEnabled bool,
-) {
-	runUpgradeRequests(ctx, source, idle, shutdown, handoff, requests, peerUpdatesEnabled, false)
-}
-
+// RunWithControllerHandoffAndRequestsAndCentralUpdates stages at most one
+// newer image at a time. Idle is checked only after fencing new work across
+// both roles of the process. Explicitly requested upgrades are served even
+// when automatic peer-update checks are disabled.
 func RunWithControllerHandoffAndRequestsAndCentralUpdates(
 	ctx context.Context,
 	source func() Source,

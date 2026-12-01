@@ -2,7 +2,12 @@
 
 package execution
 
-import "os/exec"
+import (
+	"errors"
+	"os/exec"
+)
+
+var errProcessTreeUnsupported = errors.New("process-tree termination is unavailable")
 
 func processTreeSupported() bool { return false }
 

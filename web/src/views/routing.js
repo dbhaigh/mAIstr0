@@ -59,7 +59,7 @@ export function renderRouting(nodes, tasks) {
     const recentHTML = recent.length
       ? recent
           .map(
-            (r) => `<div class="row"><span>${r.taskId}/${r.subtaskId} (${r.taskType}) &rarr; ${escapeHtml(r.model)}</span><span class="badge ${r.status}">${r.status}</span></div>`
+            (r) => `<div class="row"><span>${escapeHtml(r.taskId)}/${escapeHtml(r.subtaskId)} (${escapeHtml(r.taskType)}) &rarr; ${escapeHtml(r.model)}</span><span class="badge ${r.status}">${r.status}</span></div>`
           )
           .join("")
       : '<p style="color:var(--muted);font-size:0.8rem">No jobs routed yet.</p>';

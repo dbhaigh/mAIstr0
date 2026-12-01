@@ -32,6 +32,13 @@ No real-machine results have been added as part of this checklist.
       For NPUs, test supported operation shapes and distinguish CPU fallback.
 - [ ] Attach sanitized evidence and record limitations. Only then consider
       operator `validated_rpc` opt-in for the exact NPU RPC combination.
+- [ ] If testing on-demand vLLM deployment (`auto_deploy_vllm`), record the
+      model ID and cache layout on every node, the reported profile and
+      revision, the planned node set, the measured GPU memory against the
+      plan's estimate, and the cold-start time against the ten-minute limit.
+      Repeat with one node's download incomplete and record what vLLM does.
+      Verify distributed initialization over the trusted interface and model
+      output, not just HTTP status.
 
 ## NVIDIA GPU
 

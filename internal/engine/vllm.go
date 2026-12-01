@@ -214,7 +214,7 @@ func (v *VLLM) ListModels() ([]Model, error) {
 			Quantization   string  `json:"quantization"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := decodeLimitedJSON(resp.Body, maxInventoryResponseBytes, v.Name(), "list models", &result); err != nil {
 		return nil, err
 	}
 	models := make([]Model, 0, len(result.Data))
@@ -267,7 +267,7 @@ func (v *VLLM) chat(ctx context.Context, model string, messages []ChatMessage, o
 			Message ChatMessage `json:"message"`
 		} `json:"choices"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := decodeLimitedJSON(resp.Body, maxGenerationResponseBytes, v.Name(), "chat", &result); err != nil {
 		return "", err
 	}
 	if len(result.Choices) == 0 {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -277,5 +278,28 @@ func TestAdvertisedRaftAddressUsesNodeHostAndConsensusPort(t *testing.T) {
 	}
 	if _, err := advertisedRaftAddress("https://192.0.2.10:7451", ":7451", ":0"); err == nil {
 		t.Fatal("accepted an ephemeral advertised Raft port")
+	}
+}
+
+func TestSubcommandsAreDispatchedBeforeRuntimeStartup(t *testing.T) {
+	// Each command is given no flags, so it stops at its own argument check
+	// without touching any state. A command that is not dispatched here falls
+	// through to flag parsing and starts the runtime.
+	for _, command := range []string{"sign-release", "sign-update-catalog", "migrate-identity", "create-cluster", "join-cluster"} {
+		t.Run(command, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			handled, exitCode := runSubcommand([]string{command}, &out, &errOut)
+			if !handled {
+				t.Fatalf("%s was not dispatched as a subcommand", command)
+			}
+			if exitCode != 2 || !strings.Contains(errOut.String(), command+" failed: ") {
+				t.Fatalf("%s without arguments: exit code %d, stderr %q", command, exitCode, errOut.String())
+			}
+		})
+	}
+	for _, args := range [][]string{nil, {"--role=node"}, {"controller"}} {
+		if handled, exitCode := runSubcommand(args, io.Discard, io.Discard); handled || exitCode != 0 {
+			t.Fatalf("runSubcommand(%q) = handled %t, exit code %d; want it left to main", args, handled, exitCode)
+		}
 	}
 }

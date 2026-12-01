@@ -63,7 +63,7 @@ func saveMapping(directory string, mapping sessionMapping) error {
 		return ErrSessionMapping
 	}
 	tempPath := temp.Name()
-	defer os.Remove(tempPath)
+	defer func() { _ = os.Remove(tempPath) }()
 	if err := temp.Chmod(0o600); err != nil {
 		_ = temp.Close()
 		return ErrSessionMapping

@@ -2,17 +2,105 @@
 
 ## Unreleased
 
+- Bumped the release version to `0.1.1.21`.
 - Added a built-in external-harness catalog for Claude Code, Codex, OpenCode,
   Gemini CLI, OpenHands, and Hermes. The dashboard now reports discovery,
   availability, execution boundaries, and required environment configuration;
   installed local CLIs are resolved from `PATH` when their operator-approved
   workspace and other non-secret configuration are already present.
-- Added durable per-model shard intents and a reconciler for whole-node reuse,
-  concurrent creation deduplication, managed llama.cpp/vLLM placement, failure
-  repair, and idle deployment eviction. Task, router, OpenAI-compatible, and
-  local-agent paths now share automatic model availability resolution. Shard
-  planning prefers one node and otherwise searches for the smallest fitting
-  node set instead of spreading across every eligible node.
+- Added a shard reconciler shared by task, router, generate,
+  OpenAI-compatible, and agent-session paths. It deduplicates concurrent
+  demand, deploys local GGUF weights across the smallest fitting set of idle
+  nodes, restarts failed deployments in place or plans them again on the
+  remaining nodes, evicts deployments idle for fifteen minutes, and redeploys
+  them on the next request. It manages the deployments it creates and groups
+  created with the new optional `auto_manage` field on `POST /api/shards`
+  (llama.cpp RPC or vLLM); other operator-created groups keep the manual
+  lifecycle. Requests for models that are already served do not invoke it, a
+  request that names a model never starts a download, unknown model names keep
+  their ordinary `503`/`404` and are not recorded, and failed deployments back
+  off (ten seconds to five minutes) instead of being abandoned. Shard planning
+  prefers one node and otherwise selects the smallest fitting node set instead
+  of spreading across every eligible node.
+- Fixed central updates on Linux and macOS: the downloaded release was executed
+  to read its version before it was made executable, so every central update
+  failed there.
+- The shard health sweep no longer waits for a request that is still running
+  on a degraded group. The wait ran on the orchestrator's health loop and
+  delayed offline-node detection and dashboard snapshots for as long as the
+  request lasted.
+- A request still running on a shard group 60 seconds after the group became
+  degraded is now cancelled, so teardown and repair no longer wait for the
+  dispatch timeout (30 minutes by default). Engines are still stopped only
+  after the request returns. A cancelled workflow subtask fails as a retryable
+  `shard_execution_failure`; a cancelled router request receives `503` or an
+  interrupted stream.
+- Resuming a task or approving its result is no longer applied in memory when
+  the change cannot be saved. Previously the task was left `running` with
+  subtasks nobody dispatched, or `synthesizing` with no synthesis running, and
+  the action could not be repeated. A synthesis start that cannot be saved now
+  leaves a resumable failed task.
+- Resuming a task whose subtasks are all complete (after a failed or
+  interrupted synthesis) now returns it to its approval gate or synthesizes
+  the result before responding. Previously it returned to `running` with
+  nothing left to dispatch and never finished.
+- Successful engine responses are now size-limited: 8 MiB for model lists and
+  engine properties and 20 MiB for non-streaming generation and chat results,
+  for Ollama and every OpenAI-compatible engine. A larger response fails the
+  call with a non-retryable upstream error instead of being read into memory.
+  Streaming generation is unchanged.
+- Fixed `maistr0 join-cluster`: the command was dispatched only after the
+  normal runtime had started, so it ran a startup election and started a node
+  first, and on a quorum-enabled node that had not yet joined it exited at the
+  startup check before recording anything. It now runs before flag parsing
+  like `create-cluster`, and a failure exits with code `2` like the other
+  one-shot commands (previously `1`).
+- Node configuration validation now checks `managed_engines` whether or not
+  `engines` is set, and reports a violation once. The check was inside the
+  `engines` loop, so a managed-engine error was missed at validation (and
+  surfaced later, at engine startup) when no external engine was configured,
+  and repeated once per engine otherwise.
+- Added first-time vLLM deployment on demand, off by default. With the new
+  optional orchestrator setting `auto_deploy_vllm`, a request that names a
+  model no group serves deploys it across idle nodes whose managed vLLM
+  engines already hold it in their Hugging Face cache. Nodes report those
+  models in a new optional `managed_vllm_models` status field (model ID,
+  profile, a digest of the files, and whether weights are cached). Only nodes
+  that agree are planned together, each node's profile is read again before
+  planning, the existing planner refusals apply, and nothing is downloaded.
+  Engines configured with `model_path` are not offered. A task that names no
+  model never selects vLLM. Proved against fake vLLM processes only; see
+  `docs/vllm-on-demand-design.md`.
+- Shard planning no longer places a model on a managed vLLM engine that
+  reports a different model, and prefers the engine that reports the requested
+  one. This also applies to operator-created groups on nodes that send the new
+  report; an engine with no report is eligible as before.
+- Added an ordered plan for replicating trust and membership in quorum mode
+  (`docs/quorum-membership-replication-plan.md`). Its first step has failing
+  tests behind the `quorum_replication_pending` build tag; no quorum write
+  path is enabled.
+- A dispatch attempt whose record could not be written is no longer left
+  marked as running. Previously the subtask could not be dispatched again and
+  the attempt was reported as an unknown outcome after a restart, although no
+  request had been sent.
+- Fixed a dashboard error when the cluster model list failed to load, and
+  escaped planner-supplied subtask IDs and task types in the Routing view.
+- Appending to a stored dialogue that can no longer be decoded now returns an
+  error instead of replacing the conversation with only the new turns. Peer
+  chat logs a failure to record a round instead of discarding it.
+- Log records now summarize an error by the types along its wrap chain plus
+  message-free details (operation names, OS error codes, application error
+  kinds, fixed standard-library sentinels) instead of only the outermost type,
+  which was usually `*fmt.wrapError`. Error messages are still never logged.
+- Shard planning for a model that does not fit one node no longer enumerates
+  node subsets. Plans are unchanged; planning a refused 20-node llama.cpp
+  placement drops from about 8 s and 14 GB of allocation to about 50 µs.
+- Raised the required Go toolchain to 1.27.4 for standard-library advisory
+  GO-2026-6859.
+- Added `build/ci-local.ps1` and `build/ci-local.sh`, which run the hosted CI
+  gates locally, including Linux and macOS lint and a Linux test run in WSL.
+- Removed seven unused wrapper functions from `internal/discovery`,
+  `internal/netutil`, and `internal/selfupdate`.
 - Made legacy trust-roster persistence crash-safe by writing owner-restricted
   temporary files, syncing them, replacing atomically, and syncing the
   containing directory on supported platforms. Failed trust additions and
@@ -344,7 +432,7 @@ Review the security migration below before upgrading.
   retaining metadata only.
 - Existing identity and log files are restricted to mode 0600 when reopened on
   POSIX. Windows deployments must enforce directory/file ACLs separately.
-  See [pairing/security migration](./docs/pairing-and-security.md#migration).
+  See [pairing/security migration](./docs/pairing-and-security.md#default-ephemeral-identity-migration).
 
 ### Fixes
 

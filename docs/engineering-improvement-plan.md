@@ -5,9 +5,15 @@ Repository: `dbhaigh/mAIstr0`
 Scope: Current-state assessment of Phases 0–8 and implementation of the
 follow-up publishing, lifecycle, networking, structure, and feedback plan.
 
-See the [phase prompt pack](../improvements.md) for goals and acceptance
-criteria. This assessment records current implementation status; it is not a
-replacement for review or CI.
+> **Historical record.** This assessment describes the repository as of
+> 2026-10-25 (release `0.0.24.2`, Go 1.27.3). For the current toolchain see
+> [go.mod](../go.mod); for open items see [improvements.md](../improvements.md)
+> and the [lean baseline](./lean-baseline.md); for the state of hosted CI see
+> the [2026-11-30 follow-up](./ci-quality-gates.md#2026-11-30-follow-up-hosted-ci-was-failing).
+
+See the [archived phase prompt pack](./archive/improvements-2026-10.md) for
+goals and acceptance criteria. This assessment records the implementation
+status at that date; it is not a replacement for review or CI.
 
 ## Assessment boundaries
 
@@ -206,7 +212,7 @@ The locally implemented [security review and hardening](./security-review.md)
 records authenticated first-contact enrollment, opt-in peer executable updates,
 credential/log privacy, certificate binding, and permission regression coverage.
 See its verification results and the
-[intentional compatibility migration](./pairing-and-security.md#migration).
+[intentional compatibility migration](./pairing-and-security.md#default-ephemeral-identity-migration).
 These working-tree changes have not been committed or merged.
 
 ## Phase dependencies

@@ -269,7 +269,9 @@ func TestTLSStreamLayerDialEnforcesPeerPin(t *testing.T) {
 	}
 	_ = serverLayer.Close()
 	select {
-	case <-acceptResult:
+	case acceptErr := <-acceptResult:
+		// Either outcome is acceptable; the assertion is that Accept returns.
+		_ = acceptErr
 	case <-time.After(2 * time.Second):
 		t.Fatal("server accept did not stop")
 	}

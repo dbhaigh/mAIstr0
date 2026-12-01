@@ -41,31 +41,9 @@ import (
 const startupElectionWindow = 15 * time.Second
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "sign-release" {
-		if err := runSignRelease(os.Args[2:], os.Stdout, os.Stderr); err != nil {
-			fmt.Fprintf(os.Stderr, "sign-release failed: %v\n", err)
-			os.Exit(2)
-		}
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "sign-update-catalog" {
-		if err := runSignUpdateCatalog(os.Args[2:], os.Stdout, os.Stderr); err != nil {
-			fmt.Fprintf(os.Stderr, "sign-update-catalog failed: %v\n", err)
-			os.Exit(2)
-		}
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "migrate-identity" {
-		if err := runMigrateIdentity(os.Args[2:], os.Stdout, os.Stderr); err != nil {
-			fmt.Fprintf(os.Stderr, "migrate-identity failed: %v\n", err)
-			os.Exit(2)
-		}
-		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "create-cluster" {
-		if err := runCreateCluster(os.Args[2:], os.Stdout, os.Stderr); err != nil {
-			fmt.Fprintf(os.Stderr, "create-cluster failed: %v\n", err)
-			os.Exit(2)
+	if handled, exitCode := runSubcommand(os.Args[1:], os.Stdout, os.Stderr); handled {
+		if exitCode != 0 {
+			os.Exit(exitCode)
 		}
 		return
 	}
@@ -666,13 +644,6 @@ func main() {
 				closeOrchestrator()
 			}
 		})
-		os.Exit(0)
-	}
-	if len(os.Args) > 1 && os.Args[1] == "join-cluster" {
-		if err := runJoinCluster(os.Args[2:], os.Stdout, os.Stderr); err != nil {
-			fmt.Fprintf(os.Stderr, "join-cluster failed: %v\n", err)
-			os.Exit(1)
-		}
 		os.Exit(0)
 	}
 	updaterDone := make(chan struct{})

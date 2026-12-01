@@ -130,21 +130,17 @@ type Listener struct {
 	failures  uint64
 }
 
-// Listen starts listening for peer announcements in the background. Any
-// announcement whose ID is in selfIDs is ignored, which matters when a
+// ListenWithSecret starts listening for peer announcements in the background.
+// Any announcement whose ID is in selfIDs is ignored, which matters when a
 // single process runs multiple roles (e.g. --role=both) sharing one socket.
 // It never returns an error for callers that want to keep running without
 // discovery (e.g. port in use); it just logs and leaves the peer set empty.
-func Listen(selfIDs ...string) *Listener {
-	return ListenWithSecret(nil, selfIDs...)
-}
-
 func ListenWithSecret(secret []byte, selfIDs ...string) *Listener {
 	return listenWithSecretOptions(Port, listenerRetryMin, listenerRetryMax, nil, secret, selfIDs...)
 }
 
-// listenAt allows loopback tests to bind an ephemeral address; Listen keeps the
-// production UDP port unchanged.
+// listenAt allows loopback tests to bind an ephemeral address;
+// ListenWithSecret keeps the production UDP port unchanged.
 func listenAt(address string, port int, selfIDs ...string) *Listener {
 	return listenWithOptions(port, listenerRetryMin, listenerRetryMax, func() (net.PacketConn, error) {
 		return listenUDP("udp4", address, false)

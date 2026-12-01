@@ -73,6 +73,23 @@
     "models": {"type": ["array", "null"], "items": {"type": "object", "required": ["name", "engine", "tags"], "properties": {"name": {"type": "string"}, "engine": {"type": "string"}, "tags": {"type": ["array", "null"], "items": {"type": "string"}}, "protocols": {"type": "array", "items": {"type": "string"}}, "size_gb": {"type": "number"}, "context_length": {"type": "integer", "minimum": 0}, "device": {"type": "string", "enum": ["cpu", "gpu", "npu"]}, "quantization": {"type": "string"}}, "additionalProperties": true}},
     "engines": {"type": "array", "items": {"$ref": "engine-status.schema.json"}},
     "supported_shard_models": {"type": "array", "items": {"type": "string"}},
+    "managed_vllm_models": {
+      "type": "array",
+      "description": "The model each managed vLLM engine is configured to serve by Hugging Face model ID, read from the node's cache without loading tensors. Engines configured with a local model_path are not listed.",
+      "items": {
+        "type": "object",
+        "required": ["engine_id", "model", "weights_cached"],
+        "properties": {
+          "engine_id": {"type": "string"},
+          "model": {"type": "string", "description": "Configured model ID, which is also the name vLLM serves."},
+          "revision": {"type": "string", "description": "Digest of config.json and the weight file names and sizes. Nodes are planned together only when it matches."},
+          "profile": {"$ref": "shard-model-profile.schema.json"},
+          "weights_cached": {"type": "boolean"},
+          "error": {"type": "string", "enum": ["model_not_cached", "model_profile_unavailable"], "description": "Fixed reason the model cannot be deployed on demand."}
+        },
+        "additionalProperties": true
+      }
+    },
     "max_layers_it_can_host": {"type": "integer", "minimum": 0},
     "allow_insecure_shard_network": {"type": "boolean"},
     "current_stage_assignments": {"type": "integer", "minimum": 0},

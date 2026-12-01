@@ -105,7 +105,8 @@ Queues elsewhere are not automatically covered by a background group.
 The concrete service-loop owners are:
 
 - [Node runtime](../internal/nodeagent/agent_server.go): beacon, hardware usage,
-  orchestrator resolution/registration, model refresh, upstream SSE
+  orchestrator resolution/registration, model refresh, managed vLLM model
+  report refresh, upstream SSE
   subscription, task-history synchronization, peer-memory synchronization,
   dashboard broadcast, orchestrator-memory synchronization, and heartbeat.
   The orchestrator-link group owns cancellation and joining of these serial

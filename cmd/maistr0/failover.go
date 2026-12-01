@@ -662,19 +662,40 @@ func probeStatusForIdentity(ctx context.Context, client *http.Client, address, e
 func waitForStatusEndpoint(ctx context.Context, client *http.Client, address, expectedID string, run *promotionRun) error {
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
+	stopped := func() error {
+		if run.err != nil {
+			return fmt.Errorf("promoted orchestrator stopped before becoming healthy: %w", run.err)
+		}
+		return errors.New("promoted orchestrator stopped before becoming healthy")
+	}
 	var lastErr error
 	for {
-		if err := probeStatus(ctx, client, address, expectedID); err == nil {
-			return ctx.Err()
-		} else {
-			lastErr = err
-		}
+		// A stopped server takes priority over another probe: a dial to a
+		// filtered port can otherwise hold each attempt for the client timeout.
 		select {
 		case <-run.done:
-			if run.err != nil {
-				return fmt.Errorf("promoted orchestrator stopped before becoming healthy: %w", run.err)
+			return stopped()
+		default:
+		}
+		probeCtx, cancelProbe := context.WithCancel(ctx)
+		probeDone := make(chan struct{})
+		go func() {
+			select {
+			case <-run.done:
+				cancelProbe()
+			case <-probeDone:
 			}
-			return errors.New("promoted orchestrator stopped before becoming healthy")
+		}()
+		err := probeStatus(probeCtx, client, address, expectedID)
+		close(probeDone)
+		cancelProbe()
+		if err == nil {
+			return ctx.Err()
+		}
+		lastErr = err
+		select {
+		case <-run.done:
+			return stopped()
 		case <-ctx.Done():
 			return fmt.Errorf("promoted orchestrator did not become healthy: %w (last probe: %v)", ctx.Err(), lastErr)
 		case <-ticker.C:

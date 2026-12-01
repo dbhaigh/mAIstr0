@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/maistr0/maistr0/internal/cluster"
@@ -39,6 +40,9 @@ func (m *ShardManager) candidates(
 		if !node.Healthy {
 			continue
 		}
+		if len(request.candidateNodeIDs) > 0 && !slices.Contains(request.candidateNodeIDs, node.ID) {
+			continue
+		}
 		if len(pinned) > 0 {
 			if _, ok := pinned[node.ID]; !ok {
 				continue
@@ -49,11 +53,19 @@ func (m *ShardManager) candidates(
 		if err != nil {
 			return nil, nil, fmt.Errorf("list managed engines on node %s: %w", node.ID, err)
 		}
+		servingVLLM, otherVLLM := reportedVLLMEngines(node, request.Model.Name)
 		byKind := make(map[string]supervisor.Status)
 		for _, status := range statuses {
 			kind := strings.ToLower(status.Kind)
 			if kind == "llama-server" && request.HeadNodeID != "" &&
 				(node.ID != request.HeadNodeID || status.ID != request.HeadEngineID) {
+				continue
+			}
+			// A vLLM engine serves the one model it is configured for. Never
+			// place a model on an engine that reports another, and prefer the
+			// engine that reports this one. An engine with no report (an older
+			// node, or a model_path engine) is eligible as before.
+			if kind == "vllm" && (otherVLLM[status.ID] || (servingVLLM != "" && status.ID != servingVLLM)) {
 				continue
 			}
 			if _, exists := byKind[kind]; !exists {
@@ -116,6 +128,27 @@ func (m *ShardManager) candidates(
 		}
 	}
 	return candidates, engineByNode, nil
+}
+
+// reportedVLLMEngines reads a node's managed vLLM model report for model. It
+// returns the engine that reports model, if any, and the engines that report
+// a different one.
+func reportedVLLMEngines(node cluster.NodeStatus, model string) (string, map[string]bool) {
+	serving := ""
+	var other map[string]bool
+	for _, entry := range node.ManagedVLLMModels {
+		if strings.EqualFold(entry.Model, model) {
+			if serving == "" {
+				serving = entry.EngineID
+			}
+			continue
+		}
+		if other == nil {
+			other = make(map[string]bool)
+		}
+		other[entry.EngineID] = true
+	}
+	return serving, other
 }
 
 func managedShardCapabilities(node cluster.NodeStatus, mode shard.Mode) engine.Capabilities {

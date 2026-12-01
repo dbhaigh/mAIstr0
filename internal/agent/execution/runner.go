@@ -421,7 +421,8 @@ func (r *Runner) runProcess(ctx context.Context, args []string, request []byte, 
 		}
 	}
 	if ctx.Err() != nil && terminateErr == nil {
-		terminateErr = tree.Kill()
+		// tree.Close below reports a tree that could not be terminated.
+		_ = tree.Kill()
 	}
 	closeErr := tree.Close()
 	_ = stdinWriter.Close()

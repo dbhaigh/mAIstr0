@@ -45,10 +45,18 @@ type modelPullAttempt struct {
 }
 
 type autoModelProvisioner struct {
-	shards     *ShardManager
+	shards *ShardManager
+	// reconciler, when set, deduplicates and backs off task-driven demand and
+	// tracks the deployments that demand creates.
 	reconciler *ShardReconciler
-	registry   *cluster.Registry
-	client     modelProvisionNodeClient
+	// vllmOnDemand enables first-time vLLM deployment for named requests. It
+	// is set once from configuration before the server runs.
+	vllmOnDemand bool
+	// ggufGate serializes managed GGUF acquisition: concurrent attempts would
+	// otherwise configure heads and workers on the same idle nodes.
+	ggufGate chan struct{}
+	registry *cluster.Registry
+	client   modelProvisionNodeClient
 
 	mu       sync.Mutex
 	inFlight map[string]*modelPullAttempt
@@ -59,66 +67,85 @@ func newAutoModelProvisioner(registry *cluster.Registry, client modelProvisionNo
 		registry: registry,
 		client:   client,
 		inFlight: make(map[string]*modelPullAttempt),
+		ggufGate: make(chan struct{}, 1),
 	}
 }
 
 func (p *autoModelProvisioner) provision(ctx context.Context, subtasks []scheduler.Subtask) error {
-	if p.reconciler != nil {
-		for _, subtask := range subtasks {
-			intent := DefaultShardIntent(subtask)
-			if _, err := p.reconciler.Ensure(ctx, intent); err != nil {
-				return fmt.Errorf("reconcile model for subtask %s: %w", subtask.ID, err)
-			}
-		}
-		return nil
-	}
-	return p.provisionDirect(ctx, subtasks)
-}
-
-func (p *autoModelProvisioner) provisionDirect(ctx context.Context, subtasks []scheduler.Subtask) error {
 	for _, subtask := range subtasks {
-		nodes := p.provisioningNodes()
-		if _, err := scheduler.Assign([]scheduler.Subtask{subtask}, nodes); err == nil {
+		if p.reconciler != nil {
+			if err := p.reconciler.EnsureRequirement(ctx, subtask); err != nil {
+				return err
+			}
 			continue
 		}
-		candidates := modelCandidates(subtask, nodes)
-		triedNodes := make(map[string]bool)
-		var pullErrors []string
-		provisioned := false
-		for _, candidate := range candidates {
-			if triedNodes[candidate.node.ID] {
-				continue
-			}
-			triedNodes[candidate.node.ID] = true
-			if err := p.pull(ctx, candidate.node, candidate.model); err != nil {
-				pullErrors = append(pullErrors, fmt.Sprintf("%s on %s: %v", candidate.model.Name, candidate.node.ID, err))
-				continue
-			}
-			provisioned = true
-			break
+		if _, err := p.provisionRequirement(ctx, subtask); err != nil {
+			return err
 		}
-		if provisioned {
-			continue
-		}
-		var ggufErr error
-		if p.shards != nil {
-			ggufErr = p.provisionGGUF(ctx, subtask)
-			if ggufErr == nil {
-				continue
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-		}
-		if len(candidates) == 0 {
-			return fmt.Errorf("no compatible local or recommended model fits subtask %s (required capabilities: %v); whole-node acquisition failed: no curated Ollama model fits; GGUF recovery: %v", subtask.ID, subtask.RequiredCapabilities, ggufErr)
-		}
-		if len(pullErrors) > 0 {
-			return fmt.Errorf("could not provision a whole-node model for subtask %s: %s; GGUF recovery: %v", subtask.ID, strings.Join(pullErrors, "; "), ggufErr)
-		}
-		return fmt.Errorf("could not provision a model for subtask %s; GGUF recovery: %v", subtask.ID, ggufErr)
 	}
 	return nil
+}
+
+// provisionRequirement makes some model that satisfies subtask schedulable.
+// It prefers models already on disk, then curated downloads, and returns the
+// managed shard group it created, if any.
+func (p *autoModelProvisioner) provisionRequirement(ctx context.Context, subtask scheduler.Subtask) (ShardGroup, error) {
+	nodes := p.provisioningNodes()
+	if _, err := scheduler.Assign([]scheduler.Subtask{subtask}, nodes); err == nil {
+		return ShardGroup{}, nil
+	}
+	var ggufErr error
+	if p.shards != nil {
+		var created ShardGroup
+		created, ggufErr = p.provisionGGUF(ctx, subtask, ggufProvisionOptions{})
+		if ggufErr == nil {
+			return created, nil
+		}
+		if ctx.Err() != nil {
+			return created, ctx.Err()
+		}
+	}
+
+	candidates := modelCandidates(subtask, nodes)
+	if len(candidates) == 0 {
+		return ShardGroup{}, fmt.Errorf("no compatible local or recommended model fits subtask %s (required capabilities: %v); GGUF recovery: %v; no curated Ollama model fits the reported node capabilities", subtask.ID, subtask.RequiredCapabilities, ggufErr)
+	}
+
+	triedNodes := make(map[string]bool)
+	var pullErrors []string
+	for _, candidate := range candidates {
+		if triedNodes[candidate.node.ID] {
+			continue
+		}
+		triedNodes[candidate.node.ID] = true
+		if err := p.pull(ctx, candidate.node, candidate.model); err != nil {
+			pullErrors = append(pullErrors, fmt.Sprintf("%s on %s: %v", candidate.model.Name, candidate.node.ID, err))
+			continue
+		}
+		return ShardGroup{}, nil
+	}
+	return ShardGroup{}, fmt.Errorf("could not provision a model for subtask %s: %s", subtask.ID, strings.Join(pullErrors, "; "))
+}
+
+// provisionLocalModel deploys the named model from weights already present on
+// an idle node: a local GGUF first, then, when enabled, a model that idle
+// nodes' managed vLLM engines report in their cache. It never downloads: a
+// request that merely names a model must not start a multi-gigabyte transfer.
+// errShardModelNotDeployable reports that no idle node holds the model.
+func (p *autoModelProvisioner) provisionLocalModel(ctx context.Context, model string) (ShardGroup, error) {
+	if p.shards == nil {
+		return ShardGroup{}, errShardModelNotDeployable
+	}
+	subtask := scheduler.Subtask{ID: "model-demand", TaskType: "general", PreferredModel: model}
+	group, err := p.provisionGGUF(ctx, subtask, ggufProvisionOptions{exactModel: model})
+	if !errors.Is(err, errShardModelNotDeployable) {
+		return group, err
+	}
+	vllmGroup, vllmErr := p.provisionLocalVLLM(ctx, model)
+	if errors.Is(vllmErr, errShardModelNotDeployable) {
+		return group, err
+	}
+	return vllmGroup, vllmErr
 }
 
 type modelCandidate struct {

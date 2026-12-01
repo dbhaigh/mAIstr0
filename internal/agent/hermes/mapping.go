@@ -55,8 +55,8 @@ func validRunID(value string) bool {
 		return false
 	}
 	for _, char := range value {
-		if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' ||
-			char >= '0' && char <= '9' || char == '_' || char == '-') {
+		alphanumeric := char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9'
+		if !alphanumeric && char != '_' && char != '-' {
 			return false
 		}
 	}
@@ -105,7 +105,7 @@ func saveMapping(directory string, mapping sessionMapping) error {
 		return ErrSessionMapping
 	}
 	tempPath := temp.Name()
-	defer os.Remove(tempPath)
+	defer func() { _ = os.Remove(tempPath) }()
 	if err := temp.Chmod(0o600); err != nil {
 		_ = temp.Close()
 		return ErrSessionMapping

@@ -23,6 +23,7 @@
       "type": "array",
       "items": {"$ref": "sharded-model-config.schema.json"}
     },
+    "auto_deploy_vllm": {"type": "boolean", "default": false, "description": "Lets a request that names a model deploy it for the first time across idle nodes whose managed vLLM engines report that model ID with cached weights. Nothing is downloaded. Off by default: a vLLM load takes whole GPUs and its data plane is not protected by control-plane mutual TLS."},
     "sync_max_bytes": {"type": "integer", "minimum": 1, "maximum": 268435456, "default": 67108864},
     "sync_timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 3600, "default": 600},
     "discovery_enabled": {"type": "boolean"},

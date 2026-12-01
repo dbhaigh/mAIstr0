@@ -30,8 +30,10 @@ cannot fit weights, KV cache, and the reserve together.
   ranges in proportion to free device memory, subject to each device's memory
   limit and safety margin. The planner first selects a single node when that
   node's devices can hold the complete model. If cross-node sharding is
-  required, it searches for the smallest fitting node set before allocating
-  layers proportionally. A non-validated NPU can only be selected as a
+  required, it selects the smallest fitting node set before allocating
+  layers proportionally; among sets of that size it takes the first in node-ID
+  order, so the result does not depend on candidate order. The selection is
+  polynomial in the node count. A non-validated NPU can only be selected as a
   single-device whole-model placement; using an NPU as a layer shard requires
   `Capabilities.ValidatedRPC`. The plan's `RPC` and `TensorSplit` fields are
   the comma-separated values for `--rpc` and `--tensor-split`. Tensor-split

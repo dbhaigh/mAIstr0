@@ -279,6 +279,14 @@ orchestrator's `log_level`.
 The optional `discovery_hmac_secret` setting must match the value on every
 node. If omitted, discovery remains unauthenticated for compatibility.
 
+`auto_deploy_vllm` (default `false`) lets a request that names a model deploy
+it for the first time across idle nodes whose managed vLLM engines report that
+model ID with cached weights. It never downloads. It is off by default because
+a vLLM load takes whole GPUs from other work and its distributed data plane is
+not protected by control-plane mutual TLS; enable it only where
+`trusted_network_interfaces` is configured on the nodes. See
+[first-time vLLM deployment on demand](./vllm-on-demand-design.md).
+
 ### Capacity, timeouts, and synchronization
 
 - `max_concurrent_dispatches` defaults to `16` and limits cluster-wide

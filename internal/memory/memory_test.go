@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"path/filepath"
@@ -9,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	bolt "go.etcd.io/bbolt"
 
 	"github.com/maistr0/maistr0/internal/closeutil"
 )
@@ -536,6 +539,36 @@ func TestDialoguePersistence(t *testing.T) {
 	}
 	if list := s.Dialogues(10); len(list) != 1 {
 		t.Errorf("expected 1 stored dialogue, got %d", len(list))
+	}
+}
+
+func TestAppendDialogueTurnsRefusesToReplaceUnreadableDialogue(t *testing.T) {
+	store, err := Open(filepath.Join(t.TempDir(), "dialogues.db"), "test-owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeutil.Discard(store)
+	db := store.(*boltStore).db
+	damaged := []byte(`{"id":"dialogue","turns":[{"speaker":"user","content":"earlier"`)
+	if err := db.Update(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketDialogues).Put([]byte("dialogue"), damaged)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	err = store.AppendDialogueTurn("dialogue", []string{"user"}, "topic", Turn{Speaker: "user", Content: "later"})
+	if err == nil {
+		t.Fatal("append replaced a dialogue it could not read")
+	}
+	var stored []byte
+	if err := db.View(func(tx *bolt.Tx) error {
+		stored = append([]byte(nil), tx.Bucket(bucketDialogues).Get([]byte("dialogue"))...)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(stored, damaged) {
+		t.Fatalf("stored dialogue changed to %s", stored)
 	}
 }
 

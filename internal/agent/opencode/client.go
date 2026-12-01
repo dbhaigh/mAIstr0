@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/maistr0/maistr0/internal/closeutil"
 )
 
 const (
@@ -151,7 +153,7 @@ func (b *Backend) request(
 	if err != nil {
 		return fmt.Errorf("%w: %s %s: %v", ErrServerUnavailable, method, path, err)
 	}
-	defer response.Body.Close()
+	defer closeutil.Discard(response.Body)
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maximumResponseBytes))
 		if response.StatusCode == http.StatusNotFound {

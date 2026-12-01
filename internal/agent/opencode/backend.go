@@ -1103,9 +1103,5 @@ func cloneSession(session *agent.Session) *agent.Session {
 	return &cloned
 }
 
-func validSessionID(id string) bool {
-	return strings.TrimSpace(id) != "" && len(id) <= 256 && !strings.ContainsRune(id, '\x00')
-}
-
 var _ agent.Backend = (*Backend)(nil)
 var _ agent.SessionRestorer = (*Backend)(nil)

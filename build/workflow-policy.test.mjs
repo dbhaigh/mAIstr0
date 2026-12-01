@@ -37,3 +37,20 @@ test("workflow policy rejects error suppression and privileged PR execution", ()
     }
   }
 });
+
+test("local CI scripts pin the same tool versions as the CI workflow", () => {
+  const ci = workflows.find(({ name }) => name === "ci.yml").text;
+  const pins = [
+    ["golangci-lint", /golangci-lint-action@[\s\S]*?version:\s*(v[\d.]+)/, /golangci-lint@(v[\d.]+)/],
+    ["govulncheck", /govulncheck@(v[\d.]+)/, /govulncheck@(v[\d.]+)/],
+    ["actionlint", /actionlint@(v[\d.]+)/, /actionlint@(v[\d.]+)/],
+  ];
+  for (const script of ["ci-local.sh", "ci-local.ps1"]) {
+    const text = fs.readFileSync(new URL(script, import.meta.url), "utf8");
+    for (const [tool, workflowPattern, scriptPattern] of pins) {
+      const expected = ci.match(workflowPattern)?.[1];
+      assert.ok(expected, `ci.yml: ${tool} version not found`);
+      assert.equal(text.match(scriptPattern)?.[1], expected, `${script}: ${tool} version differs from ci.yml`);
+    }
+  }
+});

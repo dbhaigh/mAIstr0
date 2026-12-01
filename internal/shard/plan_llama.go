@@ -173,36 +173,13 @@ func planMinimumNodeSetLlama(
 		nodeIDs = append(nodeIDs, nodeID)
 	}
 	sort.Strings(nodeIDs)
-	var selected []memoryDevice
-	var selectionFound bool
-	for size := 2; size <= len(nodeIDs) && !selectionFound; size++ {
-		var choose func(int, int)
-		chosen := make([]string, 0, size)
-		choose = func(index, remaining int) {
-			if selectionFound {
-				return
-			}
-			if remaining == 0 {
-				var candidate []memoryDevice
-				for _, nodeID := range chosen {
-					candidate = append(candidate, byNode[nodeID]...)
-				}
-				if _, fits := proportionalLayerAssignments(candidate, model.LayerCount); fits {
-					selected = append([]memoryDevice(nil), candidate...)
-					selectionFound = true
-				}
-				return
-			}
-			for i := index; i <= len(nodeIDs)-remaining; i++ {
-				chosen = append(chosen, nodeIDs[i])
-				choose(i+1, remaining-1)
-				chosen = chosen[:len(chosen)-1]
-			}
-		}
-		choose(0, size)
-	}
-	if !selectionFound {
+	chosen, found := minimumLlamaNodeSet(nodeIDs, byNode, model.LayerCount)
+	if !found {
 		return ShardPlan{}, false
+	}
+	var selected []memoryDevice
+	for _, nodeID := range chosen {
+		selected = append(selected, byNode[nodeID]...)
 	}
 	assignments, fits := proportionalLayerAssignments(selected, model.LayerCount)
 	if !fits {
@@ -219,6 +196,63 @@ func planMinimumNodeSetLlama(
 		"selected the smallest fitting set of %d node(s); additional eligible nodes were not needed", len(plan.Nodes),
 	))
 	return plan, true
+}
+
+// minimumLlamaNodeSet returns the fewest nodes (at least two) whose devices
+// can together hold layerCount layers. Among sets of that size it returns the
+// first in node-ID order, so a plan does not depend on candidate input order.
+//
+// A device set fits exactly when its per-device layer capacities sum to
+// layerCount, so the smallest size comes from the largest capacities and each
+// member is fixed by checking whether the largest remaining capacities can
+// still complete the set. That is polynomial; enumerating subsets is not.
+func minimumLlamaNodeSet(nodeIDs []string, byNode map[string][]memoryDevice, layerCount int) ([]string, bool) {
+	capacity := make([]int, len(nodeIDs))
+	for i, nodeID := range nodeIDs {
+		for _, device := range byNode[nodeID] {
+			// Capping keeps the sums far from overflow.
+			capacity[i] = min(layerCount, capacity[i]+device.maxLayers)
+		}
+	}
+	// largest returns the sum of the count largest values.
+	largest := func(values []int, count int) int {
+		sorted := append([]int(nil), values...)
+		sort.Sort(sort.Reverse(sort.IntSlice(sorted)))
+		total := 0
+		for _, value := range sorted[:min(count, len(sorted))] {
+			total += value
+		}
+		return total
+	}
+	size := 0
+	for candidate := 2; candidate <= len(nodeIDs); candidate++ {
+		if largest(capacity, candidate) >= layerCount {
+			size = candidate
+			break
+		}
+	}
+	if size == 0 {
+		return nil, false
+	}
+	chosen := make([]string, 0, size)
+	held, next := 0, 0
+	for len(chosen) < size {
+		remaining := size - len(chosen) - 1
+		picked := false
+		for i := next; i+remaining < len(nodeIDs); i++ {
+			if held+capacity[i]+largest(capacity[i+1:], remaining) >= layerCount {
+				chosen = append(chosen, nodeIDs[i])
+				held += capacity[i]
+				next = i + 1
+				picked = true
+				break
+			}
+		}
+		if !picked {
+			return nil, false
+		}
+	}
+	return chosen, true
 }
 
 func planWholeNodeLlama(

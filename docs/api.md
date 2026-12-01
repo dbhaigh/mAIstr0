@@ -41,7 +41,7 @@ new joins and re-pairs; it does not revoke existing trust.
 Public engine endpoints omit URL userinfo/query/fragment and sanitize inventory
 errors. Saving an unchanged redacted endpoint preserves its existing credentials;
 change credentials in protected configuration. Existing trust files need no
-conversion. See [migration](./pairing-and-security.md#migration).
+conversion. See [migration](./pairing-and-security.md#default-ephemeral-identity-migration).
 
 ## Peer executable distribution and shard membership
 
@@ -118,20 +118,45 @@ orchestrator, just like installation.
 
 ## Compatible model acquisition
 
-Task, `/router`, OpenAI-compatible generation, and the local agent providers
-share a per-model shard-intent reconciler. When a requested model is not ready,
-the reconciler reuses a compatible deployment or serializes one creation
-attempt for concurrent callers. It first prefers a whole-node model on a
-node that can fit it, then attempts local GGUF loading and curated Hugging
-Face downloads for a minimum-node shard placement.
+Tasks, `/router`, `/api/generate`, the OpenAI-compatible routes, and local
+agent sessions share one shard reconciler. It acts only when a request cannot
+be placed, so requests for models that are already served pay nothing for it.
+
+- **A task with no eligible model** first uses any model that already
+  satisfies it. Otherwise the reconciler loads a compatible local GGUF, then a
+  curated Hugging Face GGUF, across the smallest fitting set of idle nodes
+  (one node when the model fits), and finally tries a curated Ollama pull.
+  Concurrent tasks with the same requirement share one attempt.
+- **A request that names a model** (`/router`, `/api/generate`, a session's
+  coordinator model) deploys that model only from weights already on an idle
+  node, or by restarting or redeploying a deployment the reconciler manages.
+  A named request never starts a download. An unknown name keeps the ordinary
+  response (`503` from the router, `404` from `/api/generate`) and is not
+  recorded.
+
 Only idle nodes with sufficient known GPU memory are eligible; active groups
-and operator-configured heads are preserved. Successful acquisition starts a
-managed shard group visible in **Shard groups**, then retries assignment
-against the refreshed inventory. Failed desired deployments are reconciled
-with bounded retries, and unused automatic groups are drained and evicted by
-their idle policy. Operator-created groups are protected from automatic idle
-eviction. Use the normal Stop/Start/Delete controls for manual intervention.
-Downloaded weights remain cached when a group is deleted.
+and operator-configured heads are preserved. A successful deployment is a
+managed shard group visible in **Shard groups**.
+
+The reconciler manages the deployments it creates, plus any group created with
+`"auto_manage": true` on `POST /api/shards` (llama.cpp RPC or vLLM). For those
+it restarts a failed group in place, plans it again on the remaining nodes if
+that placement is lost, evicts it after fifteen minutes without a request, and
+redeploys it when the model is next requested. A failed attempt backs off from
+ten seconds up to five minutes and is never abandoned permanently; the `503`
+names the cause and the retry delay. Groups created without `auto_manage` keep
+the manual lifecycle, and a group an operator stops is never restarted
+automatically. Deleting a group also stops its management. Downloaded weights
+remain cached when a group is deleted.
+
+First-time automatic deployment is llama.cpp GGUF only by default. A vLLM
+model is then deployed automatically only after an operator has created its
+group once with `auto_manage`. Setting `"auto_deploy_vllm": true` in the
+orchestrator configuration also lets a request that names a model deploy it
+for the first time across idle nodes whose managed vLLM engines report that
+model ID with weights already in their Hugging Face cache. Nothing is
+downloaded, and a task that names no model never selects vLLM. See
+[first-time vLLM deployment on demand](./vllm-on-demand-design.md).
 Update both the orchestrator and any nodes that should download GGUFs.
 
 For manual acquisition, install the managed runtime first, then submit:
@@ -202,6 +227,11 @@ The existing SSE compression behavior is unchanged.
 - `GET /api/tasks/{id}/dependencies` returns the workflow graph.
 - `POST /api/tasks/{id}/cancel` cancels work.
 - `POST /api/tasks/{id}/approve` resumes a task waiting for human approval.
+- `POST /api/tasks/{id}/resume` returns a failed or cancelled resumable task to
+  `running` and dispatches its unfinished subtasks. When every subtask is
+  already complete (a failed or interrupted synthesis), there is nothing to
+  dispatch: the task returns to `awaiting_approval` if it requires approval,
+  and is otherwise synthesized before the response.
 - `GET /api/status` reports service and persistence health. When a discovery
   listener is present, `X-Maistr0-Discovery-Listener` reports `bound` or
   `unbound`, and `X-Maistr0-Discovery-Listener-Failures` reports its bind/read
@@ -431,7 +461,10 @@ or `GET /api/shards/{id}` for the plan, rationale, members, and state.
 
 Requests within a group are serialized. Member/process loss first produces `degraded`;
 the next health sweep tears down the group and marks it `failed`. Neither
-state accepts inference. Rebuild by creating a new group with the same model
+state accepts inference. A request already running when the group degrades
+may finish; after 60 seconds it is cancelled so the group can be torn down
+(see [sharding troubleshooting](./sharding-troubleshooting.md#group-becomes-degraded-then-failed)).
+Rebuild by creating a new group with the same model
 name after fixing the cause; a failed group may remain for diagnosis.
 `DELETE /api/shards/{id}` stops the head before workers and removes the record.
 Restart recovery verifies every member before restoring readiness.

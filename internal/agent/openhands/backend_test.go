@@ -152,7 +152,7 @@ func (f *fakeOpenHandsServer) serveSocket(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		return
 	}
-	defer conn.CloseNow()
+	defer func() { _ = conn.CloseNow() }()
 	authCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	_, data, err := conn.Read(authCtx)

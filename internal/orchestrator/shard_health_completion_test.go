@@ -94,3 +94,110 @@ func TestShardHealthFailureBecomesObservableWithOperationReleased(t *testing.T) 
 		})
 	}
 }
+
+func TestShardHealthSweepDoesNotWaitForAnInFlightRequest(t *testing.T) {
+	manager, _, engines, _, _ := newTestShardManager(t, "")
+	group, err := manager.Create(context.Background(), testShardRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := manager.AcquireRequest(context.Background(), group.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	engines.setState("https://node-2:7451", "rpc-2", "failed")
+	if err := manager.CheckHealth(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	engines.mu.Lock()
+	eventsBefore := len(engines.events)
+	engines.mu.Unlock()
+
+	// The sweep runs on the orchestrator's health loop, which also detects
+	// offline nodes and publishes snapshots, so it must return while a request
+	// is still using the degraded group.
+	done := make(chan error, 1)
+	go func() { done <- manager.CheckHealth(context.Background()) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("health sweep blocked behind an in-flight request")
+	}
+	current, _ := manager.Get(group.ID)
+	engines.mu.Lock()
+	eventsAfter := len(engines.events)
+	engines.mu.Unlock()
+	if current.State != ShardGroupDegraded || eventsAfter != eventsBefore {
+		t.Fatalf("state = %s, engine operations = %d; want degraded with engines left running for the request",
+			current.State, eventsAfter-eventsBefore)
+	}
+
+	release()
+	if err := manager.CheckHealth(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if current, _ := manager.Get(group.ID); current.State != ShardGroupFailed {
+		t.Fatalf("state after the request finished = %s, want failed", current.State)
+	}
+}
+
+func TestDegradedShardGroupCancelsItsRequestAfterTheGracePeriod(t *testing.T) {
+	manager, _, engines, _, _ := newTestShardManager(t, "")
+	group, err := manager.Create(context.Background(), testShardRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	requestCtx, release, err := manager.AcquireRequestContext(context.Background(), group.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	engines.setState("https://node-2:7451", "rpc-2", "failed")
+	if err := manager.CheckHealth(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	engines.mu.Lock()
+	eventsBefore := len(engines.events)
+	engines.mu.Unlock()
+
+	// Within the grace period the request is left to finish.
+	if err := manager.CheckHealth(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if current, _ := manager.Get(group.ID); current.State != ShardGroupDegraded || requestCtx.Err() != nil {
+		t.Fatalf("within the grace period: state = %s, request error = %v; want degraded with the request running",
+			current.State, requestCtx.Err())
+	}
+
+	manager.mu.Lock()
+	manager.degradedSince[group.ID] = time.Now().Add(-shardDegradedRequestGrace)
+	manager.mu.Unlock()
+	if err := manager.CheckHealth(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if cause := context.Cause(requestCtx); !errors.Is(cause, errShardGroupDegraded) {
+		t.Fatalf("request cancellation cause after the grace period = %v, want errShardGroupDegraded", cause)
+	}
+	// Cancelling does not tear the group down: engines stay up until the
+	// request has released its slot.
+	current, _ := manager.Get(group.ID)
+	engines.mu.Lock()
+	eventsAfter := len(engines.events)
+	engines.mu.Unlock()
+	if current.State != ShardGroupDegraded || eventsAfter != eventsBefore {
+		t.Fatalf("state = %s, engine operations = %d; want degraded with engines running until the slot is released",
+			current.State, eventsAfter-eventsBefore)
+	}
+
+	release()
+	if err := manager.CheckHealth(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if current, _ := manager.Get(group.ID); current.State != ShardGroupFailed {
+		t.Fatalf("state after the request returned = %s, want failed", current.State)
+	}
+}

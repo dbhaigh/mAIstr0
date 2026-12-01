@@ -299,7 +299,11 @@ func TestExternalHarnessCatalogIsBuiltIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer srv.Close()
+	defer func() {
+		if err := srv.Close(); err != nil {
+			t.Errorf("close orchestrator: %v", err)
+		}
+	}()
 
 	response := httptest.NewRecorder()
 	srv.Mux().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/agent/backend", nil))

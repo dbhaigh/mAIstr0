@@ -13,6 +13,8 @@ import (
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/peeridentity"
+
+	"github.com/maistr0/maistr0/internal/closeutil"
 )
 
 func serveNodeHandlerRequest(srv *Server, method, path, body string) *httptest.ResponseRecorder {
@@ -92,7 +94,7 @@ func TestRemoteRegistrationRequiresMatchingClientIdentity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer response.Body.Close()
+		defer closeutil.Discard(response.Body)
 		return response.StatusCode
 	}
 

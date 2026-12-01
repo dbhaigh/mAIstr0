@@ -23,12 +23,14 @@ guides below.
 
 - [Architecture](./architecture.md), [LAN election](./lan-election.md), and
   [distributed guarantees](./distributed-guarantees.md)
-- [Consensus migration](./consensus-migration.md)
+- [Consensus migration](./consensus-migration.md) and the
+  [plan for replicating trust and membership](./quorum-membership-replication-plan.md)
 - [Concurrency and resource ownership](./concurrency-ownership.md)
 - [Task routing and decomposition quality](./routing-evaluation.md),
   [scheduler evaluation](./scheduler-evaluation.md), and
   [shard planner](./shard-planner.md)
 - [Distributed model parallelism](./distributed-model-parallelism.md)
+- [First-time vLLM deployment on demand](./vllm-on-demand-design.md)
 - [Hardware validation](./hardware-validation.md)
 - [Development and validation](./development.md)
 - [Test health and determinism](./test-health.md)

@@ -22,6 +22,7 @@ import (
 	"github.com/maistr0/maistr0/internal/hardware"
 	"github.com/maistr0/maistr0/internal/memory"
 	"github.com/maistr0/maistr0/internal/scheduler"
+	"github.com/maistr0/maistr0/internal/shard"
 	"github.com/maistr0/maistr0/internal/taskmgr"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -188,6 +189,7 @@ func TestRepresentativeValuesValidateAgainstJSONSchemas(t *testing.T) {
 	}}
 	orchestratorConfig := config.DefaultOrchestratorConfig()
 	orchestratorConfig.UpdateManifestURL = "https://updates.example.test/latest.json"
+	orchestratorConfig.AutoDeployVLLM = true
 	nodeStatus := cluster.NodeStatus{
 		ID: "worker-1", Version: "1.0.0", Address: "https://worker-1",
 		ControlAddress: "https://worker-1:7453", Draining: true,
@@ -198,6 +200,13 @@ func TestRepresentativeValuesValidateAgainstJSONSchemas(t *testing.T) {
 		Hardware:             hardware.Info{OS: "linux", Arch: "amd64", CPUCores: 8, TotalRAMMB: 16384, Score: 10},
 		Models:               []engine.Model{{Name: "general", Engine: "simulated", Tags: []string{}}},
 		SupportedShardModels: []string{"large-model"}, MaxLayersItCanHost: 16,
+		ManagedVLLMModels: []cluster.ManagedVLLMModel{
+			{EngineID: "vllm", Model: "org/model", Revision: "sha256:0123", WeightsCached: true, Profile: &shard.ModelProfile{
+				Name: "org/model", Architecture: "llama", LayerCount: 32, HiddenSize: 4096, KVHeads: 8, HeadDim: 128,
+				Quantization: "BF16", FileSizeBytes: 16_000_000_000, RequestedContext: 32768,
+			}},
+			{EngineID: "vllm-uncached", Model: "org/other", Error: "model_not_cached"},
+		},
 		CurrentStageAssignments: 1, FastScore: 1, LastSeen: now, Healthy: true,
 		GPUHistory:    []hardware.GPUUsageSample{{Timestamp: now, Available: true, Utilization: 40}},
 		NPUHistory:    []hardware.NPUUsageSample{{Timestamp: now, Available: false}},

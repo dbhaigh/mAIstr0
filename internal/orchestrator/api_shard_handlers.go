@@ -131,11 +131,11 @@ func (s *Server) handleCreateShardGroup(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
-	if s.shardIntents != nil {
-		if err := s.shardIntents.RememberGroup(group, true); err != nil {
+	if request.AutoManage && s.shardIntents != nil {
+		if err := s.shardIntents.Manage(group); err != nil {
 			deleteErr := s.shards.Delete(r.Context(), group.ID)
 			writeError(w, apperr.InternalError(errors.Join(
-				fmt.Errorf("persist manual shard intent: %w", err),
+				fmt.Errorf("persist shard intent: %w", err),
 				deleteErr,
 			)))
 			return

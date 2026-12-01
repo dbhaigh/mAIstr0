@@ -333,6 +333,15 @@ func (m *Manager) completeSubtaskLocked(t *Task, subtaskID, output string, taskE
 	t.UpdatedAt = time.Now()
 	signalChanged(t)
 	_, persistErr := m.persistTaskAndCheckpointLocked(t)
+	if persistErr != nil && finalize != nil {
+		// finishSubtaskCompletion does not run the finalizer after a failed
+		// write, so a task left synthesizing would never finish. The completed
+		// outputs stay in memory and resuming the task synthesizes them.
+		t.Status = StatusFailed
+		t.Error = "result synthesis did not start: task state could not be saved"
+		t.Resumable = true
+		signalChanged(t)
+	}
 	return subtaskCompletion{
 		finalize: finalize, snapshot: snapshot, taskCtx: t.ctx, persistErr: persistErr,
 	}, nil
@@ -356,24 +365,29 @@ func (m *Manager) ApproveChecked(taskID string) error {
 		m.unlockTaskForUpdate(t)
 		return fmt.Errorf("taskmgr: task %s: %w", taskID, ErrNotAwaitingApproval)
 	}
+	previous := cloneTask(t)
 	finalize := m.finalizer
 	if finalize == nil {
 		t.Status = StatusCompleted
 		t.Resumable = false
-		t.UpdatedAt = time.Now()
-		signalChanged(t)
-		_, err := m.persistTaskAndCheckpointLocked(t)
-		m.unlockTaskForUpdate(t)
-		return err
+	} else {
+		t.Status = StatusSynthesis
 	}
-	t.Status = StatusSynthesis
 	t.UpdatedAt = time.Now()
 	signalChanged(t)
 	taskCtx := t.ctx
-	_, persistErr := m.persistTaskAndCheckpointLocked(t)
+	if _, err := m.persistTaskAndCheckpointLocked(t); err != nil {
+		// The caller reports the approval as failed and synthesis does not
+		// start, so the gate stays closed for another attempt. The task lock
+		// is still held.
+		restoreTaskOutcome(t, previous)
+		signalChanged(t)
+		m.unlockTaskForUpdate(t)
+		return err
+	}
 	snapshot := cloneTask(t)
 	m.unlockTaskForUpdate(t)
-	return m.finishSynthesis(taskID, taskCtx, snapshot, finalize, persistErr)
+	return m.finishSynthesis(taskID, taskCtx, snapshot, finalize, nil)
 }
 
 func (m *Manager) finishSynthesis(taskID string, taskCtx context.Context, snapshot *Task, finalize Finalizer, persistErr error) error {
@@ -434,6 +448,14 @@ func (m *Manager) saveTaskAndCheckpointLocked(task *Task) (*Checkpoint, error) {
 
 // persistLocked snapshots under the manager lock, then releases it for BoltDB
 // I/O. Writers hold persistGate and the task's persistMu to preserve ordering.
+//
+// A failed write normally leaves memory ahead of the store and the next write
+// catches up: subtask start, reassignment, a finished attempt, cancellation,
+// and terminal completion all behave this way. Only transitions that the
+// caller abandons on error are undone, because nothing would move the task
+// afterwards: beginning a dispatch attempt, resuming, and approving. A
+// synthesis start that cannot be saved becomes a resumable failure, and a
+// completed dispatch result that cannot be saved becomes an unknown outcome.
 func (m *Manager) persistLocked(task *Task) error {
 	task.Origin = m.syncOrigin
 	task.Sequence = m.nextSyncSequenceLocked(task.Origin)

@@ -220,6 +220,7 @@ func (a *Agent) run(ctx context.Context) error {
 	a.orchestratorLink.background.Go(a.telemetryComponent.hardwareUsageLoopContext)
 	a.orchestratorLink.background.Go(a.orchestratorLink.resolveOrchestratorAndRegister)
 	a.orchestratorLink.background.Go(a.engineComponent.modelRefreshLoopContext)
+	a.orchestratorLink.background.Go(a.vllmModelReport.refreshLoopContext)
 	a.orchestratorLink.background.Go(a.orchestratorLink.peerPollLoop)
 	a.orchestratorLink.background.Go(a.orchestratorLink.sseSubscribeLoop)
 	a.orchestratorLink.background.Go(a.orchestratorLink.syncer.taskHistorySyncLoop)

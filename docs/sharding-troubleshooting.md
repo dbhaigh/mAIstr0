@@ -59,18 +59,38 @@
 
 Health sweeps run every five seconds. A lost managed process or unavailable
 member first marks the group `degraded`; the next sweep stops the head and
-remaining workers and marks it `failed`. The shard-intent reconciler then
-attempts a bounded repair or replacement placement for desired deployments,
-with fresh telemetry and per-model deduplication. All inference is refused
-while the replacement is not ready. Node heartbeats alone do not prove managed
-processes are healthy. Automatic process restart/backoff can race with health
+remaining workers and marks it `failed`. A request already running on the
+group is allowed to finish first: the sweep does not wait for it, and the
+group stays `degraded` until a later sweep finds it idle. A request that is
+still running 60 seconds after the group became degraded is cancelled, so
+teardown and repair are not delayed until `dispatch_timeout_seconds`; the
+engines are still stopped only after the request has returned. A cancelled
+workflow subtask fails as a retryable `shard_execution_failure`, the same as a
+broken generation stream, and is not an unknown outcome: shard generation is
+inference only. A cancelled router request receives `503` if no content had
+been sent, or an interrupted stream otherwise. All inference for the model is refused
+while no group is ready. Node heartbeats alone do not prove managed processes
+are healthy. Automatic process restart/backoff can race with health
 observation; do not assume the five-second sweep is a guaranteed
 outage-detection deadline.
 
-Inspect the intent and group failure reasons if repair stops. Fix the
-underlying failure and verify fresh node telemetry; the reconciler retries
-desired deployments, or an operator can create a replacement with the same
-model name. The router selects the ready replacement over failed history.
+What happens next depends on who owns the group:
+
+- A group the reconciler manages (created automatically for demand, or created
+  with `"auto_manage": true`) is restarted in place on its original nodes. If
+  those nodes can no longer run it, the reconciler deletes the failed record
+  and plans the model again on the nodes that remain, which gives the
+  replacement a new group ID. Attempts back off from ten seconds to five
+  minutes and continue until one succeeds, the group goes idle for fifteen
+  minutes (it is then evicted and redeployed on the next request), or an
+  operator deletes it.
+- Any other group stays `failed` until an operator starts it, or creates a
+  replacement with the same model name. The router selects the ready
+  replacement over failed history.
+
+A `503` from the router for a managed model names the last deployment error
+and the remaining backoff. Fix the underlying failure and verify fresh node
+telemetry; the next request after the backoff retries.
 Delete obsolete records only after recording diagnostics. If teardown fails,
 inspect the reported error and remaining PIDs before retrying deletion; do
 not kill processes by executable name.
@@ -90,14 +110,15 @@ and rebuild without GPUs. It cannot diagnose real tensor/backend failures.
 
 ## Automatic task-model acquisition
 
-When a task or direct compatible request has no ready model, the per-model
-intent reconciler first prefers a fitting whole-node Ollama model. If that does
-not work, managed llama.cpp recovery considers locally available GGUFs and the
-curated public Hugging Face GGUF recommendations. For GGUF recovery, available
-device memory is planned across the smallest fitting set of idle cluster nodes,
-including the per-device safety margin and KV cache; the model need not fit on
-one node. Existing deployments are reused and concurrent demand is deduplicated.
-The selected
+When a task has no eligible model, managed llama.cpp recovery considers
+locally available GGUFs and then the curated public Hugging Face GGUF
+recommendations; a curated Ollama pull is the last resort. For GGUF recovery,
+available device memory is planned across the smallest fitting set of idle
+cluster nodes, including the per-device safety margin and KV cache; the model
+need not fit on one node. Concurrent tasks with the same requirement share one
+attempt, and a failed attempt is retried after a backoff of ten seconds to five
+minutes rather than on every task. A request that names a model never
+downloads: it deploys only weights already present on an idle node. The selected
 cluster must have the managed RPC runtime and an authenticated relay on every
 planned worker. The orchestrator may install its official managed worker on
 idle nodes to make them candidates. Active tasks and shard groups are not

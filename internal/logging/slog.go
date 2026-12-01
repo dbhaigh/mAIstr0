@@ -2,7 +2,6 @@ package logging
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -130,17 +129,6 @@ func safeFormat(format string, args []any) (string, []string) {
 		}
 	}
 	return fmt.Sprintf(format, safeArgs...), errorTypes
-}
-
-func safeErrorType(err error) string {
-	switch {
-	case errors.Is(err, context.Canceled):
-		return "context_canceled"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "deadline_exceeded"
-	default:
-		return fmt.Sprintf("%T", err)
-	}
 }
 
 func redactURLSecrets(value string) string {

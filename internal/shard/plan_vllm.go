@@ -256,76 +256,97 @@ func wholeModelVLLMNode(
 	return eligibleNode{}, false
 }
 
+// minimumVLLMNodeSet returns the fewest homogeneous nodes (at least two) that
+// can each hold their pipeline share of the model. Among sets of that size it
+// returns the first in node-ID order.
+//
+// Whether a node fits depends only on the set size, and homogeneity partitions
+// nodes into classes, so the first set of a given size is the first size
+// fitting members of the earliest class that has that many.
 func minimumVLLMNodeSet(
 	nodes []eligibleNode,
 	model ModelProfile,
 	weightsBytes, kvBytes, marginBytes uint64,
 ) ([]eligibleNode, bool) {
 	sort.Slice(nodes, func(i, j int) bool { return nodes[i].node.ID < nodes[j].node.ID })
-	var found []eligibleNode
+	classes := make([]string, len(nodes))
+	for i, candidate := range nodes {
+		classes[i] = vllmHomogeneityClass(candidate)
+	}
 	for size := 2; size <= len(nodes) && size <= model.LayerCount; size++ {
-		chosen := make([]eligibleNode, 0, size)
-		var choose func(int, int)
-		choose = func(index, remaining int) {
-			if len(found) > 0 {
-				return
+		members := make(map[string][]eligibleNode)
+		var order []string
+		for i, candidate := range nodes {
+			class := classes[i]
+			if class == "" || len(members[class]) == size ||
+				!vllmNodeFitsPipelineShare(candidate, size, model, weightsBytes, kvBytes, marginBytes) {
+				continue
 			}
-			if remaining == 0 {
-				if homogeneityViolation(chosen) == "" &&
-					vllmPipelineSubsetFits(chosen, model, weightsBytes, kvBytes, marginBytes) {
-					found = append([]eligibleNode(nil), chosen...)
-				}
-				return
+			if len(members[class]) == 0 {
+				order = append(order, class)
 			}
-			for i := index; i <= len(nodes)-remaining; i++ {
-				chosen = append(chosen, nodes[i])
-				choose(i+1, remaining-1)
-				chosen = chosen[:len(chosen)-1]
-			}
+			members[class] = append(members[class], candidate)
 		}
-		choose(0, size)
-		if len(found) > 0 {
-			return found, true
+		for _, class := range order {
+			if len(members[class]) == size {
+				return members[class], true
+			}
 		}
 	}
 	return nil, false
 }
 
-func vllmPipelineSubsetFits(
-	nodes []eligibleNode,
+// vllmHomogeneityClass identifies the nodes a node can be combined with under
+// homogeneityViolation. It is empty for a node whose own GPUs differ, which
+// can never join a multi-node set.
+func vllmHomogeneityClass(candidate eligibleNode) string {
+	if len(candidate.devices) == 0 {
+		return ""
+	}
+	signature := deviceSignature(candidate.devices[0])
+	for _, device := range candidate.devices[1:] {
+		if deviceSignature(device) != signature {
+			return ""
+		}
+	}
+	return fmt.Sprintf("%d|%s", len(candidate.devices), signature)
+}
+
+// vllmNodeFitsPipelineShare reports whether every GPU on the node can hold its
+// part of the largest layer range in a pipeline of the given number of nodes.
+func vllmNodeFitsPipelineShare(
+	candidate eligibleNode,
+	partitions int,
 	model ModelProfile,
 	weightsBytes, kvBytes, marginBytes uint64,
 ) bool {
-	_, maxLayers := layerRange(model.LayerCount, len(nodes), 0)
+	_, maxLayers := layerRange(model.LayerCount, partitions, 0)
 	weights, weightErr := multiplyDivideCeil(weightsBytes, uint64(maxLayers), uint64(model.LayerCount))
 	kv, kvErr := multiplyDivideCeil(kvBytes, uint64(maxLayers), uint64(model.LayerCount))
 	if weightErr != nil || kvErr != nil {
 		return false
 	}
-	for _, candidate := range nodes {
-		deviceCount := uint64(len(candidate.devices))
-		deviceWeights, err := multiplyDivideCeil(weights, 1, deviceCount)
-		if err != nil {
+	deviceCount := uint64(len(candidate.devices))
+	deviceWeights, err := multiplyDivideCeil(weights, 1, deviceCount)
+	if err != nil {
+		return false
+	}
+	deviceKV, err := multiplyDivideCeil(kv, 1, deviceCount)
+	if err != nil {
+		return false
+	}
+	required, ok := addThree(deviceWeights, deviceKV, marginBytes)
+	if !ok {
+		return false
+	}
+	for _, device := range candidate.devices {
+		free, valid := mbToBytes(device.FreeMemoryMB)
+		if !valid || required > free {
 			return false
-		}
-		deviceKV, err := multiplyDivideCeil(kv, 1, deviceCount)
-		if err != nil {
-			return false
-		}
-		required, ok := addThree(deviceWeights, deviceKV, marginBytes)
-		if !ok {
-			return false
-		}
-		for _, device := range candidate.devices {
-			free, valid := mbToBytes(device.FreeMemoryMB)
-			if !valid || required > free {
-				return false
-			}
 		}
 	}
 	return true
 }
-
 func chooseVLLMParallelism(nodes []eligibleNode, policy Policy) (VLLMParallelism, []string, *Refusal) {
 	requested := policy.VLLMParallelism
 	if requested == "" {

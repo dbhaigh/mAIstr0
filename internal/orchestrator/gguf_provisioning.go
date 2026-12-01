@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/maistr0/maistr0/internal/closeutil"
 	"github.com/maistr0/maistr0/internal/cluster"
@@ -28,15 +29,35 @@ func (p *autoModelProvisioner) provisioningNodes() []cluster.NodeStatus {
 	return nodes
 }
 
-func (p *autoModelProvisioner) provisionGGUF(ctx context.Context, subtask scheduler.Subtask) error {
-	if _, err := scheduler.Assign([]scheduler.Subtask{subtask}, p.provisioningNodes()); err == nil {
-		return nil
+// ggufProvisionOptions narrows managed GGUF acquisition. A non-empty
+// exactModel deploys only an already-present local model with that name and
+// never downloads; the zero value keeps task-driven acquisition unchanged.
+type ggufProvisionOptions struct {
+	exactModel string
+}
+
+// provisionGGUF returns the shard group it created, or a zero group when the
+// subtask became assignable without creating one.
+func (p *autoModelProvisioner) provisionGGUF(ctx context.Context, subtask scheduler.Subtask, options ggufProvisionOptions) (ShardGroup, error) {
+	select {
+	case p.ggufGate <- struct{}{}:
+		defer func() { <-p.ggufGate }()
+	case <-ctx.Done():
+		return ShardGroup{}, ctx.Err()
+	}
+	if options.exactModel == "" {
+		if _, err := scheduler.Assign([]scheduler.Subtask{subtask}, p.provisioningNodes()); err == nil {
+			return ShardGroup{}, nil
+		}
+	} else if group, found := p.shards.GroupForModel(options.exactModel); found && group.State == ShardGroupReady {
+		// A concurrent request deployed it while this one waited for the gate.
+		return ShardGroup{}, nil
 	}
 	client, ok := p.client.(interface {
 		managedRequest(context.Context, string, string, io.Reader) (*http.Response, error)
 	})
 	if !ok {
-		return errors.New("managed GGUF model acquisition is unavailable")
+		return ShardGroup{}, errors.New("managed GGUF model acquisition is unavailable")
 	}
 	call := func(node cluster.NodeStatus, method, path string, body any, result any) error {
 		var input io.Reader
@@ -120,6 +141,7 @@ func (p *autoModelProvisioner) provisionGGUF(ctx context.Context, subtask schedu
 		runtimeInstalled[node.ID] = true
 		return nil
 	}
+	var created ShardGroup
 	start := func(node cluster.NodeStatus, model supervisor.LocalHeadModel) error {
 		current, ok := p.registry.Get(node.ID)
 		if !ok || !current.Healthy || current.Address != node.Address {
@@ -190,25 +212,45 @@ func (p *autoModelProvisioner) provisionGGUF(ctx context.Context, subtask schedu
 			HeadNodeID: node.ID, HeadEngineID: status.ID,
 		})
 		if err != nil {
-			return fmt.Errorf("start model group %s: %w", group.ID, err)
+			err = fmt.Errorf("start model group %s: %w", group.ID, err)
+			if group.ID != "" {
+				// Each failed automatic attempt would otherwise leave another
+				// failed record behind; its cause is carried in the error.
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				err = errors.Join(err, p.shards.Delete(cleanupCtx, group.ID))
+				cancel()
+			}
+			return err
 		}
+		created = group
 		if _, err := scheduler.Assign([]scheduler.Subtask{subtask}, p.provisioningNodes()); err != nil {
 			return fmt.Errorf("loaded model is not eligible for requested task: %w", err)
 		}
 		return nil
 	}
+	matchedLocalModel := false
 	for _, candidate := range available {
 		for _, model := range candidate.models {
 			if !compatibleGGUFTask(subtask) {
 				continue
 			}
+			if options.exactModel != "" && !strings.EqualFold(model.Profile.Name, options.exactModel) {
+				continue
+			}
+			matchedLocalModel = true
 			logging.Infof("orchestrator", "loading compatible local GGUF %s on node %s", model.Name, candidate.node.ID)
 			if err := start(candidate.node, model); err == nil {
-				return nil
+				return created, nil
 			} else {
 				failures = append(failures, fmt.Errorf("%s local GGUF: %w", candidate.node.ID, err))
 			}
 		}
+	}
+	if options.exactModel != "" {
+		if !matchedLocalModel {
+			return created, errors.Join(errShardModelNotDeployable, errors.Join(failures...))
+		}
+		return created, errors.Join(failures...)
 	}
 	for _, recommendation := range supervisor.RecommendedGGUF() {
 		if !compatibleGGUFTask(subtask) {
@@ -222,16 +264,16 @@ func (p *autoModelProvisioner) provisionGGUF(ctx context.Context, subtask schedu
 				continue
 			}
 			if err := start(candidate.node, model); err == nil {
-				return nil
+				return created, nil
 			} else {
 				failures = append(failures, fmt.Errorf("%s downloaded GGUF: %w", candidate.node.ID, err))
 			}
 		}
 	}
 	if len(failures) == 0 {
-		return errors.New("no idle managed node has the required capabilities and memory for a local or recommended GGUF; active groups are never replaced")
+		return created, errors.New("no idle managed node has the required capabilities and memory for a local or recommended GGUF; active groups are never replaced")
 	}
-	return errors.Join(failures...)
+	return created, errors.Join(failures...)
 }
 
 func (p *autoModelProvisioner) planGGUF(

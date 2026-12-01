@@ -527,3 +527,51 @@ func BenchmarkShardGenerationStreamManyChunks(b *testing.B) {
 		}
 	}
 }
+
+func TestShardGenerationCancelledOnDegradedGroupIsARetryableFailure(t *testing.T) {
+	streaming := make(chan struct{}, 1)
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		streaming <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer worker.Close()
+	// A failed assertion must not leave Close waiting for the held stream.
+	defer worker.CloseClientConnections()
+	s := newTestServer(t)
+	group := addTaskTestShardGroup(s, worker.URL)
+	assignment := scheduler.Assignment{NodeID: "head", Address: worker.URL, Model: group.Model.Name, Engine: "shard-group:" + group.ID}
+	done := make(chan dispatchOutcome, 1)
+	go func() {
+		done <- s.dispatcher.executeSubtaskWithIDs(context.Background(), assignment, "hello", "request", "attempt")
+	}()
+	select {
+	case <-streaming:
+	case <-time.After(2 * time.Second):
+		t.Fatal("generation did not reach the shard head")
+	}
+
+	s.shards.mu.Lock()
+	s.shards.degradedSince[group.ID] = time.Now().Add(-shardDegradedRequestGrace)
+	s.shards.mu.Unlock()
+	if !s.shards.cancelRequestAfterGrace(group.ID, time.Now()) {
+		t.Fatal("the request on the degraded group was not cancelled after the grace period")
+	}
+	select {
+	case out := <-done:
+		// Shard generation is inference only, so this is reported like a
+		// broken stream: retryable, and neither a caller cancellation nor an
+		// unknown outcome.
+		if !errors.Is(out.err, errShardGroupDegraded) || errors.Is(out.err, context.Canceled) ||
+			out.failureClass != "shard_execution_failure" || !out.retryable || out.outcomeUnknown {
+			t.Fatalf("cancelled generation outcome = %+v", out)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("generation kept running on the degraded group")
+	}
+	if s.shards.RequestInFlight(group.ID) {
+		t.Fatal("cancelled generation did not release the group's request slot")
+	}
+}

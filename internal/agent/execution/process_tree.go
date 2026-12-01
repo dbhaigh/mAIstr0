@@ -1,11 +1,6 @@
 package execution
 
-import (
-	"errors"
-	"time"
-)
-
-var errProcessTreeUnsupported = errors.New("process-tree termination is unavailable")
+import "time"
 
 const processTreeTerminationWait = 5 * time.Second
 

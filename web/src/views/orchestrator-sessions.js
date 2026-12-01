@@ -219,7 +219,7 @@ export async function loadClusterModels() {
       agentModelSelect.appendChild(opt);
     }
     clusterModelsLoaded = true;
-  } catch {
+  } catch (err) {
     console.error("failed to load cluster models", err);
   }
 }

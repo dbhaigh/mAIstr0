@@ -80,6 +80,19 @@ func newShardFixtureNodes(t *testing.T, mode shard.Mode, binaries map[string]str
 		mux.HandleFunc("GET /api/engines/managed", func(w http.ResponseWriter, _ *http.Request) {
 			fixtureJSON(w, manager.Statuses())
 		})
+		mux.HandleFunc("GET /api/engines/managed/{id}/profile", func(w http.ResponseWriter, r *http.Request) {
+			requestedContext, err := strconv.Atoi(r.URL.Query().Get("requested_context"))
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			profile, err := manager.ModelProfile(r.PathValue("id"), requestedContext)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
+			fixtureJSON(w, profile)
+		})
 		mux.HandleFunc("POST /api/engines/managed/{id}/start", func(w http.ResponseWriter, r *http.Request) {
 			var request struct {
 				Plan *supervisor.ShardPlan `json:"shard_plan"`

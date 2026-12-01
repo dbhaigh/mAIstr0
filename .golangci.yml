@@ -11,6 +11,10 @@ linters:
         - all
         - -ST1000
         - -ST1003
+        # Error strings here begin with product and protocol proper nouns
+        # (Claude Code, Codex, Gemini CLI, Hermes, Raft), which ST1005 cannot
+        # distinguish from ordinary capitalised sentences.
+        - -ST1005
         - -ST1016
         - -ST1020
         - -ST1021

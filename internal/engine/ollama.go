@@ -96,7 +96,7 @@ func (o *Ollama) ListModels() ([]Model, error) {
 	}
 
 	var tags ollamaTagsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&tags); err != nil {
+	if err := decodeLimitedJSON(resp.Body, maxInventoryResponseBytes, o.Name(), "list models", &tags); err != nil {
 		return nil, err
 	}
 
@@ -161,7 +161,7 @@ func (o *Ollama) GenerateWithOptions(ctx context.Context, model, prompt string, 
 		return "", fmt.Errorf("ollama generate failed: %s: %s", resp.Status, strings.TrimSpace(string(body)))
 	}
 	var out ollamaGenerateResponse
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := decodeLimitedJSON(resp.Body, maxGenerationResponseBytes, o.Name(), "generate", &out); err != nil {
 		return "", err
 	}
 	return out.Response, nil
@@ -261,7 +261,7 @@ func (o *Ollama) ChatWithContext(ctx context.Context, model string, messages []C
 		return "", fmt.Errorf("ollama chat failed: %s: %s", resp.Status, strings.TrimSpace(string(body)))
 	}
 	var out ollamaChatResponse
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := decodeLimitedJSON(resp.Body, maxGenerationResponseBytes, o.Name(), "chat", &out); err != nil {
 		return "", err
 	}
 	return out.Message.Content, nil

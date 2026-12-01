@@ -14,7 +14,6 @@ import (
 	"github.com/maistr0/maistr0/internal/apperr"
 	"github.com/maistr0/maistr0/internal/handler_utils"
 	"github.com/maistr0/maistr0/internal/httpx"
-	"github.com/maistr0/maistr0/internal/scheduler"
 )
 
 type createSessionRequest struct {
@@ -68,17 +67,12 @@ func (s *Server) handleAgentSessionsCreate(w http.ResponseWriter, r *http.Reques
 		writeError(w, apperr.NotImplementedError(fmt.Errorf("agent backend %q does not support model selection", harness)))
 		return
 	}
-	if (harness == "pi" || harness == "deepseek") &&
-		req.CoordinatorModel != "" && !s.hasReadyModel(req.CoordinatorModel) {
-		if s.shardIntents == nil {
-			writeError(w, apperr.UnavailableError(fmt.Errorf("coordinator model %q is unavailable", req.CoordinatorModel)))
-			return
-		}
-		intent := DefaultShardIntent(scheduler.Subtask{
-			ID: "agent-session", TaskType: "general", PreferredModel: req.CoordinatorModel,
-		})
-		intent.Model = req.CoordinatorModel
-		if _, err := s.shardIntents.Ensure(r.Context(), intent); err != nil {
+	if (harness == "pi" || harness == "deepseek") && req.CoordinatorModel != "" && s.shardIntents != nil &&
+		!nodesServeModel(s.schedulerNodes(), req.CoordinatorModel) {
+		// A model the cluster can deploy is prepared now; any other name is
+		// left for the backend to resolve, as before.
+		err := s.shardIntents.EnsureModel(r.Context(), req.CoordinatorModel)
+		if err != nil && !errors.Is(err, errShardModelNotDeployable) {
 			writeError(w, apperr.UnavailableError(fmt.Errorf("prepare coordinator model %q: %w", req.CoordinatorModel, err)))
 			return
 		}

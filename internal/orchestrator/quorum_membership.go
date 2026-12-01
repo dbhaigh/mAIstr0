@@ -148,10 +148,11 @@ func (s *Server) reconcileQuorumMembershipOnce(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if record.State == quorumMemberActive {
+		switch record.State {
+		case quorumMemberActive:
 			active[record.NodeID] = true
 			known[record.NodeID] = true
-		} else if record.State == quorumMemberPending {
+		case quorumMemberPending:
 			known[record.NodeID] = true
 		}
 	}

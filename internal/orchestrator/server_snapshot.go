@@ -35,13 +35,23 @@ func (s *Server) healthSweepLoop(ctx context.Context) {
 			if err := s.shards.CheckHealth(ctx); err != nil {
 				logging.Errorf("orchestrator", "orchestrator: shard group health check failed: %v", err)
 			}
-			if s.shardIntents != nil {
-				if err := s.shardIntents.Sweep(ctx); err != nil {
-					logging.Errorf("orchestrator", "orchestrator: shard intent reconciliation failed: %v", err)
-				}
-			}
+
 		}
 		s.publishSnapshot()
+	})
+}
+
+// shardReconcileLoop repairs and evicts managed shard deployments. It is
+// separate from the health sweep because a repair can take as long as a model
+// load and must not delay offline detection or snapshots.
+func (s *Server) shardReconcileLoop(ctx context.Context) {
+	background.RunEvery(ctx, 5*time.Second, func(ctx context.Context) {
+		if !s.isElectedOrchestrator() {
+			return
+		}
+		if err := s.shardIntents.Sweep(ctx); err != nil && ctx.Err() == nil {
+			logging.Errorf("orchestrator", "orchestrator: shard intent reconciliation failed: %v", err)
+		}
 	})
 }
 

@@ -267,14 +267,22 @@ func (a *Agent) ConversePeer(req peerConverseRequest) (peerConverseResponse, err
 
 		if a.mem != nil {
 			participants := []string{"node:" + a.cfg.NodeID, "node:" + req.TargetNodeID}
-			_ = a.mem.AppendDialogueTurn(dialogueID, participants, req.Topic, memory.Turn{
-				Speaker: "node:" + a.cfg.NodeID, NodeID: a.cfg.NodeID, Model: localTurn.Model,
-				Content: localTurn.Reply, DurationMs: localTurn.DurationMs, At: time.Now(),
-			})
-			_ = a.mem.AppendDialogueTurn(dialogueID, participants, req.Topic, memory.Turn{
-				Speaker: "node:" + req.TargetNodeID, NodeID: req.TargetNodeID, Model: peerModel,
-				Content: peerReply, At: time.Now(),
-			})
+			// The exchange itself succeeded, so a storage failure is reported
+			// rather than failing the chat.
+			for _, turn := range []memory.Turn{
+				{
+					Speaker: "node:" + a.cfg.NodeID, NodeID: a.cfg.NodeID, Model: localTurn.Model,
+					Content: localTurn.Reply, DurationMs: localTurn.DurationMs, At: time.Now(),
+				},
+				{
+					Speaker: "node:" + req.TargetNodeID, NodeID: req.TargetNodeID, Model: peerModel,
+					Content: peerReply, At: time.Now(),
+				},
+			} {
+				if err := a.mem.AppendDialogueTurn(dialogueID, participants, req.Topic, turn); err != nil {
+					logging.Errorf("nodeagent", "nodeagent: peer chat round %d was not recorded in dialogue %s: %v", round, dialogueID, err)
+				}
+			}
 		}
 
 		localPrompt = fmt.Sprintf(

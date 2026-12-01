@@ -163,3 +163,38 @@ func createManagedEngineBinary(t *testing.T) (string, string) {
 	}
 	return binary, binaryDir
 }
+
+func TestNodeConfigValidatesManagedEnginesOnceWithOrWithoutExternalEngines(t *testing.T) {
+	binary, _ := createManagedEngineBinary(t)
+	cfg := DefaultNodeConfig()
+	cfg.ManagedEngines = []ManagedEngineConfig{{
+		ID: "rpc-worker", Kind: ManagedEngineGGMLRPCServer, BinaryPath: binary,
+		Options: ManagedEngineOptions{GGMLRPCServer: &GGMLRPCServerOptions{Port: 50052}},
+	}}
+	// The binary is outside the only approved directory.
+	cfg.ManagedEngineBinaryAllowlist = []string{t.TempDir()}
+	cfg.Normalize()
+	violation := ValidateManagedEngines(cfg.ManagedEngines, cfg.ManagedEngineBinaryAllowlist, cfg.ManagedEngineModelAllowlist)
+	if violation == nil {
+		t.Fatal("test configuration is not a managed-engine violation")
+	}
+
+	for name, engines := range map[string][]EngineConfig{
+		"no external engines": nil,
+		"two external engines": {
+			{Name: "ollama", URL: "http://127.0.0.1:11434"},
+			{Name: "vllm", URL: "http://127.0.0.1:8000"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg.Engines = engines
+			err := cfg.Validate()
+			if err == nil {
+				t.Fatal("node configuration with a managed engine outside its allowlist was accepted")
+			}
+			if reported := strings.Count(err.Error(), violation.Error()); reported != 1 {
+				t.Fatalf("managed-engine violation reported %d times, want once: %v", reported, err)
+			}
+		})
+	}
+}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/maistr0/maistr0/internal/closeutil"
 	"github.com/maistr0/maistr0/internal/cluster"
+	"github.com/maistr0/maistr0/internal/config"
 	"github.com/maistr0/maistr0/internal/engine"
 	"github.com/maistr0/maistr0/internal/orchestrator"
 	"github.com/maistr0/maistr0/internal/peeridentity"
@@ -268,7 +269,15 @@ func TestProcessHelper(t *testing.T) {
 	}
 	address := os.Getenv("MAISTR0_PROCESS_TEST_ADDRESS")
 	memoryPath := os.Getenv("MAISTR0_PROCESS_TEST_MEMORY")
-	server, err := orchestrator.NewWithMemoryAndHarness(memoryPath, "pi")
+	var server *orchestrator.Server
+	var err error
+	if os.Getenv("MAISTR0_PROCESS_TEST_AUTO_DEPLOY_VLLM") == "1" {
+		cfg := config.DefaultOrchestratorConfig()
+		cfg.MemoryPath, cfg.Harness, cfg.AutoDeployVLLM = memoryPath, "pi", true
+		server, err = orchestrator.NewWithConfigAndBackends(cfg)
+	} else {
+		server, err = orchestrator.NewWithMemoryAndHarness(memoryPath, "pi")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +302,7 @@ type orchestratorProcess struct {
 	output  *bytes.Buffer
 }
 
-func startOrchestratorProcess(t *testing.T, address, memoryPath string) *orchestratorProcess {
+func startOrchestratorProcess(t *testing.T, address, memoryPath string, environment ...string) *orchestratorProcess {
 	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
@@ -306,6 +315,7 @@ func startOrchestratorProcess(t *testing.T, address, memoryPath string) *orchest
 		"MAISTR0_PROCESS_TEST_ADDRESS="+address,
 		"MAISTR0_PROCESS_TEST_MEMORY="+memoryPath,
 	)
+	command.Env = append(command.Env, environment...)
 	command.Stdout = output
 	command.Stderr = output
 	if err := command.Start(); err != nil {

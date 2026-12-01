@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	bolt "go.etcd.io/bbolt"
 	"sort"
 	"time"
@@ -298,7 +299,11 @@ func (s *boltStore) AppendDialogueTurns(id string, participants []string, topic 
 		b := tx.Bucket(bucketDialogues)
 		var d DialogueRecord
 		if raw := b.Get([]byte(id)); raw != nil {
-			_ = json.Unmarshal(raw, &d)
+			// Appending to an unreadable record would replace the whole
+			// stored conversation with only the new turns.
+			if err := json.Unmarshal(raw, &d); err != nil {
+				return fmt.Errorf("memory: stored dialogue %q is unreadable: %w", id, err)
+			}
 		}
 		if d.ID == "" {
 			d.ID = id

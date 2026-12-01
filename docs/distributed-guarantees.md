@@ -174,6 +174,14 @@ The runtime does **not** provide:
   returns HTTP 409, and concurrent resume requests admit exactly one caller.
   (`TestResumeIsLimitedToStoppedTasks`,
   `TestConcurrentResumeAdmitsExactlyOneCaller`)
+- A resume or an approval that cannot be saved leaves the task as it was, so
+  the action can be repeated, and a synthesis start that cannot be saved
+  leaves a resumable failed task. Resuming a task whose subtasks are all
+  complete returns it to its approval gate or synthesizes its result.
+  (`TestResumePersistenceFailureLeavesTaskResumable`,
+  `TestApprovePersistenceFailureLeavesTaskAwaitingApproval`,
+  `TestSynthesisStartPersistenceFailureLeavesTaskResumable`,
+  `TestResumeWithNoUnfinishedSubtasksFinishesTheTask`)
 - After a restart, a persisted running attempt is recovered as failed with an
   unknown outcome and cannot be resumed until it is reconciled outside the
   application. Failures known to precede execution can still be resumed.
@@ -302,6 +310,22 @@ The runtime does **not** provide:
   `TestShardOperationsConflictWhileStartInProgress`)
 - Recovery from persisted state re-verifies every member before the group is
   ready. (`TestShardRecoveryFromPersistedStateReverifiesMembers`)
+- A request still running on a group 60 seconds after a health sweep marked
+  it degraded is cancelled, and the group's engines are stopped only after
+  that request has released its slot. A workflow subtask cancelled this way
+  fails as a retryable shard failure, not an unknown outcome.
+  (`TestDegradedShardGroupCancelsItsRequestAfterTheGracePeriod`,
+  `TestShardGenerationCancelledOnDegradedGroupIsARetryableFailure`)
+- With `auto_deploy_vllm` set, a request that names a model deploys it for
+  the first time only across idle nodes whose managed vLLM engines report the
+  same cached files, never downloads, and refuses before any engine starts
+  when a node no longer matches its report or the planner refuses the set.
+  A replacement is planned from the same reports. Planning never places a
+  model on a vLLM engine that reports another.
+  (`TestVLLMOnDemandDeploysOnlyAcrossAgreeingHolders`,
+  `TestVLLMOnDemandRefusesBeforeStartingAnyEngine`,
+  `TestShardReconcilerReplansReportedVLLMDeploymentsThroughNodeReports`,
+  `TestVLLMPlanningNeverUsesAnEngineThatReportsAnotherModel`)
 - A supervisor startup failure leaves the engine retryable, duplicate starts
   are rejected, stops are idempotent, and a pre-launch failure does not leak
   the output pipe. (`TestManagerStartupFailureLeavesRetryableFailedState`,

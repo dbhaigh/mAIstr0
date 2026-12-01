@@ -393,6 +393,17 @@ func TestCentralUpgradeGateUsesCurrentPersistedRuntimeSettings(t *testing.T) {
 	}
 }
 
+// absoluteUpgradeRequestBody returns an upgrade request whose path is absolute
+// on the host platform; request validation rejects foreign path syntax.
+func absoluteUpgradeRequestBody(t *testing.T) string {
+	t.Helper()
+	body, err := json.Marshal(map[string]string{"path": filepath.Join(t.TempDir(), "next.exe")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
 func TestStoppedUpgradeStartsNodeAndForwardsAfterCurrentAuthorityIsReady(t *testing.T) {
 	var upgradeCalls int
 	var received string
@@ -419,7 +430,8 @@ func TestStoppedUpgradeStartsNodeAndForwardsAfterCurrentAuthorityIsReady(t *test
 		wake:         make(chan struct{}, 1),
 	}
 
-	request := httptest.NewRequest(http.MethodPost, "/api/service/upgrade", strings.NewReader(`{"path":"C:\\maistr0\\next.exe"}`))
+	upgradeBody := absoluteUpgradeRequestBody(t)
+	request := httptest.NewRequest(http.MethodPost, "/api/service/upgrade", strings.NewReader(upgradeBody))
 	request.SetPathValue("action", "upgrade")
 	request.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{
 		Subject: pkix.Name{CommonName: "current-orchestrator"},
@@ -448,7 +460,7 @@ func TestStoppedUpgradeStartsNodeAndForwardsAfterCurrentAuthorityIsReady(t *test
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if upgradeCalls != 1 || received != `{"path":"C:\\maistr0\\next.exe"}` {
+	if upgradeCalls != 1 || received != upgradeBody {
 		t.Fatalf("forwarded upgrade calls=%d body=%q", upgradeCalls, received)
 	}
 	if !controller.actionMu.TryLock() {
@@ -486,7 +498,8 @@ func TestStoppedUpgradeRejectsChangedOrchestratorAuthority(t *testing.T) {
 		localNodeURL: node.URL,
 		wake:         make(chan struct{}, 1),
 	}
-	request := httptest.NewRequest(http.MethodPost, "/api/service/upgrade", strings.NewReader(`{"path":"C:\\maistr0\\next.exe"}`))
+	upgradeBody := absoluteUpgradeRequestBody(t)
+	request := httptest.NewRequest(http.MethodPost, "/api/service/upgrade", strings.NewReader(upgradeBody))
 	request.SetPathValue("action", "upgrade")
 	request.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{{
 		Subject: pkix.Name{CommonName: "current-orchestrator"},

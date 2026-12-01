@@ -71,6 +71,7 @@ type Server struct {
 	mem               memory.Store
 	shards            *ShardManager
 	shardIntents      *ShardReconciler
+	modelProvisioner  *autoModelProvisioner
 	modelCache        modelInventoryCache
 	modelPageCache    modelPageCache
 	identityPath      string
@@ -369,6 +370,9 @@ func (s *Server) configureRouter(cfg config.OrchestratorConfig) {
 	s.routerIdleTimeout = time.Duration(cfg.RouterIdleStreamTimeoutSeconds) * time.Second
 	s.routerClients = newRouterClientLimiter(cfg.RouterRequestsPerMinute, cfg.RouterMaxConcurrentPerClient)
 	s.election.setDiscoveryHMACKey(cfg.DiscoveryHMACKey())
+	if s.modelProvisioner != nil {
+		s.modelProvisioner.vllmOnDemand = cfg.AutoDeployVLLM
+	}
 }
 
 func newWithMemoryHarnessAndConcurrency(
@@ -449,6 +453,7 @@ func newWithMemoryHarnessAndConcurrency(
 		pipelineMetrics:   newPipelineStageMetrics(),
 		pipelineRequests:  newPipelineRequestGate(),
 		planner:           planner,
+		modelProvisioner:  provisioner,
 		election:          election,
 		events:            events,
 		routerEvents:      newRouterEventLog(200),
@@ -545,14 +550,8 @@ func newWithMemoryHarnessAndConcurrency(
 		dispatcher.shards = srv.shards
 		dispatcher.shardModel = nodeClient
 		provisioner.shards = srv.shards
-		automaticAdapter := automaticGGUFShardAdapter{provisioner: provisioner}
-		adapters := []shardDeploymentAdapter{
-			managedShardAdapter{mode: shard.ModeLlamaCPPRPC, manager: srv.shards},
-			managedShardAdapter{mode: shard.ModeVLLMMP, manager: srv.shards},
-			automaticAdapter,
-		}
 		intentStore, _ := store.(ShardIntentStore)
-		srv.shardIntents, err = NewShardReconciler(intentStore, srv.shards, adapters...)
+		srv.shardIntents, err = NewShardReconciler(intentStore, srv.shards, provisioner)
 		if err != nil {
 			if closeErr := srv.Close(); closeErr != nil {
 				logging.Errorf("orchestrator", "orchestrator: cleanup after shard intent initialization failure: %v", closeErr)
@@ -560,7 +559,6 @@ func newWithMemoryHarnessAndConcurrency(
 			return nil, fmt.Errorf("orchestrator: initialize shard intent reconciler: %w", err)
 		}
 		provisioner.reconciler = srv.shardIntents
-		dispatcher.shardIntents = srv.shardIntents
 	}
 	if srv.harness != nil {
 		if err := srv.harness.restoreAgentSessions(); err != nil {
@@ -854,6 +852,9 @@ func (s *Server) run(ctx context.Context, listenAddr string) error {
 		}
 	}
 	s.background.Go(s.healthSweepLoop)
+	if s.shardIntents != nil {
+		s.background.Go(s.shardReconcileLoop)
+	}
 	s.background.Go(s.leaderLogLoop)
 	s.background.Go(s.syncer.taskHistorySyncLoop)
 	if err := s.electionPort().startBeacon(ctx, listenAddr, s.advertiseAddr, s.automaticAddress); err != nil {

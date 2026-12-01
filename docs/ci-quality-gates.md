@@ -33,7 +33,8 @@ ignored test exit code, or success-shaped missing-baseline fallback.
 [CI](../.github/workflows/ci.yml) runs on every PR, main push, manual dispatch,
 and reusable release call:
 
-- **Shared quality checks**: gofmt; generated fixture drift including unexpected
+- **Shared quality checks**: gofmt; local Markdown links and heading anchors;
+  generated fixture drift including unexpected
   files; reproducible dashboard drift; Node dashboard and benchmark-gate tests;
   golangci-lint v2.15.0; govulncheck v1.9.0; npm audit at high severity; actionlint
   v1.7.10. Actionlint checks workflow syntax/expressions/job dependencies, not
@@ -165,9 +166,54 @@ These are local results, not hosted Actions or PR dependency-diff review
 evidence. Merge protection remains an administrator task; hosted release
 publication status must be checked separately.
 
+## 2026-11-30 follow-up: hosted CI was failing
+
+Every hosted run on `main` from 2026-11-01 to 2026-11-30 failed, across five
+releases, while local validation on Windows passed. `main` is unprotected, so
+nothing blocked the merges. The causes, all now fixed in the working tree:
+
+- **Shared quality checks** stopped at golangci-lint with 141 findings, so the
+  later vulnerability and workflow checks never ran. Eighty-five were `ST1005`
+  reports for error strings that begin with product names (Claude Code, Codex,
+  Gemini CLI, Hermes, Raft); that check is now excluded with a comment in
+  [.golangci.yml](../.golangci.yml). The rest were fixed, including findings
+  that exist only for Linux or macOS build tags.
+- **Linux and macOS tests** failed in three places that a Windows run cannot
+  reach. The first is a product defect: a central-update download ran its
+  staged file to read the version before making it executable, so central
+  updates could not work on Linux or macOS. The other two are test defects
+  (Windows-only absolute paths; a build into a redirected home directory).
+- **Windows tests** had a consensus test that added voters without tolerating a
+  leadership change during the membership change.
+- The once-skipped vulnerability scan reported standard-library advisory
+  GO-2026-6859; `go.mod` now requires Go 1.27.4.
+- Five documentation links pointed at a heading that had been renamed. The
+  link checker existed but was not a CI step; it is now part of **Shared
+  quality checks**.
+
+**Still required, by the repository owner:**
+
+1. Protect `main` and require **Required CI**, as described under
+   [Required PR checks](#required-pr-checks). This is the control that would
+   have stopped the failures above from merging.
+2. Re-approve the benchmark baseline. The scheduled gate exits `inconclusive` because
+   the baseline commit and current code report the `BenchmarkBuildSnapshot`
+   fixture size differently, and it also refuses to compare across the Go
+   1.27.3 to 1.27.4 change. Commit
+   the toolchain change first, then set `baseline_commit` in
+   [benchmark-gate.json](../build/benchmark-gate.json) to a reviewed commit
+   that already uses Go 1.27.4, in a second commit. The baseline is
+   deliberately not updated automatically.
+
+To keep this from recurring, [development](./development.md#build-and-test)
+documents `build/ci-local.ps1` and `build/ci-local.sh`, which run these gates
+locally, including the Linux and macOS lint and a Linux test run through WSL.
+
 ## Reproduce locally
 
-Fast checks, from the repository root:
+Run every fast gate with `.\build\ci-local.ps1 -Wsl` (Windows) or
+`./build/ci-local.sh` (Linux/macOS). The individual checks, from the
+repository root:
 
 ```sh
 go build ./...

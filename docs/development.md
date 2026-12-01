@@ -31,6 +31,32 @@ go test ./...
 node --test web/app_test.js
 ```
 
+Before pushing, run the same gates as hosted CI with one command. Hosted CI
+builds, lints, and tests on Linux and macOS as well as Windows, so a
+Windows-only run cannot see code behind Unix build tags or tests that assume
+Windows paths and permissions:
+
+```powershell
+.\build\ci-local.ps1 -Wsl       # Windows; -Wsl adds a Linux build, vet, and test
+.\build\ci-local.ps1 -Wsl -WslGoPath '~/sdk/go1.27.4/bin'
+.\build\ci-local.ps1 -Offline   # skip the gates that need the network
+```
+
+```sh
+./build/ci-local.sh             # Linux/macOS, from an LF checkout
+```
+
+The scripts check formatting, documentation links, generated contract fixtures, the dashboard
+bundle, the Node tests, build/vet, the short and shuffled Go suites,
+golangci-lint, govulncheck, actionlint, and `npm audit`, using the tool versions
+pinned in [ci.yml](../.github/workflows/ci.yml); a policy test fails if the
+pins drift apart. The Windows script lints for Linux, Windows, and macOS and
+checks formatting on LF copies, because a `core.autocrlf` checkout makes plain
+`gofmt -l` report every file. Generated files only need to be unchanged by
+regeneration; the scripts list any that still have to be committed. `-Wsl`
+needs a Linux Go, either on the WSL login `PATH` or named with `-WslGoPath`
+(see [Race tests in WSL](#race-tests-in-wsl)).
+
 Check local Markdown links and heading fragments with:
 
 ```sh
@@ -72,7 +98,7 @@ builds these binaries and the S3 supervisor fake because Go's `./...` excludes
 
 ### Native Windows race tests
 
-Native Windows race tests pass with Go 1.27.3 and MSYS2 MinGW-w64 GCC. The
+Native Windows race tests pass with Go 1.27.4 and MSYS2 MinGW-w64 GCC. The
 common failure is not a missing compiler but DLL shadowing: GCC's `cc1.exe`
 loads runtime DLLs (`libgcc_s_seh-1.dll`, `libgmp-10.dll`,
 `libwinpthread-1.dll`, `zlib1.dll`, `libzstd.dll`, …) through `PATH`. If another
@@ -99,23 +125,27 @@ environment flake from a race finding.
 ### Race tests in WSL
 
 For a user-local WSL installation, run the Linux toolchain rather than the
-Windows executable inherited through `PATH`. The local validation environment
-uses checksum-verified Go 1.27.3 at `~/.local/go1.27.3/bin/go`, without changing
-system packages or shell profiles. From the repository root in PowerShell:
+Windows executable inherited through `PATH`. A checksum-verified Go under the
+WSL user's home directory (for example `~/sdk/go1.27.4`) needs no system
+packages; any Go new enough to download the toolchain named in
+[go.mod](../go.mod) also works. From the repository root in PowerShell:
 
 ```powershell
-wsl.exe -d Ubuntu --cd "$((Get-Location).Path)" -- bash -lc '~/.local/go1.27.3/bin/go test -race ./...'
+wsl.exe -d Ubuntu --cd "$((Get-Location).Path)" -- bash -lc 'PATH=$HOME/sdk/go1.27.4/bin:$PATH go test -race ./...'
 ```
 
-Substitute your installation path or set the Linux `PATH` to your installation.
+Substitute your installation path or add it to the WSL login `PATH`.
 
 A WSL run against a checkout under `/mnt/c` is not identical to native Linux
-CI. In one full race run on 2026-11-23, integration temporary-directory cleanup
-and self-update executable permissions failed, and two node-control tests
-rejected Windows-style paths under Linux. No race report was emitted; the
-harness-adapter packages passed their focused Linux race run. Treat this as a
-WSL/platform limitation and use native Ubuntu CI as the Linux release gate.
-
+CI: file timestamps, permissions, and case sensitivity follow the Windows
+volume. Investigate a Linux-only failure before attributing it to WSL. A full
+run on 2026-11-23 reported three such failures that were recorded here as
+platform limitations. All three were defects that also failed hosted Linux and
+macOS CI: the central-update download executed its staged file before making
+it executable, two node-control tests used Windows-only absolute paths, and
+the upgrade/rejoin integration test built into a redirected home directory
+that could not be cleaned up. They are fixed, and the hosted CI result remains
+the Linux release gate.
 ## Background work and performance feedback
 
 The orchestrator and node own background work through `internal/background.Group`.
@@ -267,11 +297,11 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.maistr0.agent.plist
 ### Rapid iteration releases
 
 The base source release number is `0.1.1`, a three-component SemVer patch
-release; the current rapid-iteration build is `0.1.1.20`. Patch releases
+release; the current rapid-iteration build is `0.1.1.21`. Patch releases
 increment the third component; minor releases increment the second component
 and reset the patch and optional iteration components. For explicitly
 requested rapid iterations, append/increment a fourth numeric component
-(`0.1.1.1`, ..., `0.1.1.20`). The optional four-component convention is not
+(`0.1.1.1`, ..., `0.1.1.21`). The optional four-component convention is not
 SemVer. Peer manifests accept both three and four components and compare
 components numerically, with an omitted fourth component treated as zero.
 

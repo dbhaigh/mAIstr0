@@ -36,7 +36,7 @@ and require a configured Ed25519 publisher key. Public engine URLs
 omit userinfo/query/fragment, and inventory errors are generic. Unchanged
 redacted endpoint saves preserve credentials. Protected configuration is the
 credential-editing surface. See
-[security migration](../docs/pairing-and-security.md#migration) and the tested
+[security migration](../docs/pairing-and-security.md#default-ephemeral-identity-migration) and the tested
 [missing-fingerprint fixture](./fixtures/security/invitation-requires-fingerprint.json).
 
 Version 0.0.24.1 adds `POST /api/shards/{id}/members` with the
@@ -164,6 +164,29 @@ Optional `head_node_id` and `head_engine_id` must be supplied together for
 llama.cpp RPC to select that exact head, including when the head receives no
 layers. With pinned nodes, the head must be pinned. Omitting both preserves
 legacy first-available-head selection.
+Optional `auto_manage: true` (additive; default `false`) hands the created
+group to the shard reconciler, which restarts it in place after a failure,
+plans it again on the remaining nodes when that placement is lost, evicts it
+after fifteen idle minutes, and redeploys it when the model is next requested.
+A replanned or redeployed group has a new ID. Without the field a group keeps
+the manual lifecycle: it stays `failed` or `stopped` until an operator acts.
+
+Node status may additionally include `managed_vllm_models` (additive): one
+entry per managed vLLM engine configured with a `model_id`, with `engine_id`,
+`model`, a `revision` digest of `config.json` and the weight file names and
+sizes, a `profile` in the existing model-profile shape at the model's declared
+context, `weights_cached`, and an optional fixed `error` reason
+(`model_not_cached` or `model_profile_unavailable`). Engines configured with a
+`model_path` are not listed. A receiver that does not know the field ignores
+it; a sender that omits it offers nothing for on-demand vLLM deployment.
+The optional orchestrator setting `auto_deploy_vllm` (additive; default
+`false`) lets a request that names a model deploy it for the first time from
+those reports: only across idle nodes whose entries agree on revision and
+profile, only after each node's profile has been read again through the
+profile route below, and through the same planner refusals as an
+operator-created group. It never downloads. For every vLLM group, planning
+skips an engine that reports a different model. The stored shard intent gains
+an optional `catalog_only` flag; no bucket or key encoding changes.
 
 Dashboard shard setup reads configured engine model profiles through
 `GET /api/nodes/{id}/engines/managed/{engine_id}/profile`. The node-local

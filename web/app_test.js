@@ -679,6 +679,59 @@ test("Pipeline dashboard distinguishes model distribution and renders live stage
   assert.match(modelList.innerHTML, /Reshard \/ Reload stages/);
 });
 
+test("Routing view escapes planner-supplied subtask fields", () => {
+  const cards = [];
+  const context = vm.createContext({
+    document: { createElement: () => ({ innerHTML: "", className: "" }) },
+    routingList: {},
+    dashboardDOM: {
+      patchKeyedChildren(_list, items, { renderItem }) {
+        for (const item of items) cards.push(renderItem(item));
+      },
+    },
+    escapeHtml: dashboardFormat.escapeHtml,
+    SUBTASK_STATES: new Set(["pending", "running", "completed", "failed", "cancelled"]),
+    knownStatus: (status, states) => (states.has(status) ? status : "unknown"),
+  });
+  vm.runInContext(readModuleSource("src", "views", "routing.js"), context);
+  // Subtask IDs and task types are written by the planning model.
+  const injected = '<img src=x onerror="alert(1)">';
+  context.renderRouting(
+    [{ id: "node-a", healthy: true, active_tasks: 1 }],
+    [{
+      id: injected,
+      subtasks: [{
+        node_id: "node-a", status: injected, model: injected,
+        subtask: { id: injected, task_type: injected },
+      }],
+    }],
+  );
+
+  assert.equal(cards.length, 1);
+  assert.doesNotMatch(cards[0].innerHTML, /<img/);
+  assert.equal(cards[0].innerHTML.split("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;").length - 1, 4);
+  assert.match(cards[0].innerHTML, /<span class="badge unknown">unknown<\/span>/);
+});
+
+test("Cluster model loading reports a failed request instead of throwing", async () => {
+  const errors = [];
+  const context = createTestContext({
+    console: { error: (...args) => errors.push(args) },
+    document: { getElementById: () => null, querySelector: () => null, addEventListener() {} },
+    fetchJSON: async () => { throw new Error("offline"); },
+    agentModelSelect: { value: "", innerHTML: "", appendChild() {} },
+  });
+  const source = readModuleSource("src", "views", "orchestrator-sessions.js");
+  const start = source.indexOf("async function loadClusterModels()");
+  const end = source.indexOf("\nasync function loadSessions()");
+  assert.ok(start >= 0 && end > start, "loadClusterModels source not found");
+  vm.runInContext(`let clusterModelsLoaded = false;\n${source.slice(start, end)}`, context);
+
+  await assert.doesNotReject(context.loadClusterModels());
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0][1].message, "offline");
+});
+
 test("Reshard button requests a new placement and reports completion", async () => {
   const clickHandlers = [];
   const button = {

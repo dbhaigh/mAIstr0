@@ -14,7 +14,7 @@ default-off executable updates. Central updates require a signed release
 catalog; manual peer upgrades remain separately gated. Existing trust-file
 encodings, API routes, and database buckets are retained.
 Intentional request/default changes are documented in the
-[migration guide](./pairing-and-security.md#migration),
+[migration guide](./pairing-and-security.md#default-ephemeral-identity-migration),
 [OpenAPI](../contracts/openapi.yaml), and
 [porting guide](../contracts/PORTING.md#security-migration).
 

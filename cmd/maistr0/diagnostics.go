@@ -328,7 +328,7 @@ func writeDiagnostics(out io.Writer, role string, cfg diagnosticConfig, logPath 
 
 // writeLiveLANDiagnostics only contacts local loopback APIs. Discovery data
 // is observational and must not be presented as proof of peer authentication.
-func writeLiveLANDiagnostics(out io.Writer, role string, cfg diagnosticConfig) {
+func writeLiveLANDiagnostics(out *strings.Builder, role string, cfg diagnosticConfig) {
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{
@@ -346,7 +346,7 @@ func writeLiveLANDiagnostics(out io.Writer, role string, cfg diagnosticConfig) {
 	}
 }
 
-func writeLiveRoleDiagnostics(out io.Writer, client *http.Client, role, listenAddr, nodeID string) {
+func writeLiveRoleDiagnostics(out *strings.Builder, client *http.Client, role, listenAddr, nodeID string) {
 	fmt.Fprintf(out, "\nLive %s (local API)\n", role)
 	_, port, err := net.SplitHostPort(listenAddr)
 	if err != nil || port == "" || port == "0" {

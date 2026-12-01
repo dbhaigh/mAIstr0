@@ -1,8 +1,11 @@
 package supervisor
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,11 +13,59 @@ import (
 	"strings"
 
 	"github.com/maistr0/maistr0/internal/closeutil"
+	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/config"
 	"github.com/maistr0/maistr0/internal/shard"
 )
 
 const maxProfileModelFiles = 4096
+
+// Fixed reason codes reported for a managed vLLM model that cannot be
+// deployed on demand. They never carry a path or an error message.
+const (
+	vllmModelNotCached          = "model_not_cached"
+	vllmModelProfileUnavailable = "model_profile_unavailable"
+)
+
+// VLLMModels reports the model each managed vLLM engine is configured to
+// serve by Hugging Face model ID, read from the cache without loading
+// tensors. Engines configured with a local model_path are not reported: vLLM
+// serves such a model under its node-specific path.
+//
+// Returns: one entry per engine in engine-ID order. It reads the disk and
+// holds no lock while doing so.
+func (m *Manager) VLLMModels() []cluster.ManagedVLLMModel {
+	m.mu.Lock()
+	configured := make([]config.ManagedEngineConfig, 0, len(m.engines))
+	for _, engine := range m.engines {
+		if engine.config.Kind == config.ManagedEngineVLLM && engine.config.ModelID != "" {
+			configured = append(configured, engine.config)
+		}
+	}
+	m.mu.Unlock()
+	sort.Slice(configured, func(i, j int) bool { return configured[i].ID < configured[j].ID })
+	models := make([]cluster.ManagedVLLMModel, 0, len(configured))
+	for _, entry := range configured {
+		report := cluster.ManagedVLLMModel{EngineID: entry.ID, Model: entry.ModelID}
+		profile, detail, err := readCachedHuggingFaceModelDetail(entry.ModelID, 0)
+		switch {
+		case errors.Is(err, errModelNotCached):
+			report.Error = vllmModelNotCached
+		case err != nil:
+			// The profile endpoint logs the cause when it is asked for this
+			// engine; this report is refreshed too often to log it here.
+			report.Error = vllmModelProfileUnavailable
+		case profile.RequestedContext <= 0:
+			// Without a declared context the planner cannot size the KV cache.
+			report.Error = vllmModelProfileUnavailable
+		default:
+			report.Profile, report.Revision = &profile, detail.Digest
+			report.WeightsCached = detail.WeightBytes > 0
+		}
+		models = append(models, report)
+	}
+	return models
+}
 
 // ModelProfile reads metadata only from a model path configured for this engine.
 func (m *Manager) ModelProfile(id string, requestedContext int) (shard.ModelProfile, error) {
@@ -136,13 +187,29 @@ func approvedModelRoot(modelPath string, modelAllowlist []string) (string, error
 	return best, nil
 }
 
+var errModelNotCached = errors.New("model is not cached on this node")
+
+// huggingFaceDetail describes the files a Hugging Face profile was read from.
+type huggingFaceDetail struct {
+	// WeightBytes is the total size of the weight files found on disk. It is
+	// zero when the profile was sized from config.json alone.
+	WeightBytes uint64
+	// Digest covers config.json and every weight file's relative name and size.
+	Digest string
+}
+
 func readCachedHuggingFaceModel(modelID string, requestedContext int) (shard.ModelProfile, error) {
+	profile, _, err := readCachedHuggingFaceModelDetail(modelID, requestedContext)
+	return profile, err
+}
+
+func readCachedHuggingFaceModelDetail(modelID string, requestedContext int) (shard.ModelProfile, huggingFaceDetail, error) {
 	if err := validateHuggingFaceModelID(modelID); err != nil {
-		return shard.ModelProfile{}, err
+		return shard.ModelProfile{}, huggingFaceDetail{}, err
 	}
 	cacheRoots, err := huggingFaceCacheRoots()
 	if err != nil {
-		return shard.ModelProfile{}, err
+		return shard.ModelProfile{}, huggingFaceDetail{}, err
 	}
 	repository := "models--" + strings.ReplaceAll(modelID, "/", "--")
 	for _, root := range cacheRoots {
@@ -153,7 +220,7 @@ func readCachedHuggingFaceModel(modelID string, requestedContext int) (shard.Mod
 			continue
 		}
 		if readErr != nil {
-			return shard.ModelProfile{}, fmt.Errorf("list cached model revisions: %w", readErr)
+			return shard.ModelProfile{}, huggingFaceDetail{}, fmt.Errorf("list cached model revisions: %w", readErr)
 		}
 		type cachedRevision struct {
 			entry    os.DirEntry
@@ -166,7 +233,7 @@ func readCachedHuggingFaceModel(modelID string, requestedContext int) (shard.Mod
 			}
 			info, infoErr := entry.Info()
 			if infoErr != nil {
-				return shard.ModelProfile{}, fmt.Errorf("inspect cached model revision %q: %w", entry.Name(), infoErr)
+				return shard.ModelProfile{}, huggingFaceDetail{}, fmt.Errorf("inspect cached model revision %q: %w", entry.Name(), infoErr)
 			}
 			revisions = append(revisions, cachedRevision{entry: entry, modified: info})
 		}
@@ -176,18 +243,18 @@ func readCachedHuggingFaceModel(modelID string, requestedContext int) (shard.Mod
 		var lastErr error
 		for _, revision := range revisions {
 			snapshot := filepath.Join(snapshotsPath, revision.entry.Name())
-			profile, profileErr := readHuggingFaceDirectory(snapshot, root, requestedContext)
+			profile, detail, profileErr := readHuggingFaceDirectoryDetail(snapshot, root, requestedContext)
 			if profileErr == nil {
 				profile.Name = modelID
-				return profile, nil
+				return profile, detail, nil
 			}
 			lastErr = profileErr
 		}
 		if lastErr != nil {
-			return shard.ModelProfile{}, fmt.Errorf("read cached model %q: %w", modelID, lastErr)
+			return shard.ModelProfile{}, huggingFaceDetail{}, fmt.Errorf("read cached model %q: %w", modelID, lastErr)
 		}
 	}
-	return shard.ModelProfile{}, fmt.Errorf("model %q is not cached on this node", modelID)
+	return shard.ModelProfile{}, huggingFaceDetail{}, fmt.Errorf("model %q: %w", modelID, errModelNotCached)
 }
 
 func validateHuggingFaceModelID(modelID string) error {
@@ -233,46 +300,68 @@ func huggingFaceCacheRoots() ([]string, error) {
 }
 
 func readHuggingFaceDirectory(directory, allowedRoot string, requestedContext int) (shard.ModelProfile, error) {
+	profile, _, err := readHuggingFaceDirectoryDetail(directory, allowedRoot, requestedContext)
+	return profile, err
+}
+
+func readHuggingFaceDirectoryDetail(directory, allowedRoot string, requestedContext int) (shard.ModelProfile, huggingFaceDetail, error) {
 	resolvedRoot, err := filepath.EvalSymlinks(allowedRoot)
 	if err != nil {
-		return shard.ModelProfile{}, fmt.Errorf("resolve model metadata root: %w", err)
+		return shard.ModelProfile{}, huggingFaceDetail{}, fmt.Errorf("resolve model metadata root: %w", err)
 	}
 	configPath := filepath.Join(directory, "config.json")
 	resolvedConfig, err := filepath.EvalSymlinks(configPath)
 	if err != nil {
-		return shard.ModelProfile{}, fmt.Errorf("resolve model config.json: %w", err)
+		return shard.ModelProfile{}, huggingFaceDetail{}, fmt.Errorf("resolve model config.json: %w", err)
 	}
 	if !pathWithin(resolvedRoot, resolvedConfig) {
-		return shard.ModelProfile{}, errors.New("model config resolves outside its approved directory")
+		return shard.ModelProfile{}, huggingFaceDetail{}, errors.New("model config resolves outside its approved directory")
 	}
 	file, err := os.Open(resolvedConfig)
 	if err != nil {
-		return shard.ModelProfile{}, fmt.Errorf("open model config.json: %w", err)
+		return shard.ModelProfile{}, huggingFaceDetail{}, fmt.Errorf("open model config.json: %w", err)
 	}
-	profile, parseErr := shard.ParseHuggingFaceConfigWithContext(file, requestedContext)
+	// The parser applies its own size limit; hashing what it reads keeps the
+	// digest and the profile describing the same bytes.
+	digest := sha256.New()
+	profile, parseErr := shard.ParseHuggingFaceConfigWithContext(io.TeeReader(file, digest), requestedContext)
 	closeErr := file.Close()
 	if parseErr != nil {
-		return shard.ModelProfile{}, fmt.Errorf("parse model config.json: %w", parseErr)
+		return shard.ModelProfile{}, huggingFaceDetail{}, fmt.Errorf("parse model config.json: %w", parseErr)
 	}
 	if closeErr != nil {
-		return shard.ModelProfile{}, fmt.Errorf("close model config.json: %w", closeErr)
+		return shard.ModelProfile{}, huggingFaceDetail{}, fmt.Errorf("close model config.json: %w", closeErr)
 	}
-	weightBytes, err := huggingFaceWeightBytes(directory, resolvedRoot)
+	weightBytes, weightFiles, err := huggingFaceWeights(directory, resolvedRoot)
 	if err != nil {
-		return shard.ModelProfile{}, err
+		return shard.ModelProfile{}, huggingFaceDetail{}, err
 	}
 	if weightBytes > 0 {
 		profile.FileSizeBytes = weightBytes
 	}
 	if _, err := profile.EffectiveWeightsSizeBytes(); err != nil {
-		return shard.ModelProfile{}, fmt.Errorf("model weights cannot be sized safely: %w", err)
+		return shard.ModelProfile{}, huggingFaceDetail{}, fmt.Errorf("model weights cannot be sized safely: %w", err)
 	}
-	return profile, nil
+	for _, weight := range weightFiles {
+		_, _ = fmt.Fprintf(digest, "\x00%s\x00%d", weight.name, weight.size)
+	}
+	return profile, huggingFaceDetail{
+		WeightBytes: weightBytes, Digest: "sha256:" + hex.EncodeToString(digest.Sum(nil)),
+	}, nil
 }
 
-func huggingFaceWeightBytes(directory, allowedRoot string) (uint64, error) {
+type huggingFaceWeightFile struct {
+	// name is relative to the model directory and uses forward slashes, so
+	// nodes on different platforms agree.
+	name string
+	size uint64
+}
+
+// huggingFaceWeights returns the total size of the weight files under
+// directory and the files themselves in name order.
+func huggingFaceWeights(directory, allowedRoot string) (uint64, []huggingFaceWeightFile, error) {
 	var total uint64
-	count := 0
+	var files []huggingFaceWeightFile
 	err := filepath.WalkDir(directory, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return fmt.Errorf("inspect model weight file: %w", walkErr)
@@ -280,8 +369,7 @@ func huggingFaceWeightBytes(directory, allowedRoot string) (uint64, error) {
 		if entry.IsDir() || !isHuggingFaceWeightFile(path) {
 			return nil
 		}
-		count++
-		if count > maxProfileModelFiles {
+		if len(files) >= maxProfileModelFiles {
 			return fmt.Errorf("model has more than %d weight files", maxProfileModelFiles)
 		}
 		resolved, err := filepath.EvalSymlinks(path)
@@ -302,12 +390,18 @@ func huggingFaceWeightBytes(directory, allowedRoot string) (uint64, error) {
 			return errors.New("model weight size overflows")
 		}
 		total += uint64(info.Size())
+		relative, err := filepath.Rel(directory, path)
+		if err != nil {
+			return fmt.Errorf("name model weight file: %w", err)
+		}
+		files = append(files, huggingFaceWeightFile{name: filepath.ToSlash(relative), size: uint64(info.Size())})
 		return nil
 	})
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return total, nil
+	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
+	return total, files, nil
 }
 
 func isHuggingFaceWeightFile(path string) bool {

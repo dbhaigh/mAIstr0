@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/maistr0/maistr0/internal/nodeagent/supervisor"
 )
@@ -103,7 +105,10 @@ func (m *ShardManager) Recover(ctx context.Context) error {
 }
 
 // CheckHealth verifies ready groups and makes a member loss visible as
-// degraded first. A later sweep tears down the group and marks it failed.
+// degraded first. A later sweep tears down the group and marks it failed. A
+// request still running on a degraded group is cancelled once the group has
+// been degraded for shardDegradedRequestGrace; teardown still waits for the
+// request to release its slot.
 //
 // Parameters: ctx (context.Context) bounds node and engine health checks and
 // cleanup operations.
@@ -145,6 +150,9 @@ func (m *ShardManager) CheckHealth(ctx context.Context) error {
 				}); err != nil {
 					result = errors.Join(result, err)
 				}
+				m.mu.Lock()
+				m.degradedSince[group.ID] = time.Now()
+				m.mu.Unlock()
 			}
 			m.finishOperation(group.ID)
 		case ShardGroupDegraded:
@@ -156,13 +164,26 @@ func (m *ShardManager) CheckHealth(ctx context.Context) error {
 				m.finishOperation(group.ID)
 				continue
 			}
-			if err := m.waitForRequestIdle(ctx, group.ID); err != nil {
-				result = errors.Join(result, err)
+			if m.RequestInFlight(group.ID) {
+				// This runs on the orchestrator's health loop. Waiting here
+				// would stall offline detection and snapshots for as long as
+				// the request runs; a degraded group admits no new requests,
+				// so a later sweep tears it down. After the grace period the
+				// request is cancelled so that sweep is not delayed until the
+				// dispatch timeout.
+				if m.cancelRequestAfterGrace(group.ID, time.Now()) {
+					slog.WarnContext(ctx, "cancelled the request running on a degraded shard group",
+						"component", "orchestrator", "group_id", group.ID, "model", group.Model.Name,
+						"grace_seconds", int(shardDegradedRequestGrace.Seconds()))
+				}
 				m.finishOperation(group.ID)
 				continue
 			}
 			stopErr := m.stopMembers(ctx, group, false)
 			m.releaseReservation(group.ID)
+			m.mu.Lock()
+			delete(m.degradedSince, group.ID)
+			m.mu.Unlock()
 			mutateErr := m.completeOperation(group.ID, func(current *ShardGroup) {
 				current.State = ShardGroupFailed
 				if stopErr != nil {

@@ -33,6 +33,9 @@ type statusComponent struct {
 		availableCapacity(int) int
 	}
 	stages stageReadinessProvider
+	// managedVLLMModels returns the cached managed vLLM model report. It is
+	// set once before the agent serves and may be nil.
+	managedVLLMModels func() []cluster.ManagedVLLMModel
 }
 
 type statusResponse struct {
@@ -50,6 +53,7 @@ type statusResponse struct {
 	Models                    []engine.Model               `json:"models"`
 	Engines                   []engine.Status              `json:"engines,omitempty"`
 	SupportedShardModels      []string                     `json:"supported_shard_models,omitempty"`
+	ManagedVLLMModels         []cluster.ManagedVLLMModel   `json:"managed_vllm_models,omitempty"`
 	MaxLayersItCanHost        int                          `json:"max_layers_it_can_host,omitempty"`
 	AllowInsecureShardNetwork bool                         `json:"allow_insecure_shard_network,omitempty"`
 	CurrentStageAssignments   int                          `json:"current_stage_assignments,omitempty"`
@@ -104,6 +108,10 @@ func (c *statusComponent) snapshot() statusResponse {
 	stageReadiness := c.stages.readinessSnapshot()
 	verifiedModels, verifiedMaxLayers := verifiedStageReadiness(cfg, engines)
 	supportedShardModels := mergeShardModels(verifiedModels, stageReadiness.SupportedModels)
+	var managedVLLMModels []cluster.ManagedVLLMModel
+	if c.managedVLLMModels != nil {
+		managedVLLMModels = c.managedVLLMModels()
+	}
 	return statusResponse{
 		ID:                        cfg.NodeID,
 		Version:                   version.String(),
@@ -118,6 +126,7 @@ func (c *statusComponent) snapshot() statusResponse {
 		Models:                    models,
 		Engines:                   engines,
 		SupportedShardModels:      supportedShardModels,
+		ManagedVLLMModels:         managedVLLMModels,
 		MaxLayersItCanHost:        max(verifiedMaxLayers, stageReadiness.MaxLayersItCanHost),
 		AllowInsecureShardNetwork: cfg.AllowInsecureShardNetwork,
 		CurrentStageAssignments:   stageReadiness.Assignments,

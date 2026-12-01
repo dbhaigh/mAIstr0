@@ -47,6 +47,7 @@ type Agent struct {
 	mem                 memory.Store
 	generateIdempotency *generateIdempotencyCache
 	statusReporter      *statusComponent
+	vllmModelReport     *managedVLLMModelReport
 	managedEngines      *supervisor.Manager
 	rpcRelays           *rpcRelayManager
 	rpcRelayMu          sync.Mutex
@@ -198,6 +199,8 @@ func newAgentWithNormalizedConfig(cfg config.NodeConfig, tasks *taskmgr.Manager,
 	link := newOrchestratorLink(state, identity, telemetry, engines, tasks, events)
 	stages := newStageComponent()
 	statusReporter := newStatusComponent(state, telemetry, engines, executor, stages)
+	vllmModelReport := newManagedVLLMModelReport(managedEngines.VLLMModels)
+	statusReporter.managedVLLMModels = vllmModelReport.snapshot
 	peers := newPeerComponent(
 		state, telemetry, engines, executor, tasks,
 		func() *http.Client { return link.peerClient },
@@ -214,6 +217,7 @@ func newAgentWithNormalizedConfig(cfg config.NodeConfig, tasks *taskmgr.Manager,
 		peerComponent:       peers,
 		generateIdempotency: newGenerateIdempotencyCache(),
 		statusReporter:      statusReporter,
+		vllmModelReport:     vllmModelReport,
 		managedEngines:      managedEngines,
 	}
 	link.statusSnapshot = a.status

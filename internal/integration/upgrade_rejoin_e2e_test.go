@@ -24,17 +24,6 @@ import (
 
 func TestUpgradeRejoinTwoNodeLocalCluster(t *testing.T) {
 	directory := t.TempDir()
-	dataDir := filepath.Join(directory, "user-data")
-	if err := os.MkdirAll(dataDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{
-		"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
-		"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
-	} {
-		t.Setenv(name, dataDir)
-	}
-
 	root := repositoryRoot(t)
 	installedDir := filepath.Join(directory, "installed")
 	sourceDir := filepath.Join(directory, "source")
@@ -49,8 +38,22 @@ func TestUpgradeRejoinTwoNodeLocalCluster(t *testing.T) {
 	}
 	installedBinary := filepath.Join(installedDir, "maistr0"+extension)
 	sourceBinary := filepath.Join(sourceDir, "maistr0"+extension)
+	// Build with the caller's Go environment. Redirecting HOME first would put
+	// a read-only module cache inside the test directory, which TempDir cleanup
+	// cannot remove on Unix.
 	buildUpgradeBinary(t, root, installedBinary, "0.1.1.16")
 	buildUpgradeBinary(t, root, sourceBinary, "0.1.1.17")
+
+	dataDir := filepath.Join(directory, "user-data")
+	if err := os.MkdirAll(dataDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+		"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+	} {
+		t.Setenv(name, dataDir)
+	}
 
 	orchestratorConfig := config.DefaultOrchestratorConfig()
 	orchestratorConfig.Mode = config.OrchestratorModeMinimal

@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"path"
 	"strings"
+
+	"github.com/maistr0/maistr0/internal/closeutil"
 )
 
 const (
@@ -127,7 +129,7 @@ func (b *Backend) request(
 		}
 		return ErrServerUnavailable
 	}
-	defer response.Body.Close()
+	defer closeutil.Discard(response.Body)
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maximumResponseBytes))
 		switch response.StatusCode {
@@ -175,7 +177,7 @@ func (b *Backend) verifyAuthentication(ctx context.Context) error {
 		}
 		return ErrServerUnavailable
 	}
-	defer response.Body.Close()
+	defer closeutil.Discard(response.Body)
 	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maximumResponseBytes))
 	if response.StatusCode != http.StatusUnauthorized && response.StatusCode != http.StatusForbidden {
 		return ErrAuthenticationRequired

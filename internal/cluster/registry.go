@@ -10,6 +10,7 @@ import (
 
 	"github.com/maistr0/maistr0/internal/engine"
 	"github.com/maistr0/maistr0/internal/hardware"
+	"github.com/maistr0/maistr0/internal/shard"
 	"github.com/maistr0/maistr0/internal/version"
 )
 
@@ -26,6 +27,7 @@ type NodeStatus struct {
 	Models                    []engine.Model               `json:"models"`
 	Engines                   []engine.Status              `json:"engines,omitempty"`
 	SupportedShardModels      []string                     `json:"supported_shard_models,omitempty"`
+	ManagedVLLMModels         []ManagedVLLMModel           `json:"managed_vllm_models,omitempty"`
 	MaxLayersItCanHost        int                          `json:"max_layers_it_can_host,omitempty"`
 	AllowInsecureShardNetwork bool                         `json:"allow_insecure_shard_network,omitempty"`
 	CurrentStageAssignments   int                          `json:"current_stage_assignments,omitempty"`
@@ -53,6 +55,25 @@ type UpgradeStatus struct {
 	TicketStatus  string    `json:"ticket_status"`
 	FailureReason string    `json:"failure_reason,omitempty"`
 	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// ManagedVLLMModel describes the model one managed vLLM engine on a node is
+// configured to serve by Hugging Face model ID, read from the node's cache
+// without loading tensors. The orchestrator plans first-time vLLM deployments
+// from these entries. An entry with Error set, or without cached weights, is
+// never deployed on demand.
+type ManagedVLLMModel struct {
+	EngineID string `json:"engine_id"`
+	// Model is the configured model ID, which is also the name vLLM serves.
+	Model string `json:"model"`
+	// Revision is a digest of config.json and the weight file names and
+	// sizes. Nodes are planned together only when it matches.
+	Revision string `json:"revision,omitempty"`
+	// Profile uses the model's declared context length.
+	Profile       *shard.ModelProfile `json:"profile,omitempty"`
+	WeightsCached bool                `json:"weights_cached"`
+	// Error is a fixed reason code; it never carries a path or message.
+	Error string `json:"error,omitempty"`
 }
 
 func (s UpgradeStatus) Active() bool {

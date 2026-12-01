@@ -136,22 +136,7 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), routerRequestTimeout)
 	defer cancel()
-	if preferredModel != "" && !s.hasReadyModel(preferredModel) {
-		intent := DefaultShardIntent(scheduler.Subtask{
-			ID: "router", TaskType: "general", PreferredModel: preferredModel,
-		})
-		intent.Model = preferredModel
-		if s.shardIntents == nil {
-			writeRouterError(w, http.StatusServiceUnavailable, "requested model is not ready")
-			return
-		}
-		if _, err := s.shardIntents.Ensure(ctx, intent); err != nil {
-			writeRouterError(w, http.StatusServiceUnavailable, apperr.UnavailableError(
-				fmt.Errorf("model %q is unavailable and automatic shard deployment failed: %w", preferredModel, err),
-			).Error())
-			return
-		}
-	}
+
 	tried := make(map[string]bool)
 	backoff := 100 * time.Millisecond
 	dispatchedAttempts := 0
@@ -167,6 +152,18 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		assignment, assignErr := s.assignRouterRequest(preferredModel, route.Protocol, tried)
+		if assignErr != nil && attemptNumber == 1 && preferredModel != "" && s.shardIntents != nil {
+			// Only a request that cannot be placed pays for reconciliation.
+			ensureErr := s.shardIntents.EnsureModel(ctx, preferredModel)
+			switch {
+			case ensureErr == nil:
+				assignment, assignErr = s.assignRouterRequest(preferredModel, route.Protocol, tried)
+			case errors.Is(ensureErr, errShardModelNotDeployable) || ctx.Err() != nil:
+			default:
+				assignErr = apperr.UnavailableError(fmt.Errorf(
+					"model %q is unavailable and automatic shard deployment failed: %w", preferredModel, ensureErr))
+			}
+		}
 		if assignErr != nil {
 			if errors.Is(assignErr, apperr.Unavailable) {
 				recordEvent(routerRequestEvent{RequestID: requestID, Phase: "finished", Timestamp: time.Now(), FailureClass: "shard_group_unavailable"})
@@ -188,13 +185,7 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		pairKey := routerPairKey(assignment.NodeID, assignment.Model)
-		if strings.HasPrefix(assignment.Engine, "shard-group:") && s.shardIntents != nil {
-			if err := s.shardIntents.Touch(assignment.Model); err != nil {
-				recordEvent(routerRequestEvent{RequestID: requestID, Phase: "finished", Timestamp: time.Now(), FailureClass: "shard_intent_persistence"})
-				writeRouterError(w, http.StatusInternalServerError, apperr.InternalError(fmt.Errorf("persist shard demand: %w", err)).Error())
-				return
-			}
-		}
+
 		if !s.routerBreakers.acquire(assignment.NodeID, assignment.Model) {
 			tried[pairKey] = true
 			continue
@@ -249,10 +240,14 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 		var reservation workpool.CapacityReservation
 		recordEvent(routerRequestEvent{RequestID: requestID, AttemptID: attemptID, Phase: "queued", Timestamp: time.Now(),
 			NodeID: assignment.NodeID, Model: assignment.Model, Engine: assignment.Engine})
+		// attemptParent bounds the upstream call. For a shard group it is the
+		// group's request context, which the shard manager cancels when the
+		// group stays degraded past its grace period.
+		attemptParent := ctx
 		if isShardGroup {
-			releaseRequest, err := s.shards.AcquireRequest(ctx, shardGroupID)
+			shardCtx, releaseRequest, err := s.shards.AcquireRequestContext(ctx, shardGroupID)
 			if err != nil {
-				// AcquireRequest returns no release callback on error.
+				// AcquireRequestContext returns no release callback on error.
 				s.routerBreakers.releaseProbe(assignment.NodeID, assignment.Model)
 				recordEvent(routerRequestEvent{RequestID: requestID, AttemptID: attemptID, Phase: "attempt_failed",
 					Timestamp: time.Now(), FailureClass: "reservation"})
@@ -283,6 +278,7 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 				writeRouterError(w, http.StatusServiceUnavailable, "shard head model does not match saved group; stop and start the group to restore its model: "+verifyErr.Error())
 				return
 			}
+			attemptParent = shardCtx
 			reservation = staticRouterReservation{target: workpool.CapacityTarget{
 				NodeID: assignment.NodeID, Address: assignment.Address,
 			}, release: releaseRequest}
@@ -333,7 +329,7 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 		if r.URL.RawQuery != "" {
 			upstreamURL += "?" + r.URL.RawQuery
 		}
-		attemptCtx, attemptCancel := context.WithCancel(ctx)
+		attemptCtx, attemptCancel := context.WithCancel(attemptParent)
 		upstreamReq, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, upstreamURL, bytes.NewReader(body))
 		if err != nil {
 			attemptCancel()
@@ -376,6 +372,8 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 				}
 			} else if ttfbExpired.Load() {
 				failureClass = "time_to_first_byte_timeout"
+			} else if errors.Is(context.Cause(attemptCtx), errShardGroupDegraded) {
+				failureClass = "shard_group_unavailable"
 			} else if errors.Is(requestErr, context.DeadlineExceeded) {
 				failureClass = "timeout"
 			} else if errors.Is(requestErr, context.Canceled) {

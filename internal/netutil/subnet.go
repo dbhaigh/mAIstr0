@@ -9,17 +9,6 @@ import (
 	"time"
 )
 
-func IsOnLocalSubnet(remoteIP net.IP) (bool, error) {
-	if remoteIP == nil {
-		return false, nil
-	}
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return false, err
-	}
-	return containsIP(addrs, remoteIP), nil
-}
-
 // IsLocalAddress reports whether remote is a loopback address or an exact
 // address assigned to one of this machine's network interfaces.
 func IsLocalAddress(remote net.Addr) (bool, error) {

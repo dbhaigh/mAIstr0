@@ -332,7 +332,7 @@ func TestHermesRequiresPinnedAuthenticatedDurableRunsAPI(t *testing.T) {
 
 func TestHermesSessionMapsFragmentedEventsAndRedactsToolPreviews(t *testing.T) {
 	fake := newFakeHermesServer(t, "stream")
-	backend, session := newTestBackend(t, fake)
+	backend, _ := newTestBackend(t, fake)
 	if _, err := backend.CreateSession("unsupported", agent.SessionConfig{MaxSteps: 1}); !errors.Is(err, ErrUnsupportedConfiguration) {
 		t.Fatalf("unsupported session options error = %v", err)
 	}

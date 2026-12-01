@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -282,5 +283,51 @@ func TestRestartClosesRunningAttemptAsOutcomeUnknown(t *testing.T) {
 	}
 	if _, err := reopened.ResumeTaskChecked(task.ID); !errors.Is(err, ErrOutcomeUnknown) {
 		t.Fatalf("resume after restart = %v, want ErrOutcomeUnknown", err)
+	}
+}
+
+type failOnceSaveStore struct {
+	Store
+	failNext atomic.Bool
+}
+
+func (s *failOnceSaveStore) Save(task *Task) error {
+	if s.failNext.CompareAndSwap(true, false) {
+		return errors.New("simulated task-store failure")
+	}
+	return s.Store.Save(task)
+}
+
+func TestBeginDispatchAttemptPersistenceFailureLeavesNoAttempt(t *testing.T) {
+	store := &failOnceSaveStore{Store: NewMemoryStore()}
+	manager, err := NewManagerWithStore(store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeutil.Discard(manager)
+	assignment := scheduler.Assignment{
+		Subtask: scheduler.Subtask{ID: "work"}, NodeID: "node-a", Model: "model-a",
+	}
+	task, err := manager.CreateChecked("attempt not recorded", []scheduler.Assignment{assignment})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.StartSubtaskChecked(task.ID, "work"); err != nil {
+		t.Fatal(err)
+	}
+	store.failNext.Store(true)
+
+	if _, err := manager.BeginDispatchAttemptChecked(task.ID, "work", assignment); err == nil {
+		t.Fatal("attempt began although it could not be recorded")
+	}
+	// No request was sent, so nothing may claim that one is running: that
+	// would block every retry and be reported as an unknown outcome on restart.
+	current, _ := manager.Get(task.ID)
+	if attempts := current.Subtasks[0].Attempts; len(attempts) != 0 {
+		t.Fatalf("attempts after failed begin = %+v, want none", attempts)
+	}
+	number, err := manager.BeginDispatchAttemptChecked(task.ID, "work", assignment)
+	if err != nil || number != 1 {
+		t.Fatalf("retry after the store recovered = attempt %d, %v; want attempt 1", number, err)
 	}
 }

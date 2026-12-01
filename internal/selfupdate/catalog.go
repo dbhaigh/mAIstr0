@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/maistr0/maistr0/internal/httpx"
+
+	"github.com/maistr0/maistr0/internal/closeutil"
 )
 
 const (
@@ -171,7 +173,7 @@ func FetchReleaseCatalog(ctx context.Context, client *http.Client, manifestURL s
 	if err != nil {
 		return ReleaseCatalog{}, fmt.Errorf("fetch central update manifest: %w", err)
 	}
-	defer response.Body.Close()
+	defer closeutil.Discard(response.Body)
 	if response.StatusCode != http.StatusOK {
 		return ReleaseCatalog{}, fmt.Errorf("central update manifest returned %s", response.Status)
 	}
@@ -266,15 +268,17 @@ func DownloadCentralArtifact(
 	if err != nil || !sameArtifact(actual, manifest) {
 		return "", Manifest{}, errors.New("central update artifact platform or build metadata mismatch")
 	}
+	// CreateTemp yields mode 0600; the version probe below must be able to
+	// execute the verified artifact on Unix.
+	if err := os.Chmod(staged, 0o700); err != nil {
+		return "", Manifest{}, fmt.Errorf("make central update artifact executable: %w", err)
+	}
 	reportedVersion, err := executableVersion(staged)
 	if err != nil {
 		return "", Manifest{}, fmt.Errorf("read central update artifact version: %w", err)
 	}
 	if reportedVersion != update.Catalog.Version {
 		return "", Manifest{}, fmt.Errorf("central update artifact reports version %s, expected %s", reportedVersion, update.Catalog.Version)
-	}
-	if err := os.Chmod(staged, 0o700); err != nil {
-		return "", Manifest{}, fmt.Errorf("make central update artifact executable: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return "", Manifest{}, err
