@@ -720,14 +720,12 @@ func (i *Identity) bootstrapTransport(expectedID, fingerprint string, allowUntru
 // NewPairingPIN creates a short-lived code accepted during first-contact
 // pairing. The code is not persisted and must be communicated out of band.
 func (i *Identity) NewPairingPIN() (string, error) {
-	var random [4]byte
-	if _, err := rand.Read(random[:]); err != nil {
+	pin, err := generatePairingPIN()
+	if err != nil {
 		auditTrustBoundary(slog.LevelError, "pairing.pin_generation",
 			"identity_id", i.id, "outcome", "failed")
-		return "", fmt.Errorf("peeridentity: generate pairing PIN: %w", err)
+		return "", err
 	}
-	value := uint32(random[0])<<24 | uint32(random[1])<<16 | uint32(random[2])<<8 | uint32(random[3])
-	pin := fmt.Sprintf("%06d", value%900000+100000)
 	expiresAt := i.pairingNow().Add(30 * time.Minute)
 	i.mu.Lock()
 	i.pairingPIN = pin
@@ -737,6 +735,43 @@ func (i *Identity) NewPairingPIN() (string, error) {
 	auditTrustBoundary(slog.LevelInfo, "pairing.pin_generation",
 		"identity_id", i.id, "expires_at", expiresAt, "outcome", "generated")
 	return pin, nil
+}
+
+func generatePairingPIN() (string, error) {
+	var random [4]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", fmt.Errorf("peeridentity: generate pairing PIN: %w", err)
+	}
+	value := uint32(random[0])<<24 | uint32(random[1])<<16 | uint32(random[2])<<8 | uint32(random[3])
+	return fmt.Sprintf("%06d", value%900000+100000), nil
+}
+
+// EnsurePairingPIN returns the active code or creates one if it is inactive.
+func (i *Identity) EnsurePairingPIN() (string, time.Time, error) {
+	i.mu.Lock()
+	now := i.pairingNow()
+	if i.pairingPINActiveLocked(now) {
+		pin, expiresAt := i.pairingPIN, i.pairingExpires
+		i.mu.Unlock()
+		return pin, expiresAt, nil
+	}
+	if i.pairingAttempts >= 20 && now.Before(i.pairingExpires) {
+		i.mu.Unlock()
+		return "", time.Time{}, errors.New("peeridentity: pairing PIN is locked after too many failed attempts")
+	}
+	pin, err := generatePairingPIN()
+	if err != nil {
+		i.mu.Unlock()
+		return "", time.Time{}, err
+	}
+	i.pairingPIN = pin
+	i.pairingExpires = now.Add(30 * time.Minute)
+	i.pairingAttempts = 0
+	expiresAt := i.pairingExpires
+	i.mu.Unlock()
+	auditTrustBoundary(slog.LevelInfo, "pairing.pin_generation",
+		"identity_id", i.id, "expires_at", expiresAt, "outcome", "generated")
+	return pin, expiresAt, nil
 }
 
 // VerifyPairingPIN checks the active short-lived pairing code.

@@ -224,6 +224,9 @@ func TestPairingPINLimitsFailedAttempts(t *testing.T) {
 	if identity.ConsumePairingPIN(pin) {
 		t.Fatal("pairing PIN remained active after too many failed attempts")
 	}
+	if _, _, err := identity.EnsurePairingPIN(); err == nil {
+		t.Fatal("automatic PIN creation bypassed the failed-attempt lockout")
+	}
 }
 
 func TestExpiredPeerCertificateIsRejected(t *testing.T) {

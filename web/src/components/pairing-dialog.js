@@ -57,12 +57,12 @@ export function openPairingDialog(node = null) {
       ? `Pair ${node.id} with this cluster`
       : `Re-pair ${node.id} with this cluster`;
     if (description) description.textContent = invitation
-      ? `Send a pairing invitation to ${node.address}. The node must confirm locally before it joins.`
+      ? `Enter the one-use PIN and verified certificate fingerprint shown on ${node.id}'s local Setup page. The node must confirm locally before it joins.`
       : "Enter this cluster's HTTPS address and an active one-use PIN. The selected node must be online and already trusted by this cluster.";
     if (pairingAddressField) pairingAddressField.hidden = invitation;
     if (pairingAddress) pairingAddress.required = !invitation;
     if (pairingAddress) pairingAddress.value = dashboardState.pairing.status?.address || dashboardState.pairing.status?.orchestrator_addr || "";
-    if (pairingCode) pairingCode.value = dashboardState.pairing.status?.role === "orchestrator" ? dashboardState.pairing.status.pin || "" : "";
+    if (pairingCode) pairingCode.value = !invitation && dashboardState.pairing.status?.role === "orchestrator" ? dashboardState.pairing.status.pin || "" : "";
     if (pairingConnectButton) pairingConnectButton.textContent = invitation ? "Send invitation" : "Re-pair node";
   } else {
     if (pairingAddressField) pairingAddressField.hidden = false;
@@ -150,6 +150,25 @@ export async function loadPairingStatus() {
     }
     dashboardState.pairing.status = status;
     if (pairingFingerprintDisplay) pairingFingerprintDisplay.textContent = status.fingerprint || "Unavailable";
+    const nodePINView = document.getElementById?.("node-pairing-pin-view");
+    const nodePIN = document.getElementById?.("node-pairing-pin");
+    const nodePINState = document.getElementById?.("node-pairing-pin-state");
+    if (nodePINView) nodePINView.hidden = status.role !== "node";
+    if (status.role === "node") {
+      try {
+        const nodePINStatus = await fetchJSON("/api/pairing/node-pin");
+        if (!/^[0-9]{6}$/.test(nodePINStatus.pin) || !Number.isFinite(Date.parse(nodePINStatus.expires_at))) {
+          throw new Error("The node did not return an active PIN.");
+        }
+        if (nodePIN) nodePIN.textContent = nodePINStatus.pin;
+        if (nodePINState) nodePINState.textContent = nodePINStatus.locked
+          ? `Too many failed attempts. A new PIN will be available after ${new Date(nodePINStatus.expires_at).toLocaleTimeString()}.`
+          : `Expires ${new Date(nodePINStatus.expires_at).toLocaleTimeString()}. This PIN changes when used or expired.`;
+      } catch (err) {
+        if (nodePIN) nodePIN.textContent = "Unavailable";
+        if (nodePINState) nodePINState.textContent = `Could not load node pairing PIN: ${err.message}`;
+      }
+    }
     if (status.role === "orchestrator") {
       const pinViewModel = dashboardViewModel.pairingPINViewModel(status);
       if (pairingPinView) pairingPinView.hidden = !pinViewModel.visible;
@@ -201,18 +220,13 @@ export async function loadPairingStatus() {
         document.querySelector('[data-window="setup-panel"]')?.click();
         document.getElementById("setup-pairing-tab")?.click();
       }
-      const invitationPending = await checkPairingInvitation();
+      await checkPairingInvitation();
       if ((status.auto_join_available || status.joined || status.trusted) && dashboardState.pairing.dialogAutoOpened) {
         pairingConnectDialog?.close();
         dashboardState.pairing.dialogAutoOpened = false;
         dashboardState.pairing.promptShown = false;
       }
-      if (!invitationPending && !status.joined && !status.trusted && status.pairing_required !== false &&
-          !status.auto_join_available && !dashboardState.pairing.promptShown) {
-        dashboardState.pairing.promptShown = true;
-        dashboardState.pairing.dialogAutoOpened = true;
-        openPairingDialog();
-      } else if (status.joined) {
+      if (status.joined) {
         dashboardState.pairing.promptShown = false;
         dashboardState.pairing.dialogAutoOpened = false;
       }

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.1.1.24 (2026-12-07)
+
+- Bumped the release version to `0.1.1.24`.
+- Added a node-issued one-use PIN above the certificate fingerprint on the
+  node's local Setup page. It persists in the native credential store across
+  restarts and rotates on invitation use or after 30 minutes. Discovered-node
+  invitations can use it while retaining local fingerprint confirmation and
+  the legacy invitation flow. The node join form no longer opens automatically,
+  leaving the Setup page visible; it can still be opened from Pairing access.
+
 ## 0.1.1.23 (2026-12-07)
 
 - Bumped the release version to `0.1.1.23`.

@@ -5,7 +5,7 @@ across trusted LAN machines. It includes a web dashboard, worker nodes,
 interactive agents, and synchronized cluster memory; a cloud service is not
 required.
 
-Current version: **0.1.1.23**. See the [changelog](./changelog.md#01123-2026-12-07)
+Current version: **0.1.1.24**. See the [changelog](./changelog.md#01124-2026-12-07)
 and the [documentation index](./docs/README.md).
 
 ## Quick start
@@ -62,6 +62,9 @@ verification disabled. For other connections, pair in the **Setup** panels
 using the one-time PIN and independently verified certificate fingerprint.
 Find the PIN below the certificate fingerprint in the orchestrator's local
 **Setup > Pairing access** panel.
+For an invitation initiated from the orchestrator, use the separate node PIN
+shown above the fingerprint on the node's local **Setup > Pairing access**
+panel and confirm the invitation on the node.
 Enable strict verification in **Pairing access** to require both checks for
 every new join or re-pair. Discovery by itself never establishes trust. For
 unattended enrollment, provide the PIN securely with `--pairing-pin`; do not
@@ -91,8 +94,10 @@ service to manage stopped nodes from the dashboard; see
 - Pair only machines you trust. Verify the orchestrator's 64-hex-character
   SHA-256 certificate fingerprint through an authenticated out-of-band channel
   and supply it for first-contact pairing, together with the one-time PIN.
-- Private keys stay in memory and are not written to disk. A fresh certificate
-  is created at every process start, so peers must be re-paired after restart.
+- By default, private keys stay in memory and a fresh certificate is created
+  at each process start. Peers must establish trust in the new certificate
+  through the pairing policy or upgrade rejoin flow. Protected identity mode
+  can instead keep a stable key in the native credential store.
 - Discovery and election do not authenticate peers or provide partition-safe
   consensus. Mutating cluster requests still require current authority and
   authenticated trust.

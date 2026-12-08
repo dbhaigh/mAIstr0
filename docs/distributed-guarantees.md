@@ -33,10 +33,6 @@ The runtime does **not** provide:
   heals, the losing coordinator yields. Memory merges are additive and
   idempotent. Task history replaces records by task ID. Neither replays or
   reconciles the work each side performed independently.
-- **Node-side admission for every inference route.** The orchestrator
-  limits the work it routes or dispatches to each worker. A worker enforces
-  `max_concurrent_tasks` for `/execute` and stage requests, but not for direct
-  `/generate`, `/chat`, transparent-proxy, or dialogue requests.
 - **Forced termination of uncooperative handlers.** SIGTERM, Ctrl+C, and
   tray **Quit** initiate cooperative component shutdown. Pending protocol
   classifiers are closed and joined; HTTP handlers receive cancellation and
@@ -46,8 +42,6 @@ The runtime does **not** provide:
   default action. Startup calls without context support may
   finish before component shutdown begins. Restart recovery marks persisted
   active dispatch attempts as outcome-unknown and non-resumable.
-- **Crash-atomic trust persistence.** Pairing writes the trust file in place.
-  A crash or disk failure during the write can leave it unreadable.
 
 ## Coordinator discovery, election, and failover
 
@@ -105,6 +99,11 @@ The runtime does **not** provide:
   after 20 failed attempts. A successful remote join rotates the PIN.
   (`TestPairingPINLifecycleCharacterization`,
   `TestRemotePINJoinRotatesPINForNextJoin`)
+- A node invitation PIN persists in the native credential store, expires after
+  30 minutes, and rotates on consumption or expiry. It is local-dashboard-only
+  and does not replace the node operator's fingerprint confirmation.
+  (`TestNodePairingPINPersistsAndRotates`,
+  `TestNodePINInvitationRequiresPINAndLocalConfirmation`)
 - A rejected join (wrong, expired, or reused PIN) leaves the trust roster
   unchanged. (`TestRemotePairingJoinRejectionsLeaveTrustUnchanged`)
 - Pinned clients refuse a server that presents a different certificate, or a
@@ -144,11 +143,11 @@ The runtime does **not** provide:
 - Ejection propagation is best-effort. Partitions, early promotion, and older
   versions can leave a coordinator with a stale blocklist; a device can also
   rejoin with a different self-selected node ID.
-- Trust-file writes are not crash-atomic. A failed pin write is rolled back in
-  memory, so the peer stays untrusted. A failed ordinary pin-revocation write
-  keeps the peer revoked in memory but leaves it trusted on disk, so trust
-  returns after a restart unless the revocation is retried. Ejection instead
-  rolls back its in-memory changes if persistence fails and reports an error.
+- Trust updates use an owner-restricted temporary file, file sync, and atomic
+  replacement, with directory sync where supported. Failed additions,
+  revocations, and ejections roll back the in-memory state. A directory-sync
+  error can occur after replacement, so a failed write does not prove that the
+  old on-disk state remains; reconcile before retrying.
   (`TestTrustPersistenceFailureCharacterization`,
   `TestPairingJoinPersistenceFailureCharacterization`)
 - A pairing join whose trust write fails returns HTTP 400, not a server error,
@@ -219,6 +218,9 @@ The runtime does **not** provide:
   stream is committed. (`TestRouterReleasesCapacityOnEveryTerminalPath`)
 - Concurrent routed requests never exceed a node's orchestrator-side
   capacity. (`TestRouterConcurrentRequestsNeverExceedNodeCapacity`)
+- Workers also apply their execution-capacity gate to direct generation,
+  chat, proxy, managed-engine proxy, and dialogue inference.
+  (`TestDirectGenerateWaitsForNodeExecutionCapacity`)
 - A shard-group request lease is single-use and remains safe when the group
   is stopped while the lease is held.
   (`TestShardAcquireRequestReleaseIsSingleUseAcrossStop`)
@@ -231,8 +233,6 @@ The runtime does **not** provide:
 
 - Reservations are local to one orchestrator process. Two coordinators in a
   partition reserve against the same worker independently.
-- A worker does not apply its own capacity limit to direct generate, chat,
-  proxy, or dialogue requests.
 - Router timeouts and handler panics release reservations through deferred
   calls, but no test asserts those paths.
 

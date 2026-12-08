@@ -24,6 +24,16 @@ The coordinator's roster entry cannot override that leaf; invalid roster
 certificates are rejected before any trust writes. Disk failures can still
 leave partially persisted enrollment; trust storage is not transactional.
 
+The additive node-PIN invitation flow reads `GET /api/pairing/node-pin` only
+on the node's loopback dashboard, and sends `node_pin` and the verified node
+fingerprint to `POST /api/discovery/{id}/pairing/invite`. The coordinator uses
+the distinct `POST /api/pairing/node-invitation` endpoint and requires the
+node's `node_pin_verified` response; older nodes cannot silently accept this
+flow. The node PIN is consumed on receipt, before local acceptance, and the
+operator must still verify the coordinator fingerprint. Existing `pin`-based
+invitations remain supported. Node PINs persist in the OS credential store,
+expire after 30 minutes, and lock after 20 failed attempts until expiry.
+
 Pairing status adds the public `fingerprint`; remote TLS status omits PIN and
 exposes only the active PIN's expiry. `auto_join_available` reports a discovered
 coordinator on a local interface prefix when strict mode is disabled. Local

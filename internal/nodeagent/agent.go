@@ -19,6 +19,7 @@ import (
 	"github.com/maistr0/maistr0/internal/logging"
 	"github.com/maistr0/maistr0/internal/memory"
 	"github.com/maistr0/maistr0/internal/nodeagent/supervisor"
+	"github.com/maistr0/maistr0/internal/peeridentity"
 	"github.com/maistr0/maistr0/internal/scheduler"
 	"github.com/maistr0/maistr0/internal/selfupdate"
 	"github.com/maistr0/maistr0/internal/taskmgr"
@@ -54,6 +55,7 @@ type Agent struct {
 	runtimeSettingsMu   sync.RWMutex
 	runtimeSettings     config.RuntimeSettings
 	runtimeSettingsPath string
+	nodePairingPIN      nodePairingPINStore
 	lifecycleMu         sync.RWMutex
 	shutdown            func()
 	// upgradeMu protects upgradeRequester and upgradeStatus; it is not held while calling either callback.
@@ -87,6 +89,7 @@ type pairingInvitationRequest struct {
 	OrchestratorID string    `json:"orchestrator_id"`
 	Address        string    `json:"address"`
 	PIN            string    `json:"pin"`
+	NodePIN        string    `json:"node_pin,omitempty"`
 	ExpiresAt      time.Time `json:"expires_at"`
 }
 
@@ -303,6 +306,13 @@ func (a *Agent) InitializeIdentity() error {
 		})
 		a.dispatchClient = httpx.NewClient(httpx.ClientOptions{Timeout: httpx.InferenceTimeout, Transport: transport})
 		a.streamClient = httpx.NewClient(httpx.ClientOptions{Transport: transport})
+	}
+	if a.nodePairingPIN == nil {
+		nodePIN, err := peeridentity.NewNodePairingPIN(a.identityComponent.identity)
+		if err != nil {
+			return fmt.Errorf("initialize node pairing PIN: %w", err)
+		}
+		a.nodePairingPIN = nodePIN
 	}
 	a.rpcRelayMu.Lock()
 	defer a.rpcRelayMu.Unlock()

@@ -14,6 +14,25 @@ import (
 	"time"
 )
 
+type nodePairingPINStore interface {
+	Current() (string, time.Time, bool, error)
+	Consume(string) (bool, error)
+}
+
+func (a *Agent) handleNodePairingPIN(w http.ResponseWriter, _ *http.Request) {
+	if a.nodePairingPIN == nil {
+		writeError(w, apperr.UnavailableError(errors.New("node pairing PIN is not initialized")))
+		return
+	}
+	pin, expiresAt, locked, err := a.nodePairingPIN.Current()
+	if err != nil {
+		writeError(w, apperr.UnavailableError(fmt.Errorf("node pairing PIN credential store unavailable: %w", err)))
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"pin": pin, "expires_at": expiresAt, "locked": locked})
+}
+
 func (a *Agent) handlePairingStatus(w http.ResponseWriter, _ *http.Request) {
 	cfg := a.configSnapshot()
 	orchestratorID := a.getOrchestratorID()
@@ -111,6 +130,14 @@ func (a *Agent) handlePairingConnect(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Agent) handlePairingInvitation(w http.ResponseWriter, r *http.Request) {
+	a.handlePairingInvitationRequest(w, r, false)
+}
+
+func (a *Agent) handleNodePINInvitation(w http.ResponseWriter, r *http.Request) {
+	a.handlePairingInvitationRequest(w, r, true)
+}
+
+func (a *Agent) handlePairingInvitationRequest(w http.ResponseWriter, r *http.Request, requireNodePIN bool) {
 	if r.TLS == nil {
 		http.Error(w, "pairing invitations require HTTPS", http.StatusUpgradeRequired)
 		return
@@ -152,12 +179,35 @@ func (a *Agent) handlePairingInvitation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	invitation.Fingerprint = fingerprint
+	if requireNodePIN {
+		if !config.ValidPairingPIN(request.NodePIN) {
+			writeError(w, apperr.Invalid(errors.New("a valid node pairing PIN is required")))
+			return
+		}
+		if a.nodePairingPIN == nil {
+			writeError(w, apperr.UnavailableError(errors.New("node pairing PIN is not initialized")))
+			return
+		}
+		valid, err := a.nodePairingPIN.Consume(request.NodePIN)
+		if err != nil {
+			writeError(w, apperr.UnavailableError(fmt.Errorf("verify node pairing PIN: %w", err)))
+			return
+		}
+		if !valid {
+			http.Error(w, "node pairing PIN is invalid, expired, or locked", http.StatusUnauthorized)
+			return
+		}
+	}
 	stored, err := a.orchestratorLink.storePairingInvitation(invitation, now)
 	if err != nil {
 		writeError(w, apperr.ConflictError(err))
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"accepted": true, "expires_at": stored.ExpiresAt})
+	result := map[string]any{"accepted": true, "expires_at": stored.ExpiresAt}
+	if requireNodePIN {
+		result["node_pin_verified"] = true
+	}
+	writeJSON(w, http.StatusAccepted, result)
 }
 
 func (a *Agent) handlePairingInvitationStatus(w http.ResponseWriter, _ *http.Request) {

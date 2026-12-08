@@ -43,9 +43,11 @@ func (a *Agent) run(ctx context.Context) error {
 	})
 	mux.HandleFunc("GET /api/status", a.handleSystemStatus)
 	mux.HandleFunc("GET /api/pairing/status", a.handlePairingStatus)
+	mux.Handle("GET /api/pairing/node-pin", peeridentity.LoopbackOnly(http.HandlerFunc(a.handleNodePairingPIN)))
 	mux.HandleFunc("POST /api/upgrade", a.handleUpgrade)
 	mux.HandleFunc("POST /api/pairing/connect", a.handlePairingConnect)
 	mux.HandleFunc("POST /api/pairing/invitation", a.handlePairingInvitation)
+	mux.HandleFunc("POST /api/pairing/node-invitation", a.handleNodePINInvitation)
 	mux.Handle("GET /api/pairing/invitation", peeridentity.LoopbackOnly(http.HandlerFunc(a.handlePairingInvitationStatus)))
 	mux.Handle("POST /api/pairing/invitation/accept", peeridentity.LoopbackOnly(http.HandlerFunc(a.handlePairingInvitationAccept)))
 	mux.Handle("POST /api/pairing/invitation/reject", peeridentity.LoopbackOnly(http.HandlerFunc(a.handlePairingInvitationReject)))
@@ -234,7 +236,7 @@ func (a *Agent) run(ctx context.Context) error {
 	handler := a.rejectQuorumReadOnlyWrites(a.rejectDrainingWork(mux))
 	trustedHandler := a.identityComponent.requireTrustedPeer(a.currentCoordinatorWriteFence(handler))
 	secureHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/api/pairing/invitation" {
+		if r.Method == http.MethodPost && (r.URL.Path == "/api/pairing/invitation" || r.URL.Path == "/api/pairing/node-invitation") {
 			handler.ServeHTTP(w, r)
 			return
 		}

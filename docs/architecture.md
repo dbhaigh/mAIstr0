@@ -53,7 +53,8 @@ the outgoing process defers ticket use until restart so its registration loop
 cannot race the replacement and consume the ticket first. The orchestrator
 atomically replaces the node's certificate pin, after which the normal peer
 roster refresh propagates it. The raw ticket remains in a separate protected
-cache; long-lived private keys are never persisted. Strict pairing and the
+cache. By default private keys are not persisted; protected identity mode can
+retain a stable key in the native credential store. Strict pairing and the
 verified fingerprint/PIN path remain in force for all other enrollment.
 
 For an OS-service-managed node, the independent

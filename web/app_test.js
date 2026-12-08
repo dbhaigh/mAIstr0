@@ -822,6 +822,14 @@ test("Setup page displays the orchestrator pairing PIN below its certificate fin
   assert.ok(fingerprintIndex < pinViewIndex);
 });
 
+test("Node Setup shows the node PIN above its certificate fingerprint", () => {
+  const nodePINIndex = indexSource.indexOf('id="node-pairing-pin-view"');
+  const fingerprintIndex = indexSource.indexOf('id="pairing-fingerprint-display"');
+  assert.notEqual(nodePINIndex, -1);
+  assert.notEqual(fingerprintIndex, -1);
+  assert.ok(nodePINIndex < fingerprintIndex);
+});
+
 test("Pairing access retains the generated PIN across TLS status refreshes and saves cluster policy", async () => {
   const sourceStart = pairingDialogSource.indexOf("let generatedPairingPIN = null;");
   const sourceEnd = pairingDialogSource.indexOf("\nasync function loadPairingStatus(", sourceStart);
@@ -2660,6 +2668,14 @@ test("Trusted nodes do not get restart prompts while awaiting registration", asy
   ) {
     let dialogsShown = 0;
     let dialogsClosed = 0;
+    const nodePINView = {};
+    const nodePIN = {};
+    const nodePINState = {};
+    const elements = {
+      "node-pairing-pin-view": nodePINView,
+      "node-pairing-pin": nodePIN,
+      "node-pairing-pin-state": nodePINState,
+    };
     const context = vm.createContext({
       fetchJSON: async (path) => path === "/api/pairing/status"
         ? {
@@ -2670,7 +2686,9 @@ test("Trusted nodes do not get restart prompts while awaiting registration", asy
           auto_join_available: autoJoinAvailable,
           orchestrator_addr: "https://192.168.1.10:7450",
         }
-        : { pending: false },
+        : path === "/api/pairing/node-pin"
+          ? { pin: "456789", expires_at: "2026-12-07T12:00:00Z", locked: false }
+          : { pending: false },
       pairingStatusWithGeneratedPIN: (status) => status,
       dashboardState: {
         nodes: [],
@@ -2696,16 +2714,18 @@ test("Trusted nodes do not get restart prompts while awaiting registration", asy
       pairingInvitationAcceptBtn: { addEventListener() {} },
       pairingInvitationDeclineBtn: { addEventListener() {} },
       openPairingDialog: () => { dialogsShown++; },
-      document: { querySelector: () => null },
+      document: { querySelector: () => null, getElementById: (id) => elements[id] },
     });
     vm.runInContext(pairingSource, context);
     await context.loadPairingStatus();
-    return { context, dialogsShown, dialogsClosed };
+    return { context, dialogsShown, dialogsClosed, nodePINView, nodePIN };
   }
 
   const automatic = await pairingContext(true);
   assert.equal(automatic.dialogsShown, 0);
   assert.equal(automatic.context.pairingPinView.hidden, true);
+  assert.equal(automatic.nodePINView.hidden, false);
+  assert.equal(automatic.nodePIN.textContent, "456789");
   assert.match(automatic.context.pairingState.textContent, /Connecting automatically/);
 
   const automaticAfterPrompt = await pairingContext(true, true);
@@ -2726,7 +2746,8 @@ test("Trusted nodes do not get restart prompts while awaiting registration", asy
   assert.equal(waitingForDiscovery.dialogsShown, 0);
 
   const manual = await pairingContext(false);
-  assert.equal(manual.dialogsShown, 1);
+  assert.equal(manual.dialogsShown, 0);
+  assert.equal(manual.nodePINView.hidden, false);
 });
 
 test("Pairing the local worker uses its join form, not an invitation to itself", () => {
@@ -2839,6 +2860,31 @@ test("Pairing a selected orchestrator sends its expected identity to the local n
     orchestrator_id: "selected-orchestrator",
   });
   assert.match(context.pairingStatus.textContent, /Connected to selected-orchestrator/);
+});
+
+test("A discovered node invitation sends the node's PIN and verified fingerprint", async () => {
+  const start = source.indexOf("pairingConnectForm?.addEventListener(");
+  const end = source.indexOf("\n});", start) + 4;
+  let submit;
+  let request;
+  const context = vm.createContext({
+    dashboardState: { pairing: { targetNode: { id: "worker", discovered: true } } },
+    pairingConnectForm: { addEventListener: (_event, handler) => { submit = handler; } },
+    pairingConnectButton: {},
+    pairingAddress: { value: "" },
+    pairingCode: { value: "456789" },
+    pairingFingerprint: { value: "a".repeat(64) },
+    pairingStatus: {},
+    pairingState: {},
+    pairingConnectDialog: { close() {} },
+    fetchJSON: async (endpoint, options) => { request = { endpoint, options }; return {}; },
+    loadPairingStatus: async () => {},
+    refresh: async () => {},
+  });
+  vm.runInContext(source.slice(start, end), context);
+  await submit({ preventDefault() {} });
+  assert.equal(request.endpoint, "/api/discovery/worker/pairing/invite");
+  assert.deepEqual(JSON.parse(request.options.body), { node_pin: "456789", fingerprint: "a".repeat(64) });
 });
 
 test("Invitation polling preserves typed verification and acceptance never copies the offered fingerprint", async () => {

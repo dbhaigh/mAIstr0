@@ -42,8 +42,8 @@ LocalSystem on Windows.
    be paired automatically without a new-join prompt; strict mode or an
    off-subnet connection still requires the verified fingerprint and PIN. An
    explicit upgrade can instead use the short-lived rejoin ticket described
-   below. The dashboard waits for a discovered candidate before prompting for
-   an untrusted pairing.
+   below. To start manual pairing, open the join form from the node's
+   **Pairing access** panel.
 3. For connections outside those prefixes, or whenever strict verification is
    enabled, enter the orchestrator's HTTPS address, out-of-band verified
    fingerprint, and PIN in the node's **Setup** panel. For unattended
@@ -56,6 +56,19 @@ comparison. Attempt and outcome logs omit PIN values. The local operator can
 view the active PIN or generate a replacement from the Setup panel. A PIN
 generated there remains visible across dashboard status refreshes without
 exposing it on remote TLS status requests.
+
+For an orchestrator-initiated invitation, the node's local **Setup > Pairing
+access** page shows a separate node PIN above its certificate fingerprint.
+Enter that PIN and the independently verified node fingerprint on the
+orchestrator's discovered-node pairing action. The node PIN is consumed and
+replaced when the invitation is received; the node operator must still verify
+the orchestrator fingerprint and accept the invitation locally. An unused
+node PIN is retained across restarts in the current account's native credential
+store, and automatically replaced on expiry. After 20 incorrect attempts it
+is locked until expiry. If the credential store is unavailable or locked, the
+node PIN is unavailable; there is no plaintext fallback. The legacy
+orchestrator-PIN invitation and node-initiated join remain available.
+Both peers must support node-PIN invitations; older nodes reject that path.
 
 Ejecting a node revokes its certificate, invalidates its outstanding rejoin
 tickets, and persists its node ID on an enrollment blocklist. The same ID

@@ -361,8 +361,9 @@ paths:
         "200":
           description: >-
             Pairing status includes the public 64-hex certificate fingerprint.
-            The active PIN is visible only on the local plaintext listener;
-            expiry is safe to show in remote TLS status responses.
+            The orchestrator's active PIN is visible only to requests from a
+            local address, over HTTP or HTTPS; expiry may be shown in remote
+            TLS status responses.
             require_pairing_verification is the cluster policy. For nodes,
             auto_join_available is true only when an untrusted discovered
             orchestrator is on a connected local interface prefix and strict
@@ -444,6 +445,54 @@ paths:
       responses: {"200": {description: Get invitation status including the offered public fingerprint; it is not an authenticated trust anchor}}
     post:
       responses: {"202": {description: Invitation pending local out-of-band fingerprint confirmation}}
+  /api/pairing/node-pin:
+    get:
+      description: Local dashboard only. Read the node's credential-store-backed one-use PIN; never available to remote peers.
+      responses:
+        "200":
+          description: PIN, expiry, and failed-attempt lockout state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [pin, expires_at, locked]
+                properties:
+                  pin: {type: string, pattern: '^[0-9]{6}$'}
+                  expires_at: {type: string, format: date-time}
+                  locked: {type: boolean}
+        "403": {description: Request is not from the local dashboard}
+        "503": {description: Native credential store is unavailable}
+  /api/pairing/node-invitation:
+    post:
+      description: Verify and consume the node PIN before storing an invitation; local fingerprint confirmation remains required.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [node_id, orchestrator_id, address, pin, node_pin]
+              properties:
+                node_id: {type: string}
+                orchestrator_id: {type: string}
+                address: {type: string, format: uri}
+                pin: {type: string, pattern: '^[0-9]{6}$', description: Coordinator PIN used during local acceptance}
+                node_pin: {type: string, pattern: '^[0-9]{6}$'}
+                expires_at: {type: string, format: date-time}
+      responses:
+        "202":
+          description: PIN verified and invitation pending local confirmation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted, expires_at, node_pin_verified]
+                properties:
+                  accepted: {type: boolean}
+                  expires_at: {type: string, format: date-time}
+                  node_pin_verified: {type: boolean}
+        "401": {description: Node PIN is invalid, expired, used, or locked}
+        "503": {description: Native credential store is unavailable}
   /api/pairing/invitation/accept:
     post:
       description: Local operator confirmation; never auto-copy the unverified offered fingerprint.
@@ -1143,10 +1192,14 @@ paths:
           application/json:
             schema:
               type: object
-              required: [pin, fingerprint]
+              required: [fingerprint]
               properties:
-                pin: {type: string, pattern: '^[0-9]{6}$'}
+                pin: {type: string, pattern: '^[0-9]{6}$', description: Existing orchestrator PIN for the legacy invitation flow}
+                node_pin: {type: string, pattern: '^[0-9]{6}$', description: Node-issued PIN for the node-verified invitation flow}
                 fingerprint: {type: string, pattern: '^[a-fA-F0-9]{64}$', description: Independently verified destination node certificate SHA-256}
+              anyOf:
+                - required: [pin]
+                - required: [node_pin]
       responses: {"200": {description: Invite a discovered instance}}
   /api/events:
     get:
@@ -1979,9 +2032,11 @@ x-maistr0-registered-routes:
   - "node|GET /api/version"
   - "node|GET /api/status"
   - "node|GET /api/pairing/status"
+  - "node|GET /api/pairing/node-pin"
   - "node|POST /api/pairing/connect"
   - "node|POST /api/upgrade"
   - "node|POST /api/pairing/invitation"
+  - "node|POST /api/pairing/node-invitation"
   - "node|GET /api/pairing/invitation"
   - "node|POST /api/pairing/invitation/accept"
   - "node|POST /api/pairing/invitation/reject"

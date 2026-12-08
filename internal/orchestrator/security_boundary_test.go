@@ -9,8 +9,69 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"github.com/maistr0/maistr0/internal/discovery"
+	"github.com/maistr0/maistr0/internal/peeridentity"
 )
+
+func TestNodePINInvitationRequiresVerifiedNodeResponse(t *testing.T) {
+	fixture := newTrustFixture(t)
+	node := trustNode(t, "node-pin-invite")
+	fingerprint, err := peeridentity.CertificateFingerprint(node.CertificatePEM())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var verified atomic.Bool
+	verified.Store(true)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/pairing/node-invitation" {
+			t.Errorf("unexpected invitation path: %s", r.URL.Path)
+		}
+		var request struct {
+			PIN     string `json:"pin"`
+			NodePIN string `json:"node_pin"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		if request.NodePIN != "456789" || !fixture.identity.VerifyPairingPIN(request.PIN) {
+			t.Error("invitation did not include both active PINs")
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]bool{"node_pin_verified": verified.Load()})
+	}))
+	server.TLS = node.ServerTLSConfig()
+	server.StartTLS()
+	defer server.Close()
+	fixture.srv.advertiseAddr = "https://127.0.0.1:7450"
+	fixture.srv.election.discovery = electionViewFake{peers: []discovery.Peer{{
+		Announcement: discovery.Announcement{ID: node.ID(), Role: "node", PeerAddr: server.URL},
+	}}}
+	if !fixture.identity.ConsumePairingPIN(fixture.pin) {
+		t.Fatal("could not invalidate initial orchestrator PIN")
+	}
+	send := func() *httptest.ResponseRecorder {
+		body, err := json.Marshal(map[string]string{"node_pin": "456789", "fingerprint": fingerprint})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/api/discovery/node-pin-invite/pairing/invite", bytes.NewReader(body))
+		request.SetPathValue("id", node.ID())
+		response := httptest.NewRecorder()
+		fixture.srv.handlePairingInvite(response, request)
+		return response
+	}
+	if response := send(); response.Code != http.StatusAccepted {
+		t.Fatalf("node PIN invitation returned %d: %s", response.Code, response.Body.String())
+	}
+	verified.Store(false)
+	if response := send(); response.Code != http.StatusBadGateway {
+		t.Fatalf("unverified invitation returned %d: %s", response.Code, response.Body.String())
+	}
+}
 
 func TestInvitationFingerprintSecurityContract(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "contracts", "fixtures", "security", "invitation-requires-fingerprint.json"))

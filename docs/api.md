@@ -21,8 +21,13 @@ discovery IDs and addresses alone are not authorization. TLS redirects are
 refused and enrollment certificates must match the actual TLS leaf before
 trust changes.
 
-`POST /api/discovery/{id}/pairing/invite` requires `pin` and the destination
-node's verified `fingerprint`. Incoming invitations remain pending until local
+`POST /api/discovery/{id}/pairing/invite` accepts either the legacy orchestrator
+`pin` or the new `node_pin`, together with the destination node's verified
+`fingerprint`. The node-PIN path uses `POST /api/pairing/node-invitation` and
+requires explicit verification by the node; older nodes do not support it.
+Local-only `GET /api/pairing/node-pin` returns the node PIN, expiry, and
+lockout state, or 503 if its native credential store is unavailable. Incoming
+invitations remain pending until local
 `POST /api/pairing/invitation/accept` receives
 `{"fingerprint":"<independently verified orchestrator SHA-256>"}`.
 Missing/malformed fingerprints return 400, mismatches 403 (pending invitation
@@ -30,8 +35,9 @@ retained), and expired/consumed invitations 410. Invitation status includes an
 offered fingerprint for comparison, not automatic trust.
 
 `GET /api/pairing/status` adds the public `fingerprint` and
-`require_pairing_verification`; the active PIN is local-plaintext-only, while
-its expiry remains visible to support the local dashboard. For nodes,
+`require_pairing_verification`; the orchestrator's active PIN is disclosed only
+to requests from a local address, whether HTTP or HTTPS. Its expiry can also
+be visible over remote TLS. For nodes,
 `auto_join_available` reports a discovered orchestrator on a connected local
 interface prefix when strict verification is disabled.
 `GET /api/pairing/policy` reads the cluster-wide policy. Local-dashboard-only

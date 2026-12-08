@@ -1,5 +1,15 @@
 # Dashboard guide
 
+## Pairing access
+
+On a node, **Setup > Pairing access** shows its one-use invitation PIN above
+the certificate fingerprint. For an orchestrator-initiated invitation, enter
+both on the orchestrator after verifying the fingerprint out of band, then
+confirm the invitation locally on the node. The PIN is kept in the native
+credential store across restarts and replaced on use or after 30 minutes.
+If the store is unavailable, the page reports that the PIN is unavailable.
+The node's join form can be opened manually from this panel.
+
 ## Local Network discovery status
 
 The Local Network panel labels discovery announcements as

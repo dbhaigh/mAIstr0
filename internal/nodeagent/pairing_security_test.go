@@ -11,12 +11,82 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/maistr0/maistr0/internal/config"
 	"github.com/maistr0/maistr0/internal/peeridentity"
 )
+
+type testNodePIN struct {
+	pin      string
+	consumed bool
+}
+
+func (p *testNodePIN) Current() (string, time.Time, bool, error) {
+	return p.pin, time.Now().Add(time.Minute), false, nil
+}
+
+func (p *testNodePIN) Consume(pin string) (bool, error) {
+	if p.consumed || pin != p.pin {
+		return false, nil
+	}
+	p.consumed = true
+	return true, nil
+}
+
+func TestNodePINInvitationRequiresPINAndLocalConfirmation(t *testing.T) {
+	agent := pairingSecurityAgent(t, "node-pin-worker")
+	leader := pairingSecurityIdentity(t, "node-pin-leader")
+	pin := &testNodePIN{pin: "456789"}
+	agent.nodePairingPIN = pin
+	send := func(nodePIN string) *httptest.ResponseRecorder {
+		body, err := json.Marshal(pairingInvitationRequest{
+			NodeID: agent.cfg.NodeID, OrchestratorID: leader.ID(),
+			Address: "https://127.0.0.1:7450", PIN: "123456", NodePIN: nodePIN,
+			ExpiresAt: time.Now().Add(time.Minute),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/api/pairing/node-invitation", bytes.NewReader(body))
+		request.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{pairingSecurityCertificate(t, leader)}}
+		response := httptest.NewRecorder()
+		agent.handleNodePINInvitation(response, request)
+		return response
+	}
+	if response := send("111111"); response.Code != http.StatusUnauthorized || pin.consumed {
+		t.Fatalf("wrong PIN response: %d", response.Code)
+	}
+	if response := send(pin.pin); response.Code != http.StatusAccepted || !strings.Contains(response.Body.String(), `"node_pin_verified":true`) {
+		t.Fatalf("valid PIN response: %d %s", response.Code, response.Body.String())
+	}
+	if agent.identity.IsTrustedID(leader.ID()) {
+		t.Fatal("PIN invitation established trust without local confirmation")
+	}
+	if response := send(pin.pin); response.Code != http.StatusUnauthorized {
+		t.Fatalf("reused PIN response: %d", response.Code)
+	}
+}
+
+func TestNodePINIsOnlyAvailableFromLocalDashboard(t *testing.T) {
+	agent := pairingSecurityAgent(t, "node-pin-local")
+	agent.nodePairingPIN = &testNodePIN{pin: "456789"}
+	handler := peeridentity.LoopbackOnly(http.HandlerFunc(agent.handleNodePairingPIN))
+	for _, tt := range []struct {
+		addr string
+		want int
+	}{{"127.0.0.1:1234", http.StatusOK}, {"192.0.2.1:1234", http.StatusForbidden}} {
+		request := httptest.NewRequest(http.MethodGet, "http://localhost/api/pairing/node-pin", nil)
+		request.RemoteAddr = tt.addr
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != tt.want || strings.Contains(response.Body.String(), "456789") != (tt.want == http.StatusOK) {
+			t.Fatalf("PIN visibility response: %d", response.Code)
+		}
+	}
+}
 
 func pairingSecurityAgent(t *testing.T, nodeID string) *Agent {
 	t.Helper()

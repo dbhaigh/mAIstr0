@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -384,6 +385,7 @@ func (s *Server) handlePairingInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	request, err := httpx.DecodeJSON[struct {
 		PIN         string `json:"pin"`
+		NodePIN     string `json:"node_pin,omitempty"`
 		Fingerprint string `json:"fingerprint"`
 	}](w, r, 4<<10)
 	if err != nil {
@@ -396,8 +398,20 @@ func (s *Server) handlePairingInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	activePIN, expiresAt, active := s.identity.ActivePairingPIN()
-	if !active || len(request.PIN) != len(activePIN) ||
-		subtle.ConstantTimeCompare([]byte(request.PIN), []byte(activePIN)) != 1 {
+	if request.NodePIN != "" && !config.ValidPairingPIN(request.NodePIN) {
+		writeError(w, apperr.Invalid(errors.New("a valid node pairing PIN is required")))
+		return
+	}
+	if request.NodePIN != "" && !active {
+		activePIN, expiresAt, err = s.identity.EnsurePairingPIN()
+		if err != nil {
+			writeError(w, apperr.InternalError(fmt.Errorf("create pairing PIN: %w", err)))
+			return
+		}
+		active = true
+	}
+	if !active || (request.NodePIN == "" && (len(request.PIN) != len(activePIN) ||
+		subtle.ConstantTimeCompare([]byte(request.PIN), []byte(activePIN)) != 1)) {
 		logging.Warnf("orchestrator", "security audit event=pairing.invitation.rejected node=%q reason=pin_invalid_or_expired", nodeID)
 		http.Error(w, "pairing PIN is invalid or expired", http.StatusUnauthorized)
 		return
@@ -436,19 +450,25 @@ func (s *Server) handlePairingInvite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apperr.Invalid(errors.New("discovered node does not advertise a valid HTTPS address")))
 		return
 	}
-	payload, err := json.Marshal(map[string]any{
+	payloadFields := map[string]any{
 		"node_id":         nodeID,
 		"orchestrator_id": s.SelfID(),
 		"address":         s.advertiseAddr,
-		"pin":             request.PIN,
+		"pin":             activePIN,
 		"expires_at":      expiresAt,
-	})
+	}
+	invitationPath := "/api/pairing/invitation"
+	if request.NodePIN != "" {
+		payloadFields["node_pin"] = request.NodePIN
+		invitationPath = "/api/pairing/node-invitation"
+	}
+	payload, err := json.Marshal(payloadFields)
 	if err != nil {
 		writeError(w, apperr.InternalError(errors.New("could not encode pairing invitation")))
 		return
 	}
 	outbound, err := http.NewRequestWithContext(r.Context(), http.MethodPost,
-		strings.TrimRight(nodePeer.PeerAddr, "/")+"/api/pairing/invitation", bytes.NewReader(payload))
+		strings.TrimRight(nodePeer.PeerAddr, "/")+invitationPath, bytes.NewReader(payload))
 	if err != nil {
 		writeError(w, apperr.InternalError(fmt.Errorf("could not prepare pairing invitation: %w", err)))
 		return
@@ -475,6 +495,15 @@ func (s *Server) handlePairingInvite(w http.ResponseWriter, r *http.Request) {
 		logging.Warnf("orchestrator", "security audit event=pairing.invitation.rejected node=%q reason=node_rejected status=%d", nodeID, response.StatusCode)
 		writeError(w, apperr.UpstreamError(fmt.Errorf("node rejected pairing invitation with HTTP status %d", response.StatusCode)))
 		return
+	}
+	if request.NodePIN != "" {
+		var result struct {
+			NodePINVerified bool `json:"node_pin_verified"`
+		}
+		if err := json.NewDecoder(io.LimitReader(response.Body, 4<<10)).Decode(&result); err != nil || !result.NodePINVerified {
+			writeError(w, apperr.UpstreamError(errors.New("node did not confirm verification of its pairing PIN")))
+			return
+		}
 	}
 	logging.Infof("orchestrator", "security audit event=pairing.invitation.accepted node=%q fingerprint=%q", nodeID, request.Fingerprint)
 	writeJSON(w, http.StatusAccepted, map[string]any{
