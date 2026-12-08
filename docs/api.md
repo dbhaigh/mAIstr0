@@ -38,6 +38,13 @@ interface prefix when strict verification is disabled.
 `PATCH /api/pairing/policy` changes it immediately on the coordinator and
 propagates it to joined peers during normal refresh. Strict mode affects only
 new joins and re-pairs; it does not revoke existing trust.
+`GET /api/pairing/policy` and successful join/rejoin responses include an
+additive `blocked_node_ids` array. Ejection revokes the node and blocks its ID
+from PIN-less readmission; a valid one-use PIN clears the block. Joined nodes
+persist the coordinator's blocklist for best-effort enforcement on failover.
+An absent field from an older coordinator does not clear a stored blocklist.
+The blocklist is not a machine-identity or partition-safe security guarantee;
+see [pairing and security](./pairing-and-security.md#pairing-a-node).
 Public engine endpoints omit URL userinfo/query/fragment and sanitize inventory
 errors. Saving an unchanged redacted endpoint preserves its existing credentials;
 change credentials in protected configuration. Existing trust files need no

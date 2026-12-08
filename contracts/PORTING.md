@@ -39,6 +39,15 @@ credential-editing surface. See
 [security migration](../docs/pairing-and-security.md#default-ephemeral-identity-migration) and the tested
 [missing-fingerprint fixture](./fixtures/security/invitation-requires-fingerprint.json).
 
+Ejection now stores a block for the node ID and invalidates outstanding
+rejoin tickets. A fresh valid PIN explicitly reauthorizes that ID. Pairing
+join/rejoin responses and `GET /api/pairing/policy` add `blocked_node_ids`;
+paired nodes persist the received snapshot for best-effort failover. Missing
+fields from older coordinators must not clear an existing snapshot. Upgrade
+participants together: older binaries can ignore and overwrite the blocklist.
+Node IDs are self-selected, and partitioned coordinators can have stale
+snapshots; neither machine-level nor partition-safe revocation is guaranteed.
+
 Version 0.0.24.1 adds `POST /api/shards/{id}/members` with the
 `shard-membership.schema.json` request and existing shard-group response.
 It retains the model head, drains inference and reloads placement; it is not

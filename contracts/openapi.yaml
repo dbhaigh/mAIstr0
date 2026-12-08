@@ -316,11 +316,12 @@ paths:
         the orchestrator's local interfaces and cluster strict verification is
         disabled. The claimed certificate and identity must match the client
         TLS leaf. Same-subnet admission trusts the connected local subnet rather
-        than discovery metadata.
+        than discovery metadata. An ejected node ID always requires a valid
+        one-use PIN for readmission.
       responses:
-        "200": {description: Join a cluster}
+        "200": {description: Join a cluster; the response includes the paired roster and blocked_node_ids}
         "401": {description: Missing, expired, reused, or invalid PIN when verification is required}
-        "403": {description: Missing client TLS proof or certificate substitution}
+        "403": {description: Missing client TLS proof, certificate substitution, or an ejected ID without a PIN}
   /api/pairing/rejoin-ticket:
     post:
       description: >-
@@ -350,7 +351,7 @@ paths:
           application/json:
             schema: {$ref: "#/components/schemas/RejoinRequest"}
       responses:
-        "200": {description: Trust restored and paired peer roster returned}
+        "200": {description: Trust restored; the response includes the paired roster and blocked_node_ids}
         "400": {description: Invalid rejoin request or certificate}
         "403": {description: Ticket, node identity, strict-mode, or subnet check rejected the request}
         "500": {description: Trust update could not be durably persisted}
@@ -368,7 +369,7 @@ paths:
             verification is disabled.
   /api/pairing/policy:
     get:
-      description: Read the cluster-wide policy for new joins and re-pairs.
+      description: Read the cluster-wide pairing policy and ejected node IDs.
       responses:
         "200":
           description: Current pairing policy
@@ -379,6 +380,10 @@ paths:
                 required: [require_pairing_verification]
                 properties:
                   require_pairing_verification: {type: boolean}
+                  blocked_node_ids:
+                    type: array
+                    items: {type: string}
+                    description: Ejected node IDs propagated to paired peers for best-effort failover; absent on older servers.
                 additionalProperties: false
     patch:
       description: >-
@@ -498,7 +503,11 @@ paths:
     parameters:
       - $ref: "#/components/parameters/ID"
     post:
-      responses: {"200": {description: Eject a node}}
+      description: Revoke the peer and durably block PIN-less readmission of its node ID.
+      responses:
+        "200": {description: Eject a node}
+        "204": {description: Node ejected and its ID blocked}
+        "503": {description: Pairing identity or quorum revocation is unavailable}
   /api/nodes/{id}/models:
     parameters:
       - $ref: "#/components/parameters/ID"

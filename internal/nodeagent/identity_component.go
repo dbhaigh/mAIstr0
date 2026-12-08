@@ -133,6 +133,27 @@ func (c *identityComponent) TrustPeerDetails(id, certificate, role, address stri
 	return c.identity.TrustPeerDetails(id, certificate, role, address)
 }
 
+func (c *identityComponent) TrustPeerForPairing(id, certificate, role, address string, pinValid bool) error {
+	if c.identity == nil {
+		return errors.New("node identity is not initialized")
+	}
+	return c.identity.TrustPeerForPairing(id, certificate, role, address, pinValid)
+}
+
+func (c *identityComponent) EjectNode(id string) error {
+	if c.identity == nil {
+		return errors.New("node identity is not initialized")
+	}
+	return c.identity.EjectNode(id)
+}
+
+func (c *identityComponent) ReplaceBlockedNodeIDs(ids []string) error {
+	if c.identity == nil {
+		return errors.New("node identity is not initialized")
+	}
+	return c.identity.ReplaceBlockedNodeIDs(ids)
+}
+
 func (c *identityComponent) TrustedIDs() []string {
 	if c.identity == nil {
 		return nil

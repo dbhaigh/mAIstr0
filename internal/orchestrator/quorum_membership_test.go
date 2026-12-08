@@ -299,13 +299,39 @@ func TestQuorumEjectRemovesVoterBeforeRevokingTrust(t *testing.T) {
 	}
 }
 
+func TestQuorumEjectedNodeRequiresPINToReenter(t *testing.T) {
+	node := trustNode(t, "quorum-reenter-node")
+	fixture, localNode, membership := newQuorumMembershipFixture(t, node.ID())
+	if _, err := fixture.srv.admitQuorumMember(context.Background(), node.ID(), node.CertificatePEM(), "https://node.example:7451"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.srv.revokeQuorumMember(context.Background(), node.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if response := trustJoin(t, fixture.srv.Mux(), nodeJoin(node, "")); response.Code != http.StatusForbidden {
+		t.Fatalf("PIN-less quorum rejoin: %d %s", response.Code, response.Body.String())
+	}
+	if hasVoter(membership.configuration, node.ID()) {
+		t.Fatal("rejected node became a voter")
+	}
+	if response := trustJoin(t, fixture.srv.Mux(), nodeJoin(node, fixture.pin)); response.Code != http.StatusOK {
+		t.Fatalf("authorized quorum rejoin: %d %s", response.Code, response.Body.String())
+	}
+	if !hasVoter(membership.configuration, node.ID()) || !fixture.identity.IsTrustedID(node.ID()) || !localNode.IsTrustedID(node.ID()) {
+		t.Fatal("authorized node was not restored to the voter and trust rosters")
+	}
+	if len(fixture.identity.BlockedNodeIDs()) != 0 || len(localNode.BlockedNodeIDs()) != 0 {
+		t.Fatal("committed reauthorization did not clear the blocklists")
+	}
+}
+
 func TestQuorumVoterPromotionIsPendingThenCommittedAndIdempotent(t *testing.T) {
 	node := trustNode(t, "quorum-promoted-node")
 	fixture, localNode, membership := newQuorumMembershipFixture(t)
 	membership.addErr = errors.New("candidate is not online")
 	err := fixture.srv.promoteQuorumVoter(
 		context.Background(), node.ID(), node.CertificatePEM(),
-		"https://node.example:7451", "192.0.2.20:7454",
+		"https://node.example:7451", "192.0.2.20:7454", false,
 	)
 	if err == nil {
 		t.Fatal("promotion succeeded while the candidate was unavailable")
@@ -326,7 +352,7 @@ func TestQuorumVoterPromotionIsPendingThenCommittedAndIdempotent(t *testing.T) {
 	membership.mu.Unlock()
 	if err := fixture.srv.promoteQuorumVoter(
 		context.Background(), node.ID(), node.CertificatePEM(),
-		"https://node.example:7451", "192.0.2.20:7454",
+		"https://node.example:7451", "192.0.2.20:7454", false,
 	); err != nil {
 		t.Fatalf("retry promotion after candidate came online: %v", err)
 	}
@@ -343,7 +369,7 @@ func TestQuorumVoterPromotionIsPendingThenCommittedAndIdempotent(t *testing.T) {
 	}
 	if err := fixture.srv.promoteQuorumVoter(
 		context.Background(), node.ID(), node.CertificatePEM(),
-		"https://node.example:7451", "192.0.2.20:7454",
+		"https://node.example:7451", "192.0.2.20:7454", false,
 	); err != nil {
 		t.Fatalf("idempotent promotion retry: %v", err)
 	}

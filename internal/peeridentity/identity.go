@@ -17,12 +17,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +52,7 @@ type identityFile struct {
 	ProtectionPending bool                         `json:"protection_pending,omitempty"`
 	PrivateKey        string                       `json:"private_key,omitempty"`
 	Trusted           map[string]trustedPeer       `json:"trusted"`
+	BlockedNodes      map[string]bool              `json:"blocked_nodes,omitempty"`
 	RejoinTickets     map[string]rejoinTicketEntry `json:"rejoin_tickets,omitempty"`
 }
 
@@ -68,6 +71,7 @@ type Identity struct {
 	protectedKeyRef string
 	protectedDigest [sha256.Size]byte
 	trusted         map[string]trustedPeer
+	blockedNodes    map[string]bool
 	pairingPIN      string
 	pairingExpires  time.Time
 	pairingAttempts int
@@ -169,6 +173,7 @@ func Open(path, id string) (*Identity, error) {
 			return nil, ErrProtectedIdentityRequired
 		}
 		identity.trusted = saved.Trusted
+		identity.blockedNodes = saved.BlockedNodes
 		if identity.trusted == nil {
 			identity.trusted = make(map[string]trustedPeer)
 		}
@@ -810,6 +815,17 @@ func (i *Identity) TrustPeer(id, certificatePEM string) error {
 // TrustPeerDetails pins a peer certificate and stores its role and optional
 // HTTPS address for reconnecting to paired orchestrators after restart.
 func (i *Identity) TrustPeerDetails(id, certificatePEM, role, address string) (resultErr error) {
+	return i.trustPeerDetails(id, certificatePEM, role, address, false)
+}
+
+// TrustPeerForPairing allows a valid one-use PIN to reauthorize an ejected ID.
+func (i *Identity) TrustPeerForPairing(id, certificatePEM, role, address string, pinValid bool) error {
+	return i.trustPeerDetails(id, certificatePEM, role, address, pinValid)
+}
+
+var ErrPeerBlocked = errors.New("peeridentity: node was ejected and requires a pairing PIN")
+
+func (i *Identity) trustPeerDetails(id, certificatePEM, role, address string, allowBlocked bool) (resultErr error) {
 	fingerprint := ""
 	outcome := "rejected"
 	defer func() {
@@ -836,7 +852,13 @@ func (i *Identity) TrustPeerDetails(id, certificatePEM, role, address string) (r
 		return err
 	}
 	i.mu.Lock()
+	if i.blockedNodes[id] && !allowBlocked {
+		i.mu.Unlock()
+		return ErrPeerBlocked
+	}
 	previous, existed := i.trusted[id]
+	wasBlocked := i.blockedNodes[id]
+	delete(i.blockedNodes, id)
 	peer := previous
 	fingerprint = certificateFingerprint(cert)
 	changed := !strings.EqualFold(peer.Fingerprint, fingerprint)
@@ -852,6 +874,9 @@ func (i *Identity) TrustPeerDetails(id, certificatePEM, role, address string) (r
 	err = i.persistLocked()
 	if err != nil {
 		i.restoreTrustLocked(id, previous, existed)
+		if wasBlocked {
+			i.blockedNodes[id] = true
+		}
 		changed = false
 		outcome = "persistence_failed"
 	}
@@ -1018,6 +1043,7 @@ func (i *Identity) ReloadTrustedPeers() (resultErr error) {
 		return errors.New("peeridentity: shared identity protection or certificate changed")
 	}
 	i.trusted = saved.Trusted
+	i.blockedNodes = saved.BlockedNodes
 	i.issuedRejoinTickets = saved.RejoinTickets
 	if protected {
 		i.protectedDigest = sha256.Sum256(raw)
@@ -1106,6 +1132,135 @@ func (i *Identity) RemovePeer(id string) error {
 	auditTrustBoundary(level, "peer.trust_revoke",
 		"identity_id", i.id, "peer_id", id, "outcome", outcome)
 	return err
+}
+
+// EjectNode atomically revokes the peer and durably blocks PIN-less admission.
+func (i *Identity) EjectNode(id string) (resultErr error) {
+	defer func() {
+		outcome, level := "blocked", slog.LevelInfo
+		if resultErr != nil {
+			outcome, level = "failed", slog.LevelWarn
+		}
+		auditTrustBoundary(level, "peer.ejection",
+			"identity_id", i.id, "peer_id", id, "outcome", outcome)
+	}()
+	if strings.TrimSpace(id) != id || id == "" || id == i.id {
+		return errors.New("peeridentity: invalid ejected node ID")
+	}
+	i.mu.Lock()
+	previous, existed := i.trusted[id]
+	previousBlocked := i.blockedNodes[id]
+	previousTickets := i.issuedRejoinTickets
+	nextTickets := ticketsWithoutBlockedNodes(previousTickets, map[string]bool{id: true})
+	if previousBlocked && !existed && len(nextTickets) == len(previousTickets) {
+		i.mu.Unlock()
+		return nil
+	}
+	if i.blockedNodes == nil {
+		i.blockedNodes = make(map[string]bool)
+	}
+	i.blockedNodes[id] = true
+	delete(i.trusted, id)
+	i.issuedRejoinTickets = nextTickets
+	err := i.persistLocked()
+	if err != nil {
+		i.restoreTrustLocked(id, previous, existed)
+		i.issuedRejoinTickets = previousTickets
+		if !previousBlocked {
+			delete(i.blockedNodes, id)
+		}
+	}
+	i.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("peeridentity: persist node ejection: %w", err)
+	}
+	if existed {
+		i.invalidateConnections()
+	}
+	return nil
+}
+
+// BlockedNodeIDs returns a stable snapshot of the local ejection blocklist.
+func (i *Identity) BlockedNodeIDs() []string {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	ids := make([]string, 0, len(i.blockedNodes))
+	for id, blocked := range i.blockedNodes {
+		if blocked {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// ReplaceBlockedNodeIDs applies an authenticated coordinator snapshot.
+func (i *Identity) ReplaceBlockedNodeIDs(ids []string) (resultErr error) {
+	changed := false
+	defer func() {
+		if !changed && resultErr == nil {
+			return
+		}
+		outcome, level := "applied", slog.LevelInfo
+		if resultErr != nil {
+			outcome, level = "failed", slog.LevelWarn
+		}
+		auditTrustBoundary(level, "peer.ejection_snapshot",
+			"identity_id", i.id, "blocked_count", len(ids), "outcome", outcome)
+	}()
+	next := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id == "" || strings.TrimSpace(id) != id || id == i.id {
+			return errors.New("peeridentity: invalid node ID in ejection blocklist")
+		}
+		next[id] = true
+	}
+	i.mu.Lock()
+	previous := i.blockedNodes
+	if maps.Equal(previous, next) {
+		i.mu.Unlock()
+		return nil
+	}
+	changed = true
+	removed := make(map[string]trustedPeer)
+	previousTickets := i.issuedRejoinTickets
+	for id := range next {
+		if peer, ok := i.trusted[id]; ok {
+			removed[id] = peer
+			delete(i.trusted, id)
+		}
+	}
+	i.blockedNodes = next
+	i.issuedRejoinTickets = ticketsWithoutBlockedNodes(previousTickets, next)
+	if err := i.persistLocked(); err != nil {
+		i.blockedNodes = previous
+		i.issuedRejoinTickets = previousTickets
+		for id, peer := range removed {
+			i.trusted[id] = peer
+		}
+		i.mu.Unlock()
+		return fmt.Errorf("peeridentity: persist ejection blocklist: %w", err)
+	}
+	i.mu.Unlock()
+	if len(removed) != 0 {
+		i.invalidateConnections()
+	}
+	return nil
+}
+
+func ticketsWithoutBlockedNodes(tickets map[string]rejoinTicketEntry, blocked map[string]bool) map[string]rejoinTicketEntry {
+	for _, ticket := range tickets {
+		if blocked[ticket.NodeID] {
+			next := cloneRejoinTickets(tickets)
+			for digest, entry := range next {
+				if blocked[entry.NodeID] {
+					delete(next, digest)
+				}
+			}
+			return next
+		}
+	}
+	return tickets
 }
 
 // IsTrustedCertificate validates a peer against the persisted certificate pin.
@@ -1245,7 +1400,7 @@ func (i *Identity) TrustedPeers() map[string]string {
 func (i *Identity) encodeIdentityLocked() ([]byte, error) {
 	saved := identityFile{
 		ID: i.id, Certificate: i.certificatePEM, Trusted: i.trusted,
-		RejoinTickets: i.issuedRejoinTickets, ProtectedKeyRef: i.protectedKeyRef,
+		BlockedNodes: i.blockedNodes, RejoinTickets: i.issuedRejoinTickets, ProtectedKeyRef: i.protectedKeyRef,
 	}
 	raw, err := json.Marshal(saved)
 	if err != nil {

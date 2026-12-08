@@ -120,6 +120,49 @@ func TestPairingInvitationUsesTLSFingerprintAndKeepsPINTransient(t *testing.T) {
 	}
 }
 
+func TestPairingResponsePersistsEjectionBlocklist(t *testing.T) {
+	agent := pairingSecurityAgent(t, "pairing-blocklist-worker")
+	leader := pairingSecurityIdentity(t, "pairing-blocklist-leader")
+	ejected := pairingSecurityIdentity(t, "pairing-blocklist-ejected")
+	if err := agent.identity.TrustPeer(ejected.ID(), ejected.CertificatePEM()); err != nil {
+		t.Fatal(err)
+	}
+	result := nodePairingResponse{
+		ID: leader.ID(), Role: "orchestrator", CertificatePEM: leader.CertificatePEM(),
+		BlockedNodeIDs: []string{ejected.ID()},
+	}
+	connection := &tls.ConnectionState{PeerCertificates: []*x509.Certificate{pairingSecurityCertificate(t, leader)}}
+	if err := agent.orchestratorLink.applyOrchestratorPairingResponse(result, connection, leader.ID(), "https://127.0.0.1:7450"); err != nil {
+		t.Fatal(err)
+	}
+	if agent.identity.IsTrustedID(ejected.ID()) || len(agent.identity.BlockedNodeIDs()) != 1 {
+		t.Fatal("pairing response did not apply the blocklist")
+	}
+	restarted, err := peeridentity.Open(agent.IdentityPath(), agent.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := restarted.BlockedNodeIDs(); len(ids) != 1 || ids[0] != ejected.ID() {
+		t.Fatalf("restarted blocklist = %v", ids)
+	}
+}
+
+func TestPairingResponseRejectsBlocklistContainingCoordinator(t *testing.T) {
+	agent := pairingSecurityAgent(t, "invalid-blocklist-worker")
+	leader := pairingSecurityIdentity(t, "invalid-blocklist-leader")
+	result := nodePairingResponse{
+		ID: leader.ID(), Role: "orchestrator", CertificatePEM: leader.CertificatePEM(),
+		BlockedNodeIDs: []string{leader.ID()},
+	}
+	connection := &tls.ConnectionState{PeerCertificates: []*x509.Certificate{pairingSecurityCertificate(t, leader)}}
+	if err := agent.orchestratorLink.applyOrchestratorPairingResponse(result, connection, leader.ID(), "https://127.0.0.1:7450"); err == nil {
+		t.Fatal("accepted a blocklist containing the coordinator")
+	}
+	if agent.identity.IsTrustedID(leader.ID()) || len(agent.identity.BlockedNodeIDs()) != 0 {
+		t.Fatal("invalid blocklist changed trust")
+	}
+}
+
 func TestPairingInvitationRejectsAnotherValidCertificateFingerprint(t *testing.T) {
 	agent := pairingSecurityAgent(t, "invitation-mismatch-node")
 	orchestrator := pairingSecurityIdentity(t, "invitation-mismatch-orchestrator")

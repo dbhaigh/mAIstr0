@@ -41,6 +41,7 @@ type pairingJoinResponse struct {
 	Role           string            `json:"role"`
 	CertificatePEM string            `json:"certificate_pem"`
 	Peers          map[string]string `json:"peers"`
+	BlockedNodeIDs []string          `json:"blocked_node_ids"`
 }
 
 func (s *Server) handleSystemStatus(w http.ResponseWriter, _ *http.Request) {
@@ -121,9 +122,13 @@ func (s *Server) handlePairingStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePairingPolicy(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
-		writeJSON(w, http.StatusOK, map[string]bool{
+		policy := map[string]any{
 			"require_pairing_verification": s.PairingVerificationRequired(),
-		})
+		}
+		if s.identity != nil {
+			policy["blocked_node_ids"] = s.identity.BlockedNodeIDs()
+		}
+		writeJSON(w, http.StatusOK, policy)
 		return
 	}
 	if r.Method != http.MethodPatch {
@@ -240,6 +245,10 @@ func (s *Server) handlePairingJoin(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if found && record.State == quorumMemberRevoked && request.PIN == "" {
+			http.Error(w, "ejected node requires a pairing PIN", http.StatusForbidden)
+			return
+		}
 	}
 	peerAddr := request.PeerAddr
 	if peerAddr == "" {
@@ -284,18 +293,26 @@ func (s *Server) handlePairingJoin(w http.ResponseWriter, r *http.Request) {
 			}
 		default:
 			err = s.promoteQuorumVoter(
-				r.Context(), request.ID, request.CertificatePEM, peerAddr, request.RaftAddress,
+				r.Context(), request.ID, request.CertificatePEM, peerAddr, request.RaftAddress, pinValid,
 			)
 			if err == nil {
 				record, _, err = s.readQuorumMember(r.Context(), request.ID)
 			}
+		}
+		if errors.Is(err, peeridentity.ErrPeerBlocked) {
+			http.Error(w, "ejected node requires a pairing PIN", http.StatusForbidden)
+			return
 		}
 		if err != nil {
 			logging.Errorf("orchestrator", "orchestrator: could not commit paired membership for %q: %v", request.ID, err)
 			writeError(w, apperr.UnavailableError(fmt.Errorf("quorum membership was not fully applied: %w", err)))
 			return
 		}
-	} else if err := s.identity.TrustPeerDetails(request.ID, request.CertificatePEM, request.Role, peerAddr); err != nil {
+	} else if err := s.identity.TrustPeerForPairing(request.ID, request.CertificatePEM, request.Role, peerAddr, pinValid); err != nil {
+		if errors.Is(err, peeridentity.ErrPeerBlocked) {
+			http.Error(w, "ejected node requires a pairing PIN", http.StatusForbidden)
+			return
+		}
 		logging.Errorf("orchestrator", "orchestrator: failed to save paired peer from %s: %v", r.RemoteAddr, err)
 		writeError(w, apperr.Invalid(err))
 		return
@@ -321,7 +338,7 @@ func (s *Server) handlePairingJoin(w http.ResponseWriter, r *http.Request) {
 	s.metrics.recordPairingEvent()
 	writeJSON(w, http.StatusOK, pairingJoinResponse{
 		ID: s.SelfID(), Role: "orchestrator", CertificatePEM: s.identity.CertificatePEM(),
-		Peers: s.identity.TrustedPeers(),
+		Peers: s.identity.TrustedPeers(), BlockedNodeIDs: s.identity.BlockedNodeIDs(),
 	})
 }
 

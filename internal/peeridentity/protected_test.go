@@ -91,6 +91,25 @@ func TestOpenProtectedPreservesCertificateAndTrust(t *testing.T) {
 	}
 }
 
+func TestProtectedIdentityPersistsEjectionBlocklist(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "identity.json")
+	store := newFakeProtectedStore()
+	identity, err := openProtected(path, "leader", false, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.EjectNode("worker"); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := openProtected(path, "leader", false, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := restarted.BlockedNodeIDs(); len(ids) != 1 || ids[0] != "worker" {
+		t.Fatalf("restarted blocklist = %v", ids)
+	}
+}
+
 func TestOpenProtectedExplicitLegacyMigrationPreservesKeyAndRoster(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "identity.json")
 	original, err := Open(path, "legacy-node")

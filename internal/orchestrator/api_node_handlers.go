@@ -83,8 +83,12 @@ func (s *Server) handleEject(w http.ResponseWriter, r *http.Request) {
 			writeError(w, apperr.UnavailableError(fmt.Errorf("could not commit quorum membership revocation: %w", err)))
 			return
 		}
-	} else if s.identity != nil {
-		if err := s.identity.RemovePeer(id); err != nil {
+	} else {
+		if s.identity == nil {
+			writeError(w, apperr.UnavailableError(errors.New("pairing identity is not initialized")))
+			return
+		}
+		if err := s.identity.EjectNode(id); err != nil {
 			writeError(w, apperr.InternalError(fmt.Errorf("could not revoke node certificate: %w", err)))
 			return
 		}

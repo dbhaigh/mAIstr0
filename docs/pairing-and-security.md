@@ -56,6 +56,22 @@ view the active PIN or generate a replacement from the Setup panel. A PIN
 generated there remains visible across dashboard status refreshes without
 exposing it on remote TLS status requests.
 
+Ejecting a node revokes its certificate, invalidates its outstanding rejoin
+tickets, and persists its node ID on an enrollment blocklist. The same ID
+cannot rejoin automatically, even from the local subnet. To reauthorize it,
+use the normal manual pairing flow with a fresh one-use PIN and the verified
+coordinator fingerprint. Successful pairing clears the block.
+
+The coordinator shares the blocklist with paired nodes on pairing and during
+their normal peer refresh, so a node that has received it can enforce it if
+promoted. This is best-effort, not consensus: a partition, failover before
+refresh, or an older coordinator can admit an ID whose ejection it has not
+received. Older binaries do not enforce or propagate the blocklist and can
+discard it when rewriting identity files; upgrade participants together and
+do not downgrade identity files without accounting for this loss. The block
+is by self-selected node ID, not machine identity: a device can generate a
+different ID and join under the ordinary LAN policy.
+
 The **Require the out-of-band fingerprint and one-use PIN** control in
 **Pairing access** is a cluster-wide strict-mode setting. The active coordinator
 enforces changes immediately and propagates them to joined nodes during their

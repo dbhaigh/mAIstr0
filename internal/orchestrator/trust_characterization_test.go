@@ -101,6 +101,103 @@ func nodeJoin(node *peeridentity.Identity, pin string) pairingJoinRequest {
 	}
 }
 
+func TestEjectedNodeRequiresPINAfterRestart(t *testing.T) {
+	fixture := newTrustFixture(t)
+	node := trustNode(t, "ejected-worker")
+	join := func(pin string) *httptest.ResponseRecorder {
+		t.Helper()
+		body, err := json.Marshal(nodeJoin(node, pin))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/api/pairing/join", bytes.NewReader(body))
+		request.RemoteAddr = "127.0.0.1:1234"
+		request.TLS = trustTLS(t, node)
+		response := httptest.NewRecorder()
+		fixture.srv.Mux().ServeHTTP(response, withLoopbackLocalAddr(request))
+		return response
+	}
+	if response := join(""); response.Code != http.StatusOK {
+		t.Fatalf("initial same-subnet pairing: %d %s", response.Code, response.Body.String())
+	}
+	response := serveNodeHandlerRequest(fixture.srv, http.MethodPost, "/api/nodes/"+node.ID()+"/eject", "")
+	if response.Code != http.StatusNoContent {
+		t.Fatalf("eject: %d %s", response.Code, response.Body.String())
+	}
+	policy := serveNodeHandlerRequest(fixture.srv, http.MethodGet, "/api/pairing/policy", "")
+	var snapshot struct {
+		BlockedNodeIDs []string `json:"blocked_node_ids"`
+	}
+	if err := json.Unmarshal(policy.Body.Bytes(), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if policy.Code != http.StatusOK || len(snapshot.BlockedNodeIDs) != 1 || snapshot.BlockedNodeIDs[0] != node.ID() {
+		t.Fatalf("pairing policy blocklist: %d %+v", policy.Code, snapshot.BlockedNodeIDs)
+	}
+	restarted, err := peeridentity.Open(fixture.path, fixture.identity.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.srv.identity = restarted
+	pin, err := restarted.NewPairingPIN()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response := join(""); response.Code != http.StatusForbidden {
+		t.Fatalf("automatic rejoin after restart: %d %s", response.Code, response.Body.String())
+	}
+	if response := join("000000"); response.Code != http.StatusUnauthorized {
+		t.Fatalf("rejoin with invalid PIN: %d %s", response.Code, response.Body.String())
+	}
+	if !restarted.VerifyPairingPIN(pin) {
+		t.Fatal("rejected attempts consumed the valid PIN")
+	}
+	if response := join(pin); response.Code != http.StatusOK {
+		t.Fatalf("rejoin with valid PIN: %d %s", response.Code, response.Body.String())
+	}
+	if !restarted.IsTrustedID(node.ID()) || len(restarted.BlockedNodeIDs()) != 0 {
+		t.Fatal("valid PIN did not restore trust and clear the block")
+	}
+	if response := join(""); response.Code != http.StatusOK {
+		t.Fatalf("subsequent automatic pairing: %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestPropagatedEjectionIsEnforcedAfterPromotion(t *testing.T) {
+	fixture := newTrustFixture(t)
+	node := trustNode(t, "promoted-ejected-worker")
+	if err := fixture.identity.EjectNode(node.ID()); err != nil {
+		t.Fatal(err)
+	}
+	policy := serveNodeHandlerRequest(fixture.srv, http.MethodGet, "/api/pairing/policy", "")
+	var snapshot struct {
+		BlockedNodeIDs []string `json:"blocked_node_ids"`
+	}
+	if err := json.Unmarshal(policy.Body.Bytes(), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	replica := trustNode(t, "promoted-coordinator")
+	if err := replica.ReplaceBlockedNodeIDs(snapshot.BlockedNodeIDs); err != nil {
+		t.Fatal(err)
+	}
+	promoted := newTestServer(t)
+	if err := promoted.UseIdentity(replica); err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(nodeJoin(node, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/api/pairing/join", bytes.NewReader(body))
+	request.RemoteAddr = "127.0.0.1:1234"
+	request.TLS = trustTLS(t, node)
+	response := httptest.NewRecorder()
+	promoted.Mux().ServeHTTP(response, withLoopbackLocalAddr(request))
+	if response.Code != http.StatusForbidden || replica.IsTrustedID(node.ID()) {
+		t.Fatalf("promoted coordinator admitted an ejected node: %d %s", response.Code, response.Body.String())
+	}
+}
+
 func TestRemotePairingJoinRejectionsLeaveTrustUnchanged(t *testing.T) {
 	tests := []struct {
 		name string

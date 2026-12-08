@@ -251,6 +251,9 @@ func (c *orchestratorLink) applyOrchestratorPairingResponse(
 			}
 		}
 	}
+	if err := c.applyBlockedNodeIDs(result.BlockedNodeIDs, result.ID); err != nil {
+		return fmt.Errorf("apply pairing blocklist: %w", err)
+	}
 	if err := c.trust.TrustPeerDetails(result.ID, result.CertificatePEM, "orchestrator", address); err != nil {
 		return err
 	}
@@ -266,6 +269,18 @@ func (c *orchestratorLink) applyOrchestratorPairingResponse(
 	c.setOrchestratorAddr(address)
 	c.setOrchestratorID(result.ID)
 	return nil
+}
+
+func (c *orchestratorLink) applyBlockedNodeIDs(ids []string, orchestratorID string) error {
+	if ids == nil {
+		return nil
+	}
+	for _, id := range ids {
+		if id == orchestratorID || id == c.configState.configSnapshot().NodeID {
+			return errors.New("ejection blocklist contains the coordinator or local node")
+		}
+	}
+	return c.trust.ReplaceBlockedNodeIDs(ids)
 }
 
 func (c *orchestratorLink) storePairingInvitation(invitation *pairingInvitation, now time.Time) (*pairingInvitation, error) {

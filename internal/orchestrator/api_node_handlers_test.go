@@ -25,6 +25,7 @@ func serveNodeHandlerRequest(srv *Server, method, path, body string) *httptest.R
 
 func TestNodeRegistrationAndEjectEdgeCases(t *testing.T) {
 	srv := newTestServer(t)
+	srv.identity = trustNode(t, srv.SelfID())
 	for name, body := range map[string]string{
 		"invalid JSON":   `{"id":`,
 		"missing fields": `{"id":"node-only"}`,

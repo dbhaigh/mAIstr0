@@ -14,6 +14,7 @@ import (
 	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/hub"
 	"github.com/maistr0/maistr0/internal/logging"
+	"github.com/maistr0/maistr0/internal/peeridentity"
 	"github.com/maistr0/maistr0/internal/taskmgr"
 	"github.com/maistr0/maistr0/internal/version"
 	"io"
@@ -620,7 +621,7 @@ func sortOrchestratorCandidates(candidates []orchestratorCandidate) {
 
 func (c *orchestratorLink) peerPollLoop(ctx context.Context) {
 	poll := func(ctx context.Context) {
-		addr := c.getOrchestratorAddr()
+		orchestratorID, addr := c.orchestratorEndpoint()
 		if addr == "" {
 			return
 		}
@@ -668,27 +669,8 @@ func (c *orchestratorLink) peerPollLoop(ctx context.Context) {
 				}
 			}
 		}
-		policyResp, err := getWithContext(ctx, c.peerClient, addr+"/api/pairing/policy")
-		if err != nil {
+		if err := c.refreshPairingPolicy(ctx, orchestratorID, addr); err != nil {
 			logging.Errorf("nodeagent", "nodeagent: cluster pairing policy refresh failed: %v", err)
-			return
-		}
-		defer closeutil.Discard(policyResp.Body)
-		if policyResp.StatusCode != http.StatusOK {
-			logging.Errorf("nodeagent", "nodeagent: cluster pairing policy refresh returned HTTP status %d", policyResp.StatusCode)
-			return
-		}
-		var policy struct {
-			RequirePairingVerification bool `json:"require_pairing_verification"`
-		}
-		if err := json.NewDecoder(policyResp.Body).Decode(&policy); err != nil {
-			logging.Errorf("nodeagent", "nodeagent: decode cluster pairing policy: %v", err)
-			return
-		}
-		if c.applyPairingPolicy != nil {
-			if err := c.applyPairingPolicy(policy.RequirePairingVerification); err != nil {
-				logging.Errorf("nodeagent", "nodeagent: persist cluster pairing policy: %v", err)
-			}
 		}
 	}
 
@@ -697,6 +679,50 @@ func (c *orchestratorLink) peerPollLoop(ctx context.Context) {
 	}
 	poll(ctx)
 	background.RunEvery(ctx, 10*time.Second, poll)
+}
+
+func (c *orchestratorLink) refreshPairingPolicy(ctx context.Context, orchestratorID, addr string) error {
+	response, err := getWithContext(ctx, c.peerClient, addr+"/api/pairing/policy")
+	if err != nil {
+		return fmt.Errorf("request pairing policy: %w", err)
+	}
+	defer closeutil.Discard(response.Body)
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("pairing policy returned HTTP status %d", response.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, httpx.ControlJSONBodyBytes+1))
+	if err != nil {
+		return fmt.Errorf("read pairing policy: %w", err)
+	}
+	if int64(len(data)) > httpx.ControlJSONBodyBytes {
+		return errors.New("pairing policy exceeds the control-body limit")
+	}
+	var policy struct {
+		RequirePairingVerification bool     `json:"require_pairing_verification"`
+		BlockedNodeIDs             []string `json:"blocked_node_ids"`
+	}
+	if err := json.Unmarshal(data, &policy); err != nil {
+		return fmt.Errorf("decode pairing policy: %w", err)
+	}
+	if policy.BlockedNodeIDs != nil {
+		currentID, currentAddr := c.orchestratorEndpoint()
+		certificate, ok := c.trust.TrustedPeers()[orchestratorID]
+		if orchestratorID == "" || currentID != orchestratorID || currentAddr != addr || !ok {
+			return errors.New("blocklist came from a changed or untrusted coordinator")
+		}
+		if err := peeridentity.ValidatePeerConnection(orchestratorID, certificate, response.TLS); err != nil {
+			return fmt.Errorf("authenticate cluster blocklist: %w", err)
+		}
+		if err := c.applyBlockedNodeIDs(policy.BlockedNodeIDs, orchestratorID); err != nil {
+			return fmt.Errorf("persist cluster blocklist: %w", err)
+		}
+	}
+	if c.applyPairingPolicy != nil {
+		if err := c.applyPairingPolicy(policy.RequirePairingVerification); err != nil {
+			return fmt.Errorf("persist cluster pairing policy: %w", err)
+		}
+	}
+	return nil
 }
 
 func (c *orchestratorLink) sseSubscribeLoop(ctx context.Context) {

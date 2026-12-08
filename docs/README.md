@@ -57,7 +57,7 @@ guides below.
 - [OpenAPI specification](../contracts/openapi.yaml)
 - [JSON Schemas](../contracts/schemas/)
 - [Contract porting guide](../contracts/PORTING.md)
-- [Changelog](../CHANGELOG.md)
+- [Changelog](../changelog.md)
 - [Security policy](../SECURITY.md)
 - [Security notes](./security.md)
 - [Contributing](../CONTRIBUTING.md)

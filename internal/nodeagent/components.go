@@ -109,6 +109,7 @@ type orchestratorLink struct {
 		TrustPeer(string, string) error
 		ValidatePeer(string, string) error
 		TrustPeerDetails(string, string, string, string) error
+		ReplaceBlockedNodeIDs([]string) error
 		TrustedIDs() []string
 		TrustedPeers() map[string]string
 		RemovePeer(string) error
@@ -267,6 +268,7 @@ func newOrchestratorLink(
 		TrustPeer(string, string) error
 		ValidatePeer(string, string) error
 		TrustPeerDetails(string, string, string, string) error
+		ReplaceBlockedNodeIDs([]string) error
 		TrustedIDs() []string
 		TrustedPeers() map[string]string
 		RemovePeer(string) error

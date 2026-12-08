@@ -3,6 +3,7 @@ package nodeagent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,100 @@ import (
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/config"
 	"github.com/maistr0/maistr0/internal/discovery"
+	"github.com/maistr0/maistr0/internal/peeridentity"
 )
+
+func TestPairingPolicyPropagatesEjectionAndReauthorization(t *testing.T) {
+	leader := pairingSecurityIdentity(t, "blocklist-leader")
+	ejected := pairingSecurityIdentity(t, "blocklist-ejected")
+	agent := pairingSecurityAgent(t, "blocklist-failover")
+	if err := leader.TrustPeerDetails(agent.ID(), agent.identity.CertificatePEM(), "node", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.identity.TrustPeer(ejected.ID(), ejected.CertificatePEM()); err != nil {
+		t.Fatal(err)
+	}
+	if err := leader.EjectNode(ejected.ID()); err != nil {
+		t.Fatal(err)
+	}
+	var legacy atomic.Bool
+	server := httptest.NewUnstartedServer(leader.RequireTrustedPeer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if legacy.Load() {
+			writeJSON(w, http.StatusOK, map[string]any{"require_pairing_verification": false})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"require_pairing_verification": false,
+			"blocked_node_ids":             leader.BlockedNodeIDs(),
+		})
+	})))
+	server.TLS = leader.ServerTLSConfig()
+	server.StartTLS()
+	defer server.Close()
+	if err := agent.identity.TrustPeerDetails(leader.ID(), leader.CertificatePEM(), "orchestrator", server.URL); err != nil {
+		t.Fatal(err)
+	}
+	agent.setOrchestratorAddr(server.URL)
+	agent.setOrchestratorID(leader.ID())
+	refresh := func() error {
+		return agent.orchestratorLink.refreshPairingPolicy(context.Background(), leader.ID(), server.URL)
+	}
+	if err := refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if agent.identity.IsTrustedID(ejected.ID()) {
+		t.Fatal("propagated ejection did not revoke the existing peer")
+	}
+	if err := agent.identity.TrustPeerForPairing(ejected.ID(), ejected.CertificatePEM(), "node", "", false); !errors.Is(err, peeridentity.ErrPeerBlocked) {
+		t.Fatalf("PIN-less pairing on the prospective coordinator: %v", err)
+	}
+	legacy.Store(true)
+	if err := refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if len(agent.identity.BlockedNodeIDs()) != 1 {
+		t.Fatal("legacy policy response cleared the blocklist")
+	}
+	legacy.Store(false)
+	if err := leader.TrustPeerForPairing(ejected.ID(), ejected.CertificatePEM(), "node", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if len(agent.identity.BlockedNodeIDs()) != 0 {
+		t.Fatal("reauthorization was not propagated")
+	}
+}
+
+func TestPairingPolicyRejectsBlocklistFromAnotherTrustedPeer(t *testing.T) {
+	leader := pairingSecurityIdentity(t, "expected-policy-leader")
+	impostor := pairingSecurityIdentity(t, "other-policy-peer")
+	agent := pairingSecurityAgent(t, "policy-failover")
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"require_pairing_verification": false,
+			"blocked_node_ids":             []string{"victim"},
+		})
+	}))
+	server.TLS = impostor.ServerTLSConfig()
+	server.StartTLS()
+	defer server.Close()
+	if err := agent.identity.TrustPeerDetails(leader.ID(), leader.CertificatePEM(), "orchestrator", server.URL); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.identity.TrustPeer(impostor.ID(), impostor.CertificatePEM()); err != nil {
+		t.Fatal(err)
+	}
+	agent.setOrchestratorAddr(server.URL)
+	agent.setOrchestratorID(leader.ID())
+	if err := agent.orchestratorLink.refreshPairingPolicy(context.Background(), leader.ID(), server.URL); err == nil {
+		t.Fatal("accepted blocklist from the wrong trusted TLS peer")
+	}
+	if len(agent.identity.BlockedNodeIDs()) != 0 {
+		t.Fatal("wrong peer changed the blocklist")
+	}
+}
 
 func TestConfiguredSeedPairsAndRegistersItsActualIdentity(t *testing.T) {
 	for _, tt := range []struct {

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.1.1.22 (2026-12-07)
+
+- Bumped the release version to `0.1.1.22`.
+- Persist ejected node IDs, require a fresh pairing PIN to readmit them, and
+  propagate the blocklist to paired nodes for best-effort failover. The block
+  is ID-based and can be stale during partitions or mixed-version operation.
+
+## 0.1.1.21 (2026-12-07)
+
 - Bumped the release version to `0.1.1.21`.
 - Added a built-in external-harness catalog for Claude Code, Codex, OpenCode,
   Gemini CLI, OpenHands, and Hermes. The dashboard now reports discovery,

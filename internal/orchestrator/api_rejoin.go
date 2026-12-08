@@ -144,7 +144,7 @@ func (s *Server) handleRejoin(w http.ResponseWriter, r *http.Request) {
 	logRejoinAudit("consumed", request.ID, "success")
 	writeJSON(w, http.StatusOK, pairingJoinResponse{
 		ID: s.SelfID(), Role: "orchestrator", CertificatePEM: s.identity.CertificatePEM(),
-		Peers: s.identity.TrustedPeers(),
+		Peers: s.identity.TrustedPeers(), BlockedNodeIDs: s.identity.BlockedNodeIDs(),
 	})
 }
 

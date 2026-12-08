@@ -97,6 +97,12 @@ leader's one-time PIN and an out-of-band verified certificate fingerprint.
 Invitations require local fingerprint confirmation as well. Discovery
 visibility alone does not grant membership.
 
+Ejected node IDs are persisted and shared with joined nodes during peer
+refresh. A promoted node enforces the latest blocklist it received, but a
+partition or promotion before refresh can leave it stale; this propagation is
+best-effort and does not provide partition-safe revocation. A valid manual
+pairing PIN reauthorizes an ID. A device using a new ID is not covered.
+
 A combined-role host can advertise both its worker and a coordinator candidate
 under the same identity. For an already registered, trusted worker, coordinator
 announcements do not mean the worker disappeared: the orchestrator continues

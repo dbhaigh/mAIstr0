@@ -116,6 +116,11 @@ The runtime does **not** provide:
 - Revoking a pin closes its tracked inbound and outbound connections, and
   later requests fail. (`TestRevocationClosesConnectionsAndFailsLaterRequests`,
   `TestRevocationClosesTrackedInboundConnection`)
+- Successful ejection persists the node ID, revokes its trust and rejoin
+  tickets, and requires a valid one-use PIN for readmission. A node promoted
+  after receiving the blocklist enforces its stored snapshot.
+  (`TestEjectedNodeRequiresPINAfterRestart`,
+  `TestPropagatedEjectionIsEnforcedAfterPromotion`)
 - When a node sees a different election winner, it rejects state-changing
   requests from the previously paired orchestrator. Reads, and requests from
   other pinned members, keep their existing behavior. Managed-engine lifecycle
@@ -136,10 +141,14 @@ The runtime does **not** provide:
 - Requests without view headers are not fenced, for backward compatibility.
 - A node that cannot see the newer winner still treats the old orchestrator
   as current.
+- Ejection propagation is best-effort. Partitions, early promotion, and older
+  versions can leave a coordinator with a stale blocklist; a device can also
+  rejoin with a different self-selected node ID.
 - Trust-file writes are not crash-atomic. A failed pin write is rolled back in
-  memory, so the peer stays untrusted. A failed revocation write keeps the peer
-  revoked in memory but leaves it trusted on disk, so trust returns after a
-  restart unless the revocation is retried.
+  memory, so the peer stays untrusted. A failed ordinary pin-revocation write
+  keeps the peer revoked in memory but leaves it trusted on disk, so trust
+  returns after a restart unless the revocation is retried. Ejection instead
+  rolls back its in-memory changes if persistence fails and reports an error.
   (`TestTrustPersistenceFailureCharacterization`,
   `TestPairingJoinPersistenceFailureCharacterization`)
 - A pairing join whose trust write fails returns HTTP 400, not a server error,

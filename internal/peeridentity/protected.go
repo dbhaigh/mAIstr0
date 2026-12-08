@@ -203,7 +203,8 @@ func openProtected(path, id string, migrateLegacy bool, store protectedCredentia
 	identity = &Identity{
 		id: id, path: path, certificate: certificate, certificatePEM: credential.Certificate,
 		privateKeyPEM: credential.PrivateKey, protectedKeyRef: ref,
-		protectedDigest: sha256.Sum256(raw), trusted: saved.Trusted, issuedRejoinTickets: saved.RejoinTickets,
+		protectedDigest: sha256.Sum256(raw), trusted: saved.Trusted, blockedNodes: saved.BlockedNodes,
+		issuedRejoinTickets: saved.RejoinTickets,
 	}
 	if identity.trusted == nil {
 		identity.trusted = make(map[string]trustedPeer)

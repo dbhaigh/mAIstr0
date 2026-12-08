@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -37,6 +38,123 @@ func TestPairingPINIsSingleUse(t *testing.T) {
 	}
 	if identity.ConsumePairingPIN(pin) {
 		t.Fatal("pairing PIN was accepted more than once")
+	}
+}
+
+func TestEjectedNodePersistsAndRequiresExplicitReauthorization(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "identity.json")
+	identity, err := Open(path, "leader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := Open(filepath.Join(t.TempDir(), "node.json"), "worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.TrustPeerDetails(node.ID(), node.CertificatePEM(), "node", ""); err != nil {
+		t.Fatal(err)
+	}
+	ticket, _, err := identity.IssueRejoinTicket(node.ID(), time.Now(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.EjectNode(node.ID()); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := Open(path, identity.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restarted.IsTrustedID(node.ID()) || len(restarted.BlockedNodeIDs()) != 1 {
+		t.Fatal("restart lost the ejection or restored trust")
+	}
+	if err := restarted.TrustPeerForPairing(node.ID(), node.CertificatePEM(), "node", "", false); !errors.Is(err, ErrPeerBlocked) {
+		t.Fatalf("PIN-less enrollment error = %v", err)
+	}
+	if err := restarted.TrustPeer(node.ID(), node.CertificatePEM()); !errors.Is(err, ErrPeerBlocked) {
+		t.Fatalf("roster refresh error = %v", err)
+	}
+	if err := restarted.TrustPeerForPairing(node.ID(), node.CertificatePEM(), "node", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(restarted.BlockedNodeIDs()) != 0 || !restarted.IsTrustedID(node.ID()) {
+		t.Fatal("explicit reauthorization did not restore trust and clear the block")
+	}
+	if err := restarted.ConsumeRejoinTicketAndTrust(node.ID(), ticket, node.CertificatePEM(), "", time.Now()); !errors.Is(err, ErrRejoinTicketInvalid) {
+		t.Fatalf("pre-ejection ticket error = %v", err)
+	}
+}
+
+func TestEjectionPersistenceFailureDoesNotChangeTrust(t *testing.T) {
+	identity, err := Open(filepath.Join(t.TempDir(), "identity.json"), "leader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := Open(filepath.Join(t.TempDir(), "node.json"), "worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.TrustPeer(node.ID(), node.CertificatePEM()); err != nil {
+		t.Fatal(err)
+	}
+	path := identity.path
+	identity.path = filepath.Join(t.TempDir(), "missing", "identity.json")
+	if err := identity.EjectNode(node.ID()); err == nil {
+		t.Fatal("ejection unexpectedly succeeded without persistence")
+	}
+	if !identity.IsTrustedID(node.ID()) || len(identity.BlockedNodeIDs()) != 0 {
+		t.Fatal("failed ejection changed in-memory trust or blocklist")
+	}
+	identity.path = path
+	if err := identity.EjectNode(node.ID()); err != nil {
+		t.Fatal(err)
+	}
+	identity.path = filepath.Join(t.TempDir(), "missing", "identity.json")
+	if err := identity.TrustPeerForPairing(node.ID(), node.CertificatePEM(), "node", "", true); err == nil {
+		t.Fatal("reauthorization unexpectedly succeeded without persistence")
+	}
+	if identity.IsTrustedID(node.ID()) || len(identity.BlockedNodeIDs()) != 1 {
+		t.Fatal("failed reauthorization changed in-memory trust or blocklist")
+	}
+	if err := identity.ReplaceBlockedNodeIDs([]string{"another-node"}); err == nil {
+		t.Fatal("blocklist replacement unexpectedly succeeded without persistence")
+	}
+	if ids := identity.BlockedNodeIDs(); len(ids) != 1 || ids[0] != node.ID() {
+		t.Fatalf("failed blocklist replacement changed the snapshot: %v", ids)
+	}
+}
+
+func TestConcurrentEjectionAndAutomaticPairingLeaveNodeBlocked(t *testing.T) {
+	identity, err := Open(filepath.Join(t.TempDir(), "identity.json"), "leader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := Open(filepath.Join(t.TempDir(), "node.json"), "worker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		if err := identity.TrustPeerForPairing(node.ID(), node.CertificatePEM(), "node", "", true); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		var ejectErr, pairErr error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			ejectErr = identity.EjectNode(node.ID())
+		}()
+		go func() {
+			defer wg.Done()
+			pairErr = identity.TrustPeerForPairing(node.ID(), node.CertificatePEM(), "node", "", false)
+		}()
+		wg.Wait()
+		if ejectErr != nil || pairErr != nil && !errors.Is(pairErr, ErrPeerBlocked) {
+			t.Fatalf("eject error = %v, pairing error = %v", ejectErr, pairErr)
+		}
+		if identity.IsTrustedID(node.ID()) || len(identity.BlockedNodeIDs()) != 1 {
+			t.Fatal("concurrent automatic pairing bypassed ejection")
+		}
 	}
 }
 

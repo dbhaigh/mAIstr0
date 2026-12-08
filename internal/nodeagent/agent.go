@@ -352,6 +352,7 @@ type nodePairingResponse struct {
 	Role           string            `json:"role"`
 	CertificatePEM string            `json:"certificate_pem"`
 	Peers          map[string]string `json:"peers"`
+	BlockedNodeIDs []string          `json:"blocked_node_ids"`
 }
 
 // PairWithOrchestrator enrolls this node at a user-selected orchestrator

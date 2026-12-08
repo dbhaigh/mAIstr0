@@ -49,8 +49,10 @@ type quorumMembershipConsensus interface {
 
 type quorumPeerTrust interface {
 	TrustPeerDetails(string, string, string, string) error
+	TrustPeerForPairing(string, string, string, string, bool) error
 	TrustedPeers() map[string]string
 	RemovePeer(string) error
+	EjectNode(string) error
 }
 
 type quorumPeerMembership struct {
@@ -282,6 +284,7 @@ func (s *Server) admitQuorumMember(
 func (s *Server) promoteQuorumVoter(
 	ctx context.Context,
 	nodeID, certificatePEM, address, raftAddress string,
+	allowRevoked bool,
 ) error {
 	if nodeID == s.quorumLocalNodeID || nodeID == s.SelfID() {
 		return errors.New("cannot admit a local quorum identity as a peer")
@@ -309,6 +312,9 @@ func (s *Server) promoteQuorumVoter(
 	current, found, err := s.readQuorumMember(ctx, nodeID)
 	if err != nil {
 		return fmt.Errorf("read current membership: %w", err)
+	}
+	if found && current.State == quorumMemberRevoked && !allowRevoked {
+		return peeridentity.ErrPeerBlocked
 	}
 	if found && current.State == quorumMemberActive {
 		matches, err := sameQuorumPeerCertificate(current.CertificatePEM, certificatePEM)
@@ -460,6 +466,11 @@ func (s *Server) revokeQuorumMember(ctx context.Context, nodeID string) error {
 	if nodeID == s.quorumLocalNodeID || nodeID == s.SelfID() {
 		return errors.New("cannot eject the local quorum identity")
 	}
+	releaseAdmission, err := s.acquireQuorumAdmission(ctx, nodeID)
+	if err != nil {
+		return err
+	}
+	defer releaseAdmission()
 	if err := s.removeQuorumVoter(ctx, nodeID); err != nil {
 		return fmt.Errorf("remove voter before revoking trust: %w", err)
 	}
@@ -581,13 +592,13 @@ func (s *Server) reconcileQuorumMember(ctx context.Context, nodeID string) (quor
 }
 
 func (s *Server) applyQuorumPeerTrust(record quorumPeerMembership) error {
-	if err := s.identity.TrustPeerDetails(
-		record.NodeID, record.CertificatePEM, record.Role, record.Address,
+	if err := s.identity.TrustPeerForPairing(
+		record.NodeID, record.CertificatePEM, record.Role, record.Address, true,
 	); err != nil {
 		return fmt.Errorf("apply committed membership to orchestrator trust: %w", err)
 	}
-	if err := s.quorumNodeTrust.TrustPeerDetails(
-		record.NodeID, record.CertificatePEM, record.Role, record.Address,
+	if err := s.quorumNodeTrust.TrustPeerForPairing(
+		record.NodeID, record.CertificatePEM, record.Role, record.Address, true,
 	); err != nil {
 		return fmt.Errorf("apply committed membership to local node trust: %w", err)
 	}
@@ -595,10 +606,10 @@ func (s *Server) applyQuorumPeerTrust(record quorumPeerMembership) error {
 }
 
 func (s *Server) removeQuorumPeerTrust(nodeID string) error {
-	if err := s.identity.RemovePeer(nodeID); err != nil {
+	if err := s.identity.EjectNode(nodeID); err != nil {
 		return fmt.Errorf("apply committed revocation to orchestrator trust: %w", err)
 	}
-	if err := s.quorumNodeTrust.RemovePeer(nodeID); err != nil {
+	if err := s.quorumNodeTrust.EjectNode(nodeID); err != nil {
 		return fmt.Errorf("apply committed revocation to local node trust: %w", err)
 	}
 	return nil

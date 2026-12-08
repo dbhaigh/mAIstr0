@@ -5,7 +5,7 @@ across trusted LAN machines. It includes a web dashboard, worker nodes,
 interactive agents, and synchronized cluster memory; a cloud service is not
 required.
 
-Current version: **0.1.1.21**. See the [changelog](./changelog.md#unreleased)
+Current version: **0.1.1.22**. See the [changelog](./changelog.md#01122-2026-12-07)
 and the [documentation index](./docs/README.md).
 
 ## Quick start
@@ -94,6 +94,9 @@ service to manage stopped nodes from the dashboard; see
 - Discovery and election do not authenticate peers or provide partition-safe
   consensus. Mutating cluster requests still require current authority and
   authenticated trust.
+- Ejection blocks automatic readmission of the same node ID and propagates
+  best-effort to paired nodes. It does not prevent a device from joining with
+  a different ID or guarantee revocation across partitions or older versions.
 - Keep the dashboard on loopback; do not expose it through an unauthenticated
   proxy or public tunnel. Keep certificates, PINs, API credentials, and model
   data private.
