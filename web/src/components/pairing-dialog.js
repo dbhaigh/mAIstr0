@@ -30,7 +30,7 @@ export function openPairingDialog(node = null) {
     ? dashboardState.pairing.status?.fingerprint || "" : "";
   if (pairingFingerprint) {
     pairingFingerprint.required = dashboardState.pairing.status?.require_pairing_verification === true ||
-      Boolean(node && !node.joinOrchestrator);
+      Boolean(node && !node.joinOrchestrator && !node.discovered);
   }
   if (pairingStatus) pairingStatus.textContent = "";
   const title = document.getElementById("pairing-title-node");
@@ -61,7 +61,7 @@ export function openPairingDialog(node = null) {
       ? `Pair ${node.id} with this cluster`
       : `Re-pair ${node.id} with this cluster`;
     if (description) description.textContent = invitation
-      ? `Enter the one-use PIN and verified certificate fingerprint shown on ${node.id}'s local Setup page. The node must confirm locally before it joins.`
+      ? `Enter the one-use PIN shown on ${node.id}'s local Setup page. On the same subnet, the node can confirm without fingerprints when strict verification is off. Otherwise verify its fingerprint out of band.`
       : "Enter this cluster's HTTPS address and an active one-use PIN. The selected node must be online and already trusted by this cluster.";
     if (pairingAddressField) pairingAddressField.hidden = invitation;
     if (pairingAddress) pairingAddress.required = !invitation;
@@ -250,8 +250,15 @@ export async function loadPairingStatus() {
         return false;
       }
       pairingConnectDialog?.close();
+      const fingerprintRequired = invitation.fingerprint_required !== false;
+      if (pairingInvitationFingerprint) {
+        pairingInvitationFingerprint.required = fingerprintRequired;
+        if (pairingInvitationFingerprint.parentElement) pairingInvitationFingerprint.parentElement.hidden = !fingerprintRequired;
+      }
       if (pairingInvitationDetails) {
-        pairingInvitationDetails.textContent = `${invitation.orchestrator_id} at ${invitation.address} wants to add this node to its cluster. Verify SHA-256 ${invitation.fingerprint} out of band before accepting. The invitation expires ${new Date(invitation.expires_at).toLocaleTimeString()}.`;
+        pairingInvitationDetails.textContent = fingerprintRequired
+          ? `${invitation.orchestrator_id} at ${invitation.address} wants to add this node to its cluster. Verify SHA-256 ${invitation.fingerprint} out of band before accepting. The invitation expires ${new Date(invitation.expires_at).toLocaleTimeString()}.`
+          : `${invitation.orchestrator_id} at ${invitation.address} wants to add this node to its cluster. Confirm to join using the one-use PIN. The invitation expires ${new Date(invitation.expires_at).toLocaleTimeString()}.`;
       }
       if (pairingInvitationDialog && !pairingInvitationDialog.open) {
         if (pairingInvitationFingerprint) pairingInvitationFingerprint.value = "";
@@ -266,8 +273,8 @@ export async function loadPairingStatus() {
       pairingInvitationDeclineBtn.disabled = true;
       if (pairingInvitationStatus) pairingInvitationStatus.textContent = accept ? "Connecting to the cluster securely…" : "Declining invitation…";
       try {
-        const fingerprint = pairingInvitationFingerprint?.value.trim() || "";
-        if (accept && !/^[a-fA-F0-9]{64}$/.test(fingerprint)) throw new Error("Enter the orchestrator fingerprint verified out of band.");
+        const fingerprint = pairingInvitationFingerprint?.required === false ? "" : pairingInvitationFingerprint?.value.trim() || "";
+        if (accept && pairingInvitationFingerprint?.required !== false && !/^[a-fA-F0-9]{64}$/.test(fingerprint)) throw new Error("Enter the orchestrator fingerprint verified out of band.");
         const result = await fetchJSON(`/api/pairing/invitation/${accept ? "accept" : "reject"}`, {
           method: "POST",
           ...(accept ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fingerprint }) } : {}),

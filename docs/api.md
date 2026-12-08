@@ -23,17 +23,24 @@ are not authorization. TLS redirects are refused and enrollment certificates
 must match the actual TLS leaf before trust changes.
 
 `POST /api/discovery/{id}/pairing/invite` accepts either the legacy orchestrator
-`pin` or the new `node_pin`, together with the destination node's verified
-`fingerprint`. The node-PIN path uses `POST /api/pairing/node-invitation` and
-requires explicit verification by the node; older nodes do not support it.
+`pin` or `node_pin`. The destination node's verified `fingerprint` is required
+for legacy, strict-mode, and off-subnet invitations; it may be omitted for a
+node-PIN invitation on a same-subnet connection when strict mode is disabled.
+The node-PIN path uses `POST /api/pairing/node-invitation`; older nodes do not
+support it.
 Local-only `GET /api/pairing/node-pin` returns the node PIN, expiry, and
 lockout state, or 503 if its native credential store is unavailable. Incoming
 invitations remain pending until local
 `POST /api/pairing/invitation/accept` receives
-`{"fingerprint":"<independently verified orchestrator SHA-256>"}`.
-Missing/malformed fingerprints return 400, mismatches 403 (pending invitation
-retained), and expired/consumed invitations 410. Invitation status includes an
-offered fingerprint for comparison, not automatic trust.
+`{"fingerprint":"<independently verified orchestrator SHA-256>"}`. Eligible
+same-subnet node-PIN invitations instead accept `{}`: the node pins the
+certificate observed during the invitation and verifies the join connection is
+also on-subnet. `fingerprint_required` in invitation status indicates whether
+manual verification is required; absent on older nodes means verification is
+required. Missing required or malformed fingerprints return 400, mismatches
+403 (pending invitation retained), and expired/consumed invitations 410.
+An observed certificate is not independently authenticated; a LAN impersonator
+can capture PINs. Older coordinators require fingerprint confirmation.
 
 `GET /api/pairing/status` adds the public `fingerprint` and
 `require_pairing_verification`; the orchestrator's active PIN is disclosed only

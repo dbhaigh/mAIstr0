@@ -73,6 +73,55 @@ func TestNodePINInvitationRequiresVerifiedNodeResponse(t *testing.T) {
 	}
 }
 
+func TestSameSubnetNodePINInvitationWithoutFingerprint(t *testing.T) {
+	fixture := newTrustFixture(t)
+	node := trustNode(t, "local-pin-invite")
+	var received atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			NodePIN                string `json:"node_pin"`
+			AllowLocalConfirmation bool   `json:"allow_local_confirmation"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		received.Add(1)
+		if request.NodePIN != "456789" || !request.AllowLocalConfirmation {
+			t.Error("invitation did not allow local node PIN confirmation")
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]bool{"node_pin_verified": true})
+	}))
+	server.TLS = node.ServerTLSConfig()
+	server.StartTLS()
+	defer server.Close()
+	fixture.srv.advertiseAddr = "https://127.0.0.1:7450"
+	fixture.srv.election.discovery = electionViewFake{peers: []discovery.Peer{{
+		Announcement: discovery.Announcement{ID: node.ID(), Role: "node", PeerAddr: server.URL},
+	}}}
+	send := func(body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, "/api/discovery/local-pin-invite/pairing/invite", strings.NewReader(body))
+		request.SetPathValue("id", node.ID())
+		response := httptest.NewRecorder()
+		fixture.srv.handlePairingInvite(response, request)
+		return response
+	}
+	if response := send(`{"node_pin":"456789"}`); response.Code != http.StatusAccepted {
+		t.Fatalf("local PIN invitation returned %d: %s", response.Code, response.Body.String())
+	}
+	if response := send(`{"node_pin":"456789","fingerprint":"` + strings.Repeat("0", 64) + `"}`); response.Code != http.StatusBadGateway {
+		t.Fatalf("incorrect node fingerprint returned %d", response.Code)
+	}
+	fixture.srv.SetPairingVerificationRequired(true)
+	if response := send(`{"node_pin":"456789"}`); response.Code != http.StatusBadRequest {
+		t.Fatalf("strict invitation without fingerprint returned %d", response.Code)
+	}
+	if received.Load() != 1 {
+		t.Fatal("strict invitation reached the node without a fingerprint")
+	}
+}
+
 func TestInvitationFingerprintSecurityContract(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "contracts", "fixtures", "security", "invitation-requires-fingerprint.json"))
 	if err != nil {

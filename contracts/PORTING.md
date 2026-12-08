@@ -16,8 +16,8 @@ one-use PIN without the fingerprint or auto-join without either. Send
 `fingerprint` on `POST /api/pairing/connect`, or configure
 `orchestrator_fingerprint`, for strict or off-subnet enrollment; existing
 stored pins reconnect without a new anchor. Discovery addresses and IDs alone
-are not authorization. A discovery invitation requires the destination node
-fingerprint. Local invitation acceptance now requires JSON
+are not authorization. Legacy, strict-mode, and off-subnet discovery invitations
+require the destination fingerprint and local acceptance JSON
 `{"fingerprint":"<independently verified orchestrator SHA-256>"}`; wrong
 anchors return 403 without discarding pending state. Both enrollment directions
 bind advertised certificates to the actual TLS leaf and refuse redirects.
@@ -26,12 +26,20 @@ certificates are rejected before any trust writes. Disk failures can still
 leave partially persisted enrollment; trust storage is not transactional.
 
 The additive node-PIN invitation flow reads `GET /api/pairing/node-pin` only
-on the node's loopback dashboard, and sends `node_pin` and the verified node
-fingerprint to `POST /api/discovery/{id}/pairing/invite`. The coordinator uses
+on the node's loopback dashboard, and sends `node_pin` to
+`POST /api/discovery/{id}/pairing/invite`. With strict mode off, the destination
+fingerprint can be omitted only when the actual outgoing connection is on a
+local interface prefix. The coordinator uses
 the distinct `POST /api/pairing/node-invitation` endpoint and requires the
 node's `node_pin_verified` response; older nodes cannot silently accept this
-flow. The node PIN is consumed on receipt, before local acceptance, and the
-operator must still verify the coordinator fingerprint. Existing `pin`-based
+flow. The node PIN is consumed on receipt, before local acceptance. The additive
+`allow_local_confirmation` flag permits the node to offer local acceptance
+without a fingerprint only when strict mode is disabled and the incoming
+connection is on-subnet; the subsequent connection must also be on-subnet and
+match the observed coordinator certificate. Status `fingerprint_required: false`
+permits `{}` at acceptance; missing status fields or flags preserve the older
+verification requirement. This trusts the LAN rather than authenticating first
+contact, so an impersonator can capture PINs. Existing `pin`-based
 invitations remain supported. Node PINs persist in the OS credential store,
 expire after 30 minutes, and lock after 20 failed attempts until expiry.
 

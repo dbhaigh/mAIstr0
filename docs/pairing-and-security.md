@@ -64,16 +64,22 @@ exposing it on remote TLS status requests.
 
 For an orchestrator-initiated invitation, the node's local **Setup > Pairing
 access** page shows a separate node PIN above its certificate fingerprint.
-Enter that PIN and the independently verified node fingerprint on the
-orchestrator's discovered-node pairing action. The node PIN is consumed and
-replaced when the invitation is received; the node operator must still verify
-the orchestrator fingerprint and accept the invitation locally. An unused
+Enter that PIN on the orchestrator's discovered-node pairing action and accept
+the invitation locally on the node. With strict verification disabled and
+both actual connections on local interface prefixes, neither fingerprint needs
+to be entered. The coordinator certificate observed on the invitation is
+pinned for the subsequent connection, but this does not authenticate first
+contact: an impersonator on the LAN could capture PINs. Verify both
+fingerprints out of band or enable strict mode on untrusted networks. The node
+PIN is consumed and replaced when the invitation is received. An unused
 node PIN is retained across restarts in the current account's native credential
 store, and automatically replaced on expiry. After 20 incorrect attempts it
 is locked until expiry. If the credential store is unavailable or locked, the
 node PIN is unavailable; there is no plaintext fallback. The legacy
 orchestrator-PIN invitation and node-initiated join remain available.
 Both peers must support node-PIN invitations; older nodes reject that path.
+Older coordinators or nodes that lack the local-confirmation extension still
+require local fingerprint confirmation.
 
 Ejecting a node revokes its certificate, invalidates its outstanding rejoin
 tickets, and persists its node ID on an enrollment blocklist. The same ID
@@ -95,7 +101,9 @@ different ID and join under the ordinary LAN policy.
 The **Require the out-of-band fingerprint and one-use PIN** control in
 **Pairing access** is a cluster-wide strict-mode setting. The active coordinator
 enforces changes immediately and propagates them to joined nodes during their
-regular peer refresh. Strict mode applies to new joins and re-pairs; it does not
+regular peer refresh. Strict mode defaults to off when no policy is saved;
+an explicitly enabled policy remains enabled across restarts. Strict mode
+applies to new joins and re-pairs; it does not
 revoke or rewrite existing trust. With strict mode off, subnet-based auto-pair
 uses the local interface prefix and the discovered orchestrator identity as the
 trust boundary. A one-time PIN can also authorize same-subnet first contact
@@ -109,10 +117,11 @@ announcements with a shared cluster HMAC key (see below). Discovery identifies
 candidate addresses only; the server-side interface-prefix check is what
 authorizes PIN-less enrollment.
 
-TLS invitations require the sender to verify the destination node's fingerprint.
-They remain pending until the node's local operator supplies the orchestrator's
-fingerprint, independently verified out of band. The offered fingerprint is
-informational, never an automatically trusted anchor. Neither direction follows
+Legacy, strict-mode, and off-subnet invitations require independently verified
+destination and coordinator fingerprints. Node-PIN invitations can instead
+use same-subnet first contact and local acceptance as described above; the
+offered fingerprint is then pinned to the observed invitation certificate, not
+independently authenticated. Neither direction follows
 redirects or persists an enrollment certificate different from the actual TLS
 leaf. Pairing responses are bounded to 1 MiB. Invitations do not bypass PIN
 validation.
@@ -129,8 +138,9 @@ for new joins and re-pairs; turn on strict mode in the coordinator's
 for every new or changed certificate. The global policy is stored in each
 node's runtime settings as peers refresh and is used if a node becomes the
 coordinator. Existing trust remains unchanged when strict mode is enabled.
-Invitation-accept clients continue to send JSON
-`{"fingerprint":"<verified 64-hex SHA-256>"}`. The compatibility status field
+Invitation-accept clients can continue to send JSON
+`{"fingerprint":"<verified 64-hex SHA-256>"}`; eligible local node-PIN
+invitations also accept `{}`. The compatibility status field
 `auto_join_available` now reports whether a discovered candidate is on a local
 interface prefix and strict mode is disabled. Peer executable updates are now
 opt-in with `--allow-peer-updates`; `--no-peer-updates` wins if both flags are

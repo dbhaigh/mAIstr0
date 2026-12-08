@@ -94,10 +94,12 @@ can register with the promoted coordinator, and update its role to
 orchestrator after registration. Untrusted LAN announcements cannot win a
 failover election. New members still require authorization: with strict pairing
 verification disabled, PIN-less enrollment is accepted only from a prefix
-assigned to the elected leader's local interfaces. Other joins require the
-leader's one-time PIN and an out-of-band verified certificate fingerprint.
-Invitations require local fingerprint confirmation as well. Discovery
-visibility alone does not grant membership.
+assigned to the elected leader's local interfaces. A same-subnet join can
+also use the leader's one-time PIN without a fingerprint. Off-subnet or strict
+joins require both the PIN and an out-of-band verified certificate fingerprint.
+Node-PIN invitations on the same subnet can instead be accepted locally
+without entering fingerprints when strict verification is disabled.
+Discovery visibility alone does not grant membership.
 
 Ejected node IDs are persisted and shared with joined nodes during peer
 refresh. A promoted node enforces the latest blocklist it received, but a
@@ -195,12 +197,15 @@ to that node.
 Pairing bootstrap is the deliberate exception to ordinary pin authentication.
 `POST /api/pairing/join` is accepted only by the locally elected orchestrator.
 The cluster-wide strict policy requires a one-time PIN and out-of-band
-fingerprint for all joins; otherwise both are waived only for a connection
-within a local interface prefix. A TLS invitation to a node creates only a
-pending invitation; the node user must accept it locally with an independently
-verified fingerprint, and the subsequent join is still checked against the
-coordinator's policy. A join with a wrong or expired PIN does not add a trust
-pin.
+fingerprint for all joins; otherwise both may be waived for a connection
+within a local interface prefix. A TLS invitation creates only a pending
+invitation and requires local acceptance. With strict mode off, a node-PIN
+invitation may be accepted without fingerprint entry if both connections are
+on-subnet; its observed coordinator certificate is pinned for the return
+connection, but is not independently authenticated. Other invitations require
+independently verified fingerprints. The subsequent join is still checked
+against the coordinator's policy. A join with a wrong or expired PIN does not
+add a trust pin.
 
 ## Optional request-view fencing
 

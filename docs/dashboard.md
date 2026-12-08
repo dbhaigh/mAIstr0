@@ -4,8 +4,12 @@
 
 On a node, **Setup > Pairing access** shows its one-use invitation PIN above
 the certificate fingerprint. For an orchestrator-initiated invitation, enter
-both on the orchestrator after verifying the fingerprint out of band, then
-confirm the invitation locally on the node. The PIN is kept in the native
+the node PIN on the orchestrator, then confirm the invitation locally on the
+node. With strict verification disabled, same-subnet invitations need no
+fingerprint entry. Strict mode, off-subnet invitations, legacy invitations,
+and older peers require independently verified fingerprints. Without them,
+the LAN is trusted for first contact and an impersonator can capture a PIN.
+The PIN is kept in the native
 credential store across restarts and replaced on use or after 30 minutes.
 If the store is unavailable, the page reports that the PIN is unavailable.
 The node's join form can be opened manually from this panel.

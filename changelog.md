@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.1.1.26 (2026-12-07)
+
+- Bumped the release version to `0.1.1.26`.
+- Simplified same-subnet node-PIN invitations: with strict verification off,
+  operators can invite and locally accept without entering fingerprints.
+  Strict, off-subnet, and legacy invitations still require verification.
+
 ## 0.1.1.25 (2026-12-07)
 
 - Bumped the release version to `0.1.1.25`.

@@ -3,15 +3,17 @@ package nodeagent
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
 	"github.com/maistr0/maistr0/internal/apperr"
 	"github.com/maistr0/maistr0/internal/config"
 	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/logging"
 	"github.com/maistr0/maistr0/internal/netutil"
 	"github.com/maistr0/maistr0/internal/peeridentity"
-	"net/http"
-	"strings"
-	"time"
 )
 
 type nodePairingPINStore interface {
@@ -197,6 +199,20 @@ func (a *Agent) handlePairingInvitationRequest(w http.ResponseWriter, r *http.Re
 			http.Error(w, "node pairing PIN is invalid, expired, or locked", http.StatusUnauthorized)
 			return
 		}
+		if request.AllowLocalConfirmation && !a.PairingVerificationRequired() {
+			localAddr, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+			remoteAddr, parseErr := net.ResolveTCPAddr("tcp", r.RemoteAddr)
+			if parseErr != nil {
+				logging.Errorf("nodeagent", "nodeagent: could not parse invitation remote address: %v", parseErr)
+			} else {
+				sameSubnet, subnetErr := netutil.AreOnSameSubnet(localAddr, remoteAddr)
+				if subnetErr != nil {
+					logging.Errorf("nodeagent", "nodeagent: could not determine invitation subnet: %v", subnetErr)
+				} else {
+					invitation.LocalPIN = sameSubnet
+				}
+			}
+		}
 	}
 	stored, err := a.orchestratorLink.storePairingInvitation(invitation, now)
 	if err != nil {
@@ -217,11 +233,12 @@ func (a *Agent) handlePairingInvitationStatus(w http.ResponseWriter, _ *http.Req
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"pending":         true,
-		"orchestrator_id": invitation.OrchestratorID,
-		"address":         invitation.Address,
-		"expires_at":      invitation.ExpiresAt,
-		"fingerprint":     invitation.Fingerprint,
+		"pending":              true,
+		"orchestrator_id":      invitation.OrchestratorID,
+		"address":              invitation.Address,
+		"expires_at":           invitation.ExpiresAt,
+		"fingerprint":          invitation.Fingerprint,
+		"fingerprint_required": !invitation.LocalPIN || a.PairingVerificationRequired(),
 	})
 }
 
@@ -229,7 +246,7 @@ func (a *Agent) handlePairingInvitationAccept(w http.ResponseWriter, r *http.Req
 	request, err := httpx.DecodeJSON[struct {
 		Fingerprint string `json:"fingerprint"`
 	}](w, r, 4<<10)
-	if err != nil || peeridentity.ValidateFingerprint(request.Fingerprint) != nil {
+	if err != nil || (request.Fingerprint != "" && peeridentity.ValidateFingerprint(request.Fingerprint) != nil) {
 		writeError(w, apperr.Invalid(errors.New("the out-of-band verified orchestrator fingerprint is required")))
 		return
 	}
@@ -242,14 +259,23 @@ func (a *Agent) handlePairingInvitationAccept(w http.ResponseWriter, r *http.Req
 		http.Error(w, err.Error(), http.StatusGone)
 		return
 	}
-	if !strings.EqualFold(request.Fingerprint, invitation.Fingerprint) {
+	localConfirmation := request.Fingerprint == "" && invitation.LocalPIN && !a.PairingVerificationRequired()
+	if request.Fingerprint == "" && !localConfirmation {
+		err := errors.New("the out-of-band verified orchestrator fingerprint is required")
+		a.orchestratorLink.finishPairingInvitationAcceptance(invitation, err)
+		writeError(w, apperr.Invalid(err))
+		return
+	}
+	if !localConfirmation && !strings.EqualFold(request.Fingerprint, invitation.Fingerprint) {
 		err := errors.New("verified fingerprint does not match the invitation")
 		a.orchestratorLink.finishPairingInvitationAcceptance(invitation, err)
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
 
-	err = a.orchestratorLink.pairWithAddress(invitation.Address, invitation.OrchestratorID, invitation.PIN, invitation.Fingerprint)
+	err = a.orchestratorLink.pairWithAddressContextAndSubnetRequirement(
+		r.Context(), invitation.Address, invitation.OrchestratorID, invitation.PIN, false, localConfirmation, invitation.Fingerprint,
+	)
 
 	a.orchestratorLink.finishPairingInvitationAcceptance(invitation, err)
 	if err != nil {

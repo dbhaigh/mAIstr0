@@ -444,7 +444,7 @@ paths:
       responses: {"200": {description: Get the pairing roster}}
   /api/pairing/invitation:
     get:
-      responses: {"200": {description: Get invitation status including the offered public fingerprint; it is not an authenticated trust anchor}}
+      responses: {"200": {description: 'Get invitation status including the offered public fingerprint and fingerprint_required; the offered fingerprint is not independently authenticated. If fingerprint_required is absent, clients must require verification.'}}
     post:
       responses: {"202": {description: Invitation pending local out-of-band fingerprint confirmation}}
   /api/pairing/node-pin:
@@ -466,7 +466,7 @@ paths:
         "503": {description: Native credential store is unavailable}
   /api/pairing/node-invitation:
     post:
-      description: Verify and consume the node PIN before storing an invitation; local fingerprint confirmation remains required.
+      description: Verify and consume the node PIN before storing an invitation. Local confirmation without a fingerprint is permitted only with allow_local_confirmation, strict mode disabled, and an incoming same-subnet connection.
       requestBody:
         required: true
         content:
@@ -480,6 +480,7 @@ paths:
                 address: {type: string, format: uri}
                 pin: {type: string, pattern: '^[0-9]{6}$', description: Coordinator PIN used during local acceptance}
                 node_pin: {type: string, pattern: '^[0-9]{6}$'}
+                allow_local_confirmation: {type: boolean, description: Allow same-subnet local acceptance without an independently verified fingerprint}
                 expires_at: {type: string, format: date-time}
       responses:
         "202":
@@ -497,16 +498,15 @@ paths:
         "503": {description: Native credential store is unavailable}
   /api/pairing/invitation/accept:
     post:
-      description: Local operator confirmation; never auto-copy the unverified offered fingerprint.
+      description: Local operator confirmation. Eligible same-subnet node-PIN invitations may omit the fingerprint; the subsequent connection must remain on-subnet and match the observed invitation certificate. The observed certificate is not independently authenticated.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [fingerprint]
               properties:
-                fingerprint: {type: string, pattern: '^[a-fA-F0-9]{64}$', description: Independently verified orchestrator certificate SHA-256}
+                fingerprint: {type: string, pattern: '^([a-fA-F0-9]{64})?$', description: Independently verified orchestrator certificate SHA-256; required unless fingerprint_required is false}
       responses:
         "200": {description: Accepted and paired}
         "400": {description: Missing or malformed verified fingerprint}
@@ -1194,15 +1194,17 @@ paths:
           application/json:
             schema:
               type: object
-              required: [fingerprint]
               properties:
                 pin: {type: string, pattern: '^[0-9]{6}$', description: Existing orchestrator PIN for the legacy invitation flow}
                 node_pin: {type: string, pattern: '^[0-9]{6}$', description: Node-issued PIN for the node-verified invitation flow}
-                fingerprint: {type: string, pattern: '^[a-fA-F0-9]{64}$', description: Independently verified destination node certificate SHA-256}
+                fingerprint: {type: string, pattern: '^([a-fA-F0-9]{64})?$', description: Independently verified destination node certificate SHA-256; required for legacy or strict invitations and off-subnet connections}
               anyOf:
                 - required: [pin]
                 - required: [node_pin]
-      responses: {"200": {description: Invite a discovered instance}}
+      responses:
+        "202": {description: Invitation accepted by the discovered node and pending local confirmation}
+        "400": {description: Invalid input or missing required destination fingerprint}
+        "502": {description: Node could not be reached or rejected the invitation}
   /api/events:
     get:
       responses:

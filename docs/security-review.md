@@ -36,8 +36,11 @@ Intentional request/default changes are documented in the
   same-subnet first-contact connection can impersonate the coordinator and
   capture a supplied PIN. Enable strict mode and verify fingerprints out of
   band when the LAN is not a trusted enrollment boundary.
-  Invitations still verify the destination node before sending the PIN and
-  require independent local fingerprint confirmation at the node.
+  Node-PIN invitations likewise permit same-subnet first contact and local
+  acceptance without independently verified fingerprints; their observed
+  coordinator certificate is pinned for the return connection but does not
+  authenticate first contact. Legacy, strict, and off-subnet invitations
+  continue to require independent fingerprint verification.
 - **Safe reproductions:** `TestBootstrapRequiresVerifiedFingerprintOrExistingPin`,
   `TestStrictPairingRequiresFingerprintAndOneTimePINOnFirstContact`,
   `TestFirstContactSameSubnetPairsWithPINWithoutFingerprint`, and the

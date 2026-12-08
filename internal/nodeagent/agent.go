@@ -78,6 +78,7 @@ type peerDispatchJob struct {
 
 type pairingInvitation struct {
 	Fingerprint    string    `json:"fingerprint"`
+	LocalPIN       bool      `json:"-"`
 	OrchestratorID string    `json:"orchestrator_id"`
 	Address        string    `json:"address"`
 	PIN            string    `json:"-"`
@@ -85,12 +86,13 @@ type pairingInvitation struct {
 }
 
 type pairingInvitationRequest struct {
-	NodeID         string    `json:"node_id"`
-	OrchestratorID string    `json:"orchestrator_id"`
-	Address        string    `json:"address"`
-	PIN            string    `json:"pin"`
-	NodePIN        string    `json:"node_pin,omitempty"`
-	ExpiresAt      time.Time `json:"expires_at"`
+	NodeID                 string    `json:"node_id"`
+	OrchestratorID         string    `json:"orchestrator_id"`
+	Address                string    `json:"address"`
+	PIN                    string    `json:"pin"`
+	NodePIN                string    `json:"node_pin,omitempty"`
+	AllowLocalConfirmation bool      `json:"allow_local_confirmation,omitempty"`
+	ExpiresAt              time.Time `json:"expires_at"`
 }
 
 // Dialogue represents an ongoing conversational session with an LLM on this node.

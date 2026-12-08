@@ -888,6 +888,9 @@ func TestPairingJoinPinsCertificateAndRotatesPIN(t *testing.T) {
 
 func TestPairingPolicyIsPersistedBeforeItTakesEffect(t *testing.T) {
 	srv := newTestServer(t)
+	if srv.PairingVerificationRequired() {
+		t.Fatal("strict pairing must be off by default")
+	}
 	var persisted bool
 	srv.SetPairingPolicyUpdater(func(required bool) error {
 		persisted = required

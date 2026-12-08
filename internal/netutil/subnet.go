@@ -2,11 +2,14 @@ package netutil
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/maistr0/maistr0/internal/httpx"
 )
 
 // IsLocalAddress reports whether remote is a loopback address or an exact
@@ -105,6 +108,23 @@ func AreOnSameSubnet(local, remote net.Addr) (bool, error) {
 		return false, err
 	}
 	return sameSubnet(addrs, localIP, remoteIP), nil
+}
+
+// DialSameSubnet only returns connections on a prefix of the connected interface.
+func DialSameSubnet(ctx context.Context, network, address string) (net.Conn, error) {
+	conn, err := (&net.Dialer{Timeout: httpx.ProbeTimeout}).DialContext(ctx, network, address)
+	if err != nil {
+		return nil, fmt.Errorf("connect to pairing endpoint: %w", err)
+	}
+	sameSubnet, err := AreOnSameSubnet(conn.LocalAddr(), conn.RemoteAddr())
+	if err != nil || !sameSubnet {
+		_ = conn.Close()
+		if err != nil {
+			return nil, fmt.Errorf("verify pairing connection subnet: %w", err)
+		}
+		return nil, errors.New("pairing connection is not on the local interface subnet")
+	}
+	return conn, nil
 }
 
 func sameSubnet(addrs []net.Addr, localIP, remoteIP net.IP) bool {

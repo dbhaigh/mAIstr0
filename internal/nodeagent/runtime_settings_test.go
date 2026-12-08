@@ -10,6 +10,36 @@ import (
 	"github.com/maistr0/maistr0/internal/config"
 )
 
+func TestPairingVerificationDefaultAndSavedPolicy(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		save bool
+		want bool
+	}{
+		{name: "no saved policy"},
+		{name: "explicitly disabled", save: true},
+		{name: "explicitly enabled", save: true, want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "runtime.json")
+			if tt.save {
+				if err := config.SaveRuntimeSettings(path, config.RuntimeSettings{RequirePairingVerification: &tt.want}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			settings, err := config.LoadRuntimeSettings(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			agent := &Agent{orchestratorLink: &orchestratorLink{}}
+			agent.SetRuntimeSettings(path, settings)
+			if agent.PairingVerificationRequired() != tt.want || agent.orchestratorLink.pairingVerificationRequired() != tt.want {
+				t.Fatalf("pairing verification differs from expected %v", tt.want)
+			}
+		})
+	}
+}
+
 func TestClusterPairingPolicyPersistsAcrossRuntimeSettingsPatch(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.json")
 	allowPeerUpdates := true

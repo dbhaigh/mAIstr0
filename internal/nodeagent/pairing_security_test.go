@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -67,6 +68,101 @@ func TestNodePINInvitationRequiresPINAndLocalConfirmation(t *testing.T) {
 	}
 	if response := send(pin.pin); response.Code != http.StatusUnauthorized {
 		t.Fatalf("reused PIN response: %d", response.Code)
+	}
+}
+
+func TestNodePINInvitationLocalConfirmationWithoutFingerprint(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		remoteAddr   string
+		strict       bool
+		strictAfter  bool
+		substitute   bool
+		wantRequired bool
+		wantStatus   int
+	}{
+		{name: "same subnet", remoteAddr: "127.0.0.1:1234", wantStatus: http.StatusOK},
+		{name: "off subnet", remoteAddr: "203.0.113.1:1234", wantRequired: true, wantStatus: http.StatusBadRequest},
+		{name: "strict", remoteAddr: "127.0.0.1:1234", strict: true, wantRequired: true, wantStatus: http.StatusBadRequest},
+		{name: "strict enabled after receipt", remoteAddr: "127.0.0.1:1234", strictAfter: true, wantRequired: true, wantStatus: http.StatusBadRequest},
+		{name: "substituted return certificate", remoteAddr: "127.0.0.1:1234", substitute: true, wantStatus: http.StatusBadGateway},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := pairingSecurityAgent(t, "local-invitation-node")
+			leader := pairingSecurityIdentity(t, "local-invitation-leader")
+			agent.nodePairingPIN = &testNodePIN{pin: "456789"}
+			agent.SetRuntimeSettings("", config.RuntimeSettings{RequirePairingVerification: &tt.strict})
+			pin, err := leader.NewPairingPIN()
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request nodePairingRequest
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil || !leader.ConsumePairingPIN(request.PIN) {
+					http.Error(w, "invalid pairing request", http.StatusUnauthorized)
+					return
+				}
+				writeJSON(w, http.StatusOK, nodePairingResponse{
+					ID: leader.ID(), Role: "orchestrator", CertificatePEM: leader.CertificatePEM(),
+				})
+			}))
+			serverIdentity := leader
+			if tt.substitute {
+				serverIdentity = pairingSecurityIdentity(t, leader.ID())
+			}
+			server.TLS = serverIdentity.ServerTLSConfig()
+			server.StartTLS()
+			defer server.Close()
+			body, err := json.Marshal(pairingInvitationRequest{
+				NodeID: agent.cfg.NodeID, OrchestratorID: leader.ID(), Address: server.URL,
+				PIN: pin, NodePIN: "456789", AllowLocalConfirmation: true, ExpiresAt: time.Now().Add(time.Minute),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodPost, "/api/pairing/node-invitation", bytes.NewReader(body))
+			request.RemoteAddr = tt.remoteAddr
+			request = request.WithContext(context.WithValue(request.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}))
+			request.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{pairingSecurityCertificate(t, leader)}}
+			response := httptest.NewRecorder()
+			agent.handleNodePINInvitation(response, request)
+			if response.Code != http.StatusAccepted {
+				t.Fatalf("invitation returned %d: %s", response.Code, response.Body.String())
+			}
+			if tt.strictAfter {
+				strict := true
+				agent.SetRuntimeSettings("", config.RuntimeSettings{RequirePairingVerification: &strict})
+			}
+			status := httptest.NewRecorder()
+			agent.handlePairingInvitationStatus(status, httptest.NewRequest(http.MethodGet, "/api/pairing/invitation", nil))
+			var pending struct {
+				FingerprintRequired bool `json:"fingerprint_required"`
+			}
+			if err := json.Unmarshal(status.Body.Bytes(), &pending); err != nil {
+				t.Fatal(err)
+			}
+			if pending.FingerprintRequired != tt.wantRequired {
+				t.Fatalf("fingerprint_required = %v", pending.FingerprintRequired)
+			}
+			if tt.wantStatus == http.StatusOK {
+				wrong := httptest.NewRecorder()
+				agent.handlePairingInvitationAccept(wrong, httptest.NewRequest(http.MethodPost, "/api/pairing/invitation/accept", strings.NewReader(`{"fingerprint":"`+strings.Repeat("0", 64)+`"}`)))
+				if wrong.Code != http.StatusForbidden || agent.identity.IsTrustedID(leader.ID()) {
+					t.Fatalf("incorrect fingerprint changed trust: %d", wrong.Code)
+				}
+			}
+			accepted := httptest.NewRecorder()
+			agent.handlePairingInvitationAccept(accepted, httptest.NewRequest(http.MethodPost, "/api/pairing/invitation/accept", strings.NewReader(`{}`)))
+			if accepted.Code != tt.wantStatus {
+				t.Fatalf("acceptance returned %d, want %d: %s", accepted.Code, tt.wantStatus, accepted.Body.String())
+			}
+			if agent.identity.IsTrustedID(leader.ID()) != (tt.wantStatus == http.StatusOK) {
+				t.Fatal("acceptance changed trust unexpectedly")
+			}
+			if (tt.wantStatus == http.StatusOK) == leader.VerifyPairingPIN(pin) {
+				t.Fatal("acceptance did not consume the PIN only on success")
+			}
+		})
 	}
 }
 

@@ -2887,7 +2887,7 @@ test("Pairing a selected orchestrator sends its expected identity and PIN withou
   assert.match(context.pairingStatus.textContent, /Connected to selected-orchestrator/);
 });
 
-test("A discovered node invitation sends the node's PIN and verified fingerprint", async () => {
+test("A discovered node invitation can send the node PIN without a fingerprint", async () => {
   const start = source.indexOf("pairingConnectForm?.addEventListener(");
   const end = source.indexOf("\n});", start) + 4;
   let submit;
@@ -2898,7 +2898,7 @@ test("A discovered node invitation sends the node's PIN and verified fingerprint
     pairingConnectButton: {},
     pairingAddress: { value: "" },
     pairingCode: { value: "456789" },
-    pairingFingerprint: { value: "a".repeat(64) },
+    pairingFingerprint: { value: "", required: false },
     pairingStatus: {},
     pairingState: {},
     pairingConnectDialog: { close() {} },
@@ -2909,7 +2909,38 @@ test("A discovered node invitation sends the node's PIN and verified fingerprint
   vm.runInContext(source.slice(start, end), context);
   await submit({ preventDefault() {} });
   assert.equal(request.endpoint, "/api/discovery/worker/pairing/invite");
-  assert.deepEqual(JSON.parse(request.options.body), { node_pin: "456789", fingerprint: "a".repeat(64) });
+  assert.deepEqual(JSON.parse(request.options.body), { node_pin: "456789", fingerprint: "" });
+});
+
+test("Local node PIN invitations can be accepted without typing a fingerprint", async () => {
+  const invitationSource = source.slice(source.indexOf("async function checkPairingInvitation("), source.indexOf("async function activateAgentTab("));
+  const fingerprint = { value: "", parentElement: {} };
+  const dialog = { open: false, showModal() { this.open = true; }, close() { this.open = false; }, addEventListener() {} };
+  const requests = [];
+  const context = vm.createContext({
+    fetchJSON: async (path, options) => {
+      if (path === "/api/pairing/invitation") return { pending: true, orchestrator_id: "leader", address: "https://leader:7450", fingerprint_required: false, expires_at: "2030-01-01" };
+      requests.push({ path, options });
+      return { orchestrator_id: "leader", orchestrator_addr: "https://leader:7450" };
+    },
+    dashboardState: { pairing: {} },
+    pairingInvitationFingerprint: fingerprint,
+    pairingInvitationDetails: {},
+    pairingInvitationStatus: {},
+    pairingInvitationDialog: dialog,
+    pairingConnectDialog: { close() {} },
+    pairingInvitationAcceptBtn: { addEventListener() {} },
+    pairingInvitationDeclineBtn: { addEventListener() {} },
+    loadPairingStatus: async () => {},
+    refresh: async () => {},
+  });
+  vm.runInContext(invitationSource, context);
+  await context.checkPairingInvitation();
+  assert.equal(fingerprint.required, false);
+  assert.equal(fingerprint.parentElement.hidden, true);
+  await context.respondToPairingInvitation(true);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(JSON.parse(requests[0].options.body), { fingerprint: "" });
 });
 
 test("Invitation polling preserves typed verification and acceptance never copies the offered fingerprint", async () => {

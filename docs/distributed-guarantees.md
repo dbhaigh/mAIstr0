@@ -101,7 +101,9 @@ The runtime does **not** provide:
   `TestRemotePINJoinRotatesPINForNextJoin`)
 - A node invitation PIN persists in the native credential store, expires after
   30 minutes, and rotates on consumption or expiry. It is local-dashboard-only
-  and does not replace the node operator's fingerprint confirmation.
+  and does not replace local acceptance. Fingerprint confirmation is required
+  for strict, off-subnet, and legacy invitations; same-subnet node-PIN
+  invitations can omit it when strict verification is off.
   (`TestNodePairingPINPersistsAndRotates`,
   `TestNodePINInvitationRequiresPINAndLocalConfirmation`)
 - A rejected join (wrong, expired, or reused PIN) leaves the trust roster
@@ -137,7 +139,9 @@ The runtime does **not** provide:
   disabled and the accepted connection shares a prefix assigned to the
   orchestrator's local interfaces. On that subnet, a valid one-use PIN can be
   used without a fingerprint. Discovery metadata alone never grants
-  membership. Existing pinned relationships can reconnect.
+  membership. Same-subnet node-PIN invitations without verified fingerprints
+  trust the LAN for first contact, so an impersonator can capture PINs.
+  Existing pinned relationships can reconnect.
 - Requests without view headers are not fenced, for backward compatibility.
 - A node that cannot see the newer winner still treats the old orchestrator
   as current.

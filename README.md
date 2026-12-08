@@ -5,7 +5,7 @@ across trusted LAN machines. It includes a web dashboard, worker nodes,
 interactive agents, and synchronized cluster memory; a cloud service is not
 required.
 
-Current version: **0.1.1.25**. See the [changelog](./changelog.md#01125-2026-12-07)
+Current version: **0.1.1.26**. See the [changelog](./changelog.md#01126-2026-12-07)
 and the [documentation index](./docs/README.md).
 
 ## Quick start
@@ -66,7 +66,10 @@ Find the PIN below the certificate fingerprint in the orchestrator's local
 **Setup > Pairing access** panel.
 For an invitation initiated from the orchestrator, use the separate node PIN
 shown above the fingerprint on the node's local **Setup > Pairing access**
-panel and confirm the invitation on the node.
+panel and confirm the invitation on the node. With strict verification off
+and both connections on the same subnet, no fingerprint entry is needed.
+This trusts the local network for first contact: an impersonator on the LAN
+could capture a PIN. Verify fingerprints or enable strict mode on untrusted LANs.
 Enable strict verification in **Pairing access** to require both checks for
 every new join or re-pair. Discovery by itself never establishes trust. For
 unattended enrollment, provide the PIN securely with `--pairing-pin`; do not

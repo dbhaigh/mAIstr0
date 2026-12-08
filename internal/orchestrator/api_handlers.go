@@ -392,7 +392,8 @@ func (s *Server) handlePairingInvite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apperr.Invalid(errors.New("invalid pairing invitation request")))
 		return
 	}
-	if err := peeridentity.ValidateFingerprint(request.Fingerprint); err != nil {
+	if request.Fingerprint != "" && peeridentity.ValidateFingerprint(request.Fingerprint) != nil ||
+		request.Fingerprint == "" && (request.NodePIN == "" || s.PairingVerificationRequired()) {
 		logging.Warnf("orchestrator", "security audit event=pairing.invitation.rejected node=%q reason=fingerprint_not_verified", nodeID)
 		writeError(w, apperr.Invalid(errors.New("the out-of-band verified destination fingerprint is required")))
 		return
@@ -460,6 +461,7 @@ func (s *Server) handlePairingInvite(w http.ResponseWriter, r *http.Request) {
 	invitationPath := "/api/pairing/invitation"
 	if request.NodePIN != "" {
 		payloadFields["node_pin"] = request.NodePIN
+		payloadFields["allow_local_confirmation"] = !s.PairingVerificationRequired()
 		invitationPath = "/api/pairing/node-invitation"
 	}
 	payload, err := json.Marshal(payloadFields)
@@ -478,9 +480,15 @@ func (s *Server) handlePairingInvite(w http.ResponseWriter, r *http.Request) {
 		outbound.Header.Set(httpx.RequestIDHeader, requestID)
 		outbound.Header.Set(inferroute.HeaderRequestID, requestID)
 	}
+	transport := s.identity.BootstrapTransportForFingerprint(nodeID, request.Fingerprint)
+	if request.Fingerprint == "" {
+		transport = s.identity.BootstrapTransportForLANID(nodeID)
+		transport.DialContext = netutil.DialSameSubnet
+	}
+	defer transport.CloseIdleConnections()
 	client := httpx.NewClient(httpx.ClientOptions{
 		Timeout:   discoveryRequestTimeout,
-		Transport: s.identity.BootstrapTransportForFingerprint(nodeID, request.Fingerprint),
+		Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("pairing invitation redirects are not permitted")
 		},

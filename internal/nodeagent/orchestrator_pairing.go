@@ -87,6 +87,15 @@ func (c *orchestratorLink) pairWithAddressContextAndSubnetPolicy(
 	address, expectedID, pin string,
 	allowSubnetPairing bool,
 	fingerprint ...string,
+) error {
+	return c.pairWithAddressContextAndSubnetRequirement(ctx, address, expectedID, pin, allowSubnetPairing, false, fingerprint...)
+}
+
+func (c *orchestratorLink) pairWithAddressContextAndSubnetRequirement(
+	ctx context.Context,
+	address, expectedID, pin string,
+	allowSubnetPairing, requireSubnet bool,
+	fingerprint ...string,
 ) (resultErr error) {
 	defer func() {
 		if resultErr != nil {
@@ -139,8 +148,9 @@ func (c *orchestratorLink) pairWithAddressContextAndSubnetPolicy(
 			return err
 		}
 		transport = c.trust.BootstrapTransportForFingerprint(expectedID, verifiedFingerprint)
-	} else if useSubnetPairing {
-		transport.DialContext = dialSameSubnet
+	}
+	if requireSubnet || (useSubnetPairing && verifiedFingerprint == "") {
+		transport.DialContext = netutil.DialSameSubnet
 	}
 	defer transport.CloseIdleConnections()
 	client := httpx.NewClient(httpx.ClientOptions{
@@ -205,22 +215,6 @@ func (c *orchestratorLink) quorumPairingMetadata(cfg config.NodeConfig) (string,
 		return "", "", fmt.Errorf("quorum pairing requires a valid Raft listen address: %w", err)
 	}
 	return state.Identity.ClusterID, net.JoinHostPort(parsed.Hostname(), port), nil
-}
-
-func dialSameSubnet(ctx context.Context, network, address string) (net.Conn, error) {
-	conn, err := (&net.Dialer{Timeout: httpx.ProbeTimeout}).DialContext(ctx, network, address)
-	if err != nil {
-		return nil, fmt.Errorf("connect to pairing endpoint: %w", err)
-	}
-	sameSubnet, err := netutil.AreOnSameSubnet(conn.LocalAddr(), conn.RemoteAddr())
-	if err != nil || !sameSubnet {
-		_ = conn.Close()
-		if err != nil {
-			return nil, fmt.Errorf("verify pairing connection subnet: %w", err)
-		}
-		return nil, errors.New("pairing connection is not on the local interface subnet")
-	}
-	return conn, nil
 }
 
 func (c *orchestratorLink) applyOrchestratorPairingResponse(
