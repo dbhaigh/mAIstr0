@@ -567,7 +567,7 @@ func TestFirstContactSameSubnetAutoPairsWithoutFingerprintOrPIN(t *testing.T) {
 	agent.setOrchestratorAddr(server.URL)
 	agent.setOrchestratorID(orchestrator.ID())
 	requestBody, _ := json.Marshal(map[string]string{
-		"address": server.URL, "pin": "123456", "orchestrator_id": orchestrator.ID(),
+		"address": server.URL, "orchestrator_id": orchestrator.ID(),
 	})
 	request := httptest.NewRequest(http.MethodPost, "/api/pairing/connect", bytes.NewReader(requestBody))
 	response := httptest.NewRecorder()
@@ -577,6 +577,47 @@ func TestFirstContactSameSubnetAutoPairsWithoutFingerprintOrPIN(t *testing.T) {
 	}
 	if !agent.identity.IsTrustedID(orchestrator.ID()) {
 		t.Fatal("same-subnet auto-pair did not trust the discovered orchestrator")
+	}
+}
+
+func TestFirstContactSameSubnetPairsWithPINWithoutFingerprint(t *testing.T) {
+	const pin = "123456"
+	orchestrator, err := peeridentity.Open(filepath.Join(t.TempDir(), "orchestrator.json"), "orchestrator-pin-only-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request nodePairingRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		if request.PIN != pin {
+			t.Errorf("pairing PIN = %q, want supplied one-use PIN", request.PIN)
+		}
+		_ = json.NewEncoder(w).Encode(nodePairingResponse{
+			ID: orchestrator.ID(), Role: "orchestrator", CertificatePEM: orchestrator.CertificatePEM(),
+		})
+	}))
+	server.TLS = orchestrator.ServerTLSConfig()
+	server.StartTLS()
+	defer server.Close()
+
+	agent := mustNewTestAgent(t, config.NodeConfig{
+		NodeID: "node-pin-only-test", MemoryPath: filepath.Join(t.TempDir(), "node.db"),
+	})
+	if agent.Memory() != nil {
+		t.Cleanup(func() { _ = agent.Memory().Close() })
+	}
+	if err := agent.InitializeIdentity(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := agent.orchestratorLink.pairWithAddress(server.URL, "", pin); err != nil {
+		t.Fatalf("same-subnet PIN-only pairing failed: %v", err)
+	}
+	if !agent.identity.IsTrustedID(orchestrator.ID()) {
+		t.Fatal("same-subnet PIN-only pairing did not trust the orchestrator")
 	}
 }
 

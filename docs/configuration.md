@@ -232,7 +232,9 @@ configuration. For example, generate a fresh value locally with
 require the node and orchestrator values to match. The Local Network panel
 displays whether discovery is **HMAC-SHA256 enabled** or
 **Unauthenticated (default)**. This protects announcement authenticity only;
-pairing still requires the verified orchestrator fingerprint and one-use PIN.
+pairing still requires the verified orchestrator fingerprint and one-use PIN
+off-subnet or in strict mode. With strict verification disabled, a same-subnet
+node can use the one-use PIN without the fingerprint.
 
 For `llamacpp-rpc` shard groups, the node's `rpc_relay_listen_addr` defaults
 to `:7452`. Permit this port only between cluster nodes in the host firewall.

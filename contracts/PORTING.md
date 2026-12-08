@@ -8,15 +8,16 @@ in another language.
 
 ### Security migration
 
-New enrollment requires a valid one-use PIN and verified server certificate
-SHA-256 fingerprint (64 hex characters, complete DER leaf), except when the
-cluster's strict policy is disabled and the connection shares a prefix assigned
-to the coordinator's local interfaces. Send `fingerprint` on
-`POST /api/pairing/connect`, or configure `orchestrator_fingerprint`, for
-strict or off-subnet enrollment; existing stored pins reconnect without a new
-anchor. Discovery addresses and IDs alone are not authorization. A discovery
-invitation requires the destination node fingerprint. Local invitation
-acceptance now requires JSON
+New strict or off-subnet enrollment requires a valid one-use PIN and verified
+server certificate SHA-256 fingerprint (64 hex characters, complete DER leaf).
+When the cluster's strict policy is disabled and the connection shares a
+prefix assigned to the coordinator's local interfaces, a node can provide the
+one-use PIN without the fingerprint or auto-join without either. Send
+`fingerprint` on `POST /api/pairing/connect`, or configure
+`orchestrator_fingerprint`, for strict or off-subnet enrollment; existing
+stored pins reconnect without a new anchor. Discovery addresses and IDs alone
+are not authorization. A discovery invitation requires the destination node
+fingerprint. Local invitation acceptance now requires JSON
 `{"fingerprint":"<independently verified orchestrator SHA-256>"}`; wrong
 anchors return 403 without discarding pending state. Both enrollment directions
 bind advertised certificates to the actual TLS leaf and refuse redirects.

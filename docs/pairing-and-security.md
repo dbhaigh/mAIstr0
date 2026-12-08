@@ -37,6 +37,11 @@ LocalSystem on Windows.
    its local interface prefixes. The coordinator independently checks the
    actual accepted connection's local and remote addresses against its
    interface prefixes; discovery and DNS alone never authorize membership.
+   On that same subnet, a node can instead provide the one-time PIN without
+   the fingerprint. The coordinator consumes the PIN to authorize the node,
+   but the PIN does not authenticate the coordinator to the node. A malicious
+   same-subnet endpoint could obtain the PIN and impersonate the coordinator;
+   verify the fingerprint or enable strict mode when that threat matters.
    After restart, a node retries registration in the background. With the
    default ephemeral identity and same-subnet policy, its new certificate can
    be paired automatically without a new-join prompt; strict mode or an
@@ -73,8 +78,9 @@ Both peers must support node-PIN invitations; older nodes reject that path.
 Ejecting a node revokes its certificate, invalidates its outstanding rejoin
 tickets, and persists its node ID on an enrollment blocklist. The same ID
 cannot rejoin automatically, even from the local subnet. To reauthorize it,
-use the normal manual pairing flow with a fresh one-use PIN and the verified
-coordinator fingerprint. Successful pairing clears the block.
+use the normal manual pairing flow with a fresh one-use PIN. A verified
+coordinator fingerprint is also required off-subnet or in strict mode.
+Successful pairing clears the block.
 
 The coordinator shares the blocklist with paired nodes on pairing and during
 their normal peer refresh, so a node that has received it can enforce it if
@@ -92,10 +98,11 @@ enforces changes immediately and propagates them to joined nodes during their
 regular peer refresh. Strict mode applies to new joins and re-pairs; it does not
 revoke or rewrite existing trust. With strict mode off, subnet-based auto-pair
 uses the local interface prefix and the discovered orchestrator identity as the
-trust boundary. First-contact TLS outside that path still requires the
-independently verified fingerprint. Existing pins reconnect without supplying
-it again. Orchestrator-to-orchestrator pairing is disabled. Remote pairing
-status never discloses the active PIN.
+trust boundary. A one-time PIN can also authorize same-subnet first contact
+without the fingerprint. First-contact TLS outside that path still requires
+the independently verified fingerprint. Existing pins reconnect without
+supplying it again. Orchestrator-to-orchestrator pairing is disabled. Remote
+pairing status never discloses the active PIN.
 
 Discovery remains unauthenticated by default and can optionally authenticate
 announcements with a shared cluster HMAC key (see below). Discovery identifies
@@ -257,8 +264,8 @@ orchestrator values must match. When configured, listeners reject unsigned,
 forged, stale, and replayed announcements. All discovery participants must run
 a version configured with the same key; older or keyless announcements are
 rejected. This authenticates discovery only; it does not replace
-PIN/fingerprint pairing or prevent packet loss, denial of service, or election
-splits during a network partition.
+the applicable pairing policy or prevent packet loss, denial of service, or
+election splits during a network partition.
 
 The Local Network panel labels the current instance as
 **HMAC-SHA256 enabled** or **Unauthenticated (default)**. `GET

@@ -28,6 +28,10 @@ export function openPairingDialog(node = null) {
   dashboardState.pairing.targetNode = node;
   if (pairingFingerprint) pairingFingerprint.value = node && !node.joinOrchestrator && !node.discovered
     ? dashboardState.pairing.status?.fingerprint || "" : "";
+  if (pairingFingerprint) {
+    pairingFingerprint.required = dashboardState.pairing.status?.require_pairing_verification === true ||
+      Boolean(node && !node.joinOrchestrator);
+  }
   if (pairingStatus) pairingStatus.textContent = "";
   const title = document.getElementById("pairing-title-node");
   const description = document.getElementById("pairing-dialog-description");
@@ -39,7 +43,7 @@ export function openPairingDialog(node = null) {
       : pairingStatus?.joined
         ? `Switch to ${node.id}'s cluster`
         : `Join ${node.id}'s cluster`;
-    if (description) description.textContent = `Connect securely to ${node.id} at ${node.peer_addr || node.address}. Discovery does not authenticate its certificate. With strict verification off, same-subnet pairing skips the fingerprint and PIN; otherwise verify the fingerprint out of band and enter the PIN.`;
+    if (description) description.textContent = `Connect securely to ${node.id} at ${node.peer_addr || node.address}. Discovery does not authenticate its certificate. With strict verification off, same-subnet pairing accepts the one-use PIN without a fingerprint; automatic local joining can omit both. Otherwise verify the fingerprint out of band and enter the PIN.`;
     if (pairingAddressField) pairingAddressField.hidden = false;
     if (pairingAddress) {
       pairingAddress.required = true;
@@ -72,7 +76,7 @@ export function openPairingDialog(node = null) {
       ? dashboardState.pairing.status.joined ? "Re-pair node" : "Join cluster"
       : "Connect to orchestrator";
     if (description) description.textContent = joiningNode
-      ? "Enter the orchestrator HTTPS address, its out-of-band verified certificate fingerprint, and the one-use PIN shown on its local Setup page."
+      ? "Enter the orchestrator HTTPS address and one-use PIN. On the same subnet, the PIN is sufficient without a fingerprint when strict verification is off; otherwise verify the fingerprint out of band too."
       : "Enter the HTTPS address and one-use PIN displayed on the orchestrator dashboard.";
     if (joiningNode) {
       pairingAddress.value = dashboardState.pairing.status.orchestrator_addr || pairingAddress.value;
@@ -173,7 +177,7 @@ export async function loadPairingStatus() {
       const pinViewModel = dashboardViewModel.pairingPINViewModel(status);
       if (pairingPinView) pairingPinView.hidden = !pinViewModel.visible;
       if (pairingNodeConnect) pairingNodeConnect.hidden = true;
-      if (pairingInstructions) pairingInstructions.textContent = "Strict mode requires an out-of-band verified fingerprint and one-use PIN. With strict mode off, nodes on a connected local subnet can auto-join.";
+      if (pairingInstructions) pairingInstructions.textContent = "Strict mode requires an out-of-band verified fingerprint and one-use PIN. With strict mode off, same-subnet nodes can pair with a one-use PIN alone or auto-join without either.";
       if (pairingRequireVerification && !pairingPolicyPending) {
         pairingRequireVerification.checked = status.require_pairing_verification === true;
       }
@@ -198,10 +202,10 @@ export async function loadPairingStatus() {
         ? "Re-pair / change orchestrator"
         : "Enter address and pairing PIN";
       if (pairingInstructions) pairingInstructions.textContent = status.auto_join_available
-        ? "This orchestrator is on a connected local subnet. If cluster strict mode is off, the node joins automatically without an out-of-band fingerprint or PIN."
+        ? "This orchestrator is on a connected local subnet. If cluster strict mode is off, the node can join with the one-use PIN alone, or automatically without a fingerprint or PIN."
         : status.require_pairing_verification
           ? "Cluster strict mode is on. New joins and re-pairs require the orchestrator's verified certificate fingerprint and one-use PIN."
-          : "For non-local connections, verify the orchestrator's certificate fingerprint out of band and enter its one-use PIN. Discovery alone does not establish trust.";
+          : "For connections outside the local subnet, verify the orchestrator's certificate fingerprint out of band and enter its one-use PIN. On the same subnet, the PIN is sufficient when strict verification is off. Discovery alone does not establish trust.";
       if (status.orchestrator_addr && pairingAddress && !pairingAddress.value) {
         pairingAddress.value = status.orchestrator_addr;
       }

@@ -413,14 +413,16 @@ paths:
     post:
       description: >-
         Connect this node to an orchestrator using a one-use PIN and verified
-        fingerprint, unless strict verification is disabled and the selected
-        discovered orchestrator is on a prefix assigned to a local interface.
-        New or rotated certificates otherwise require an independently verified
-        fingerprint (or configured bootstrap orchestrator_fingerprint); existing
-        pins reconnect without reusing another leader's configured bootstrap
-        anchor. When orchestrator_id is supplied it must identify a currently
-        discovered orchestrator at the supplied HTTPS address. Discovery alone
-        is not authentication.
+        fingerprint for strict or off-subnet enrollment. When strict
+        verification is disabled and the selected discovered orchestrator is
+        on a prefix assigned to a local interface, the PIN can be used without
+        the fingerprint or the node can auto-join without either. New or
+        rotated certificates otherwise require an independently verified
+        fingerprint (or configured bootstrap orchestrator_fingerprint);
+        existing pins reconnect without reusing another leader's configured
+        bootstrap anchor. When orchestrator_id is supplied it must identify a
+        currently discovered orchestrator at the supplied HTTPS address.
+        Discovery alone is not authentication.
       requestBody:
         required: true
         content:
@@ -431,7 +433,7 @@ paths:
               properties:
                 address: {type: string, format: uri, description: Orchestrator HTTPS address}
                 pin: {type: string, pattern: '^[0-9]{6}$', description: One-use PIN required when strict mode is enabled or the selected orchestrator is off-subnet}
-                fingerprint: {type: string, pattern: '^[a-fA-F0-9]{64}$', description: Out-of-band verified certificate SHA-256 required for strict mode, off-subnet first contact, or rotation}
+                fingerprint: {type: string, pattern: '^[a-fA-F0-9]{64}$', description: Out-of-band verified certificate SHA-256 required for strict mode, off-subnet first contact, or rotation; same-subnet first contact can use a valid PIN without it when strict mode is disabled}
                 orchestrator_id: {type: string, description: Stable identity of the selected discovered orchestrator}
       responses:
         "200": {description: Connected to the orchestrator}

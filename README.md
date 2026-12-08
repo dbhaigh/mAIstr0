@@ -5,7 +5,7 @@ across trusted LAN machines. It includes a web dashboard, worker nodes,
 interactive agents, and synchronized cluster memory; a cloud service is not
 required.
 
-Current version: **0.1.1.24**. See the [changelog](./changelog.md#01124-2026-12-07)
+Current version: **0.1.1.25**. See the [changelog](./changelog.md#01125-2026-12-07)
 and the [documentation index](./docs/README.md).
 
 ## Quick start
@@ -38,7 +38,8 @@ bash:
 ```
 
 To start a node on another machine, use the orchestrator's HTTPS address and
-the orchestrator certificate fingerprint that you verified out of band:
+the orchestrator certificate fingerprint that you verified out of band when
+the connection is off-subnet or strict pairing verification is enabled:
 
 PowerShell:
 
@@ -58,8 +59,9 @@ bash:
 
 When both machines share a connected local interface prefix, a node can join
 automatically if the coordinator's **Pairing access** panel has strict
-verification disabled. For other connections, pair in the **Setup** panels
-using the one-time PIN and independently verified certificate fingerprint.
+verification disabled. On that subnet, you can also pair with the one-time PIN
+without entering the fingerprint. For other connections, pair in the **Setup**
+panels using the one-time PIN and independently verified certificate fingerprint.
 Find the PIN below the certificate fingerprint in the orchestrator's local
 **Setup > Pairing access** panel.
 For an invitation initiated from the orchestrator, use the separate node PIN
@@ -91,9 +93,11 @@ service to manage stopped nodes from the dashboard; see
 
 ## Security essentials
 
-- Pair only machines you trust. Verify the orchestrator's 64-hex-character
-  SHA-256 certificate fingerprint through an authenticated out-of-band channel
-  and supply it for first-contact pairing, together with the one-time PIN.
+- Pair only machines you trust. For off-subnet or strict-mode first contact,
+  verify the orchestrator's 64-hex-character SHA-256 certificate fingerprint
+  through an authenticated out-of-band channel and supply it with the one-time
+  PIN. On the same subnet with strict mode disabled, the one-time PIN alone is
+  sufficient.
 - By default, private keys stay in memory and a fresh certificate is created
   at each process start. Peers must establish trust in the new certificate
   through the pairing policy or upgrade rejoin flow. Protected identity mode

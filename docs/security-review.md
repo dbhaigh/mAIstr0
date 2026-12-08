@@ -28,18 +28,22 @@ Intentional request/default changes are documented in the
   enroll without a PIN. An attacker able to redirect first-contact traffic could
   present another valid self-signed certificate under the expected public ID;
   checking that ID did not authenticate the server before disclosing the PIN.
-- **Fixed:** [bootstrap TLS](../internal/peeridentity/identity.go) requires an
-  existing pin or independently verified SHA-256 DER certificate fingerprint.
-  [Enrollment](../internal/orchestrator/api_handlers.go) requires a valid one-use
-  PIN on every subnet. Invitations verify the destination node before sending
-  the PIN and require independent local fingerprint confirmation at the node.
-  Discovery values and the offered invitation fingerprint are not auto-trusted.
+- **Current policy and residual risk:** strict mode requires an existing pin
+  or independently verified SHA-256 certificate fingerprint and a valid
+  one-use PIN for enrollment. With strict mode disabled, nodes on a connected
+  local subnet can auto-join without either, or use a PIN without an
+  independently verified fingerprint. An attacker able to redirect a
+  same-subnet first-contact connection can impersonate the coordinator and
+  capture a supplied PIN. Enable strict mode and verify fingerprints out of
+  band when the LAN is not a trusted enrollment boundary.
+  Invitations still verify the destination node before sending the PIN and
+  require independent local fingerprint confirmation at the node.
 - **Safe reproductions:** `TestBootstrapRequiresVerifiedFingerprintOrExistingPin`,
-  `TestPairingStatusDoesNotOfferPINlessEnrollment`, same-subnet rejection tests,
+  `TestStrictPairingRequiresFingerprintAndOneTimePINOnFirstContact`,
+  `TestFirstContactSameSubnetPairsWithPINWithoutFingerprint`, and the
   invitation rejection/success tests in
-  [node tests](../internal/nodeagent/agent_test.go), and the
-  [process API test](../internal/integration/process_test.go).
-  Rejection leaves trust unchanged; failed confirmation retains the invitation.
+  [node tests](../internal/nodeagent/agent_test.go). Failed invitation
+  confirmation retains the pending invitation.
 
 ### SEC-02: executable-publisher authority for updates
 

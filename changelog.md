@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.1.1.25 (2026-12-07)
+
+- Bumped the release version to `0.1.1.25`.
+- Allow a same-subnet node to pair with the one-use PIN without entering the
+  orchestrator's SHA-256 fingerprint when strict verification is disabled.
+  The node now sends an explicitly supplied PIN instead of discarding it.
+
 ## 0.1.1.24 (2026-12-07)
 
 - Bumped the release version to `0.1.1.24`.

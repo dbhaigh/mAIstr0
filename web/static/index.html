@@ -341,7 +341,7 @@
       <p id="pairing-dialog-description">Enter the HTTPS address and one-use PIN displayed on the orchestrator dashboard.</p>
       <div class="pairing-connect-fields">
         <label id="pairing-address-field">Orchestrator HTTPS address<input id="pairing-address" type="url" placeholder="https://192.168.1.10:7450" required /></label>
-        <label>Verified destination certificate SHA-256<input id="pairing-fingerprint" type="text" autocomplete="off" pattern="[a-fA-F0-9]{64}" maxlength="64" placeholder="Copy from the destination's local Setup page, not discovery" required /></label>
+        <label>Verified destination certificate SHA-256 (needed off-subnet or in strict mode)<input id="pairing-fingerprint" type="text" autocomplete="off" pattern="[a-fA-F0-9]{64}" maxlength="64" placeholder="Copy from the destination's local Setup page, not discovery" /></label>
         <label>One-use PIN<input id="pairing-code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="123456" required /></label>
       </div>
       <p id="pairing-status" class="setup-status" role="status" aria-live="polite"></p>
@@ -504,6 +504,6 @@
     </div>
   </div>
 
-  <script src="/app.0247c854fdf2.js"></script>
+  <script src="/app.c8413d645e9b.js"></script>
 </body>
 </html>

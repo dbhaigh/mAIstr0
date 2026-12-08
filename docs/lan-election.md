@@ -21,11 +21,13 @@ not yet exposed by the local API.
 A node can also use an explicit HTTPS `orchestrator_addr` when broadcast is
 unavailable. The address is a locator, not an identity: the node verifies the
 coordinator's certificate against its existing pin, or pairs using the current
-same-subnet or PIN/fingerprint policy. Once an orchestrator is paired, an
-unknown configured or discovered coordinator does not silently replace it
-under same-subnet auto-pairing; use an independently verified fingerprint to
-authorize a new identity. A known pinned coordinator can reconnect at a
-different address.
+same-subnet or PIN/fingerprint policy. With strict verification disabled, a
+same-subnet node can use the one-time PIN without the fingerprint. Once an
+orchestrator is paired, an unknown configured or discovered coordinator does
+not silently replace it under same-subnet auto-pairing; use an independently
+verified fingerprint to authorize a new identity off-subnet or when strict
+verification is enabled.
+A known pinned coordinator can reconnect at a different address.
 These checks do not yet bind a seed to a persistent cluster identity.
 
 Compare the effective settings and recent application logs on both hosts.

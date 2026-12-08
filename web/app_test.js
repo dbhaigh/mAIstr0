@@ -2813,8 +2813,9 @@ test("Pairing a selected orchestrator never trusts a discovery fingerprint", () 
   });
   assert.equal(shown, true);
   assert.equal(title.textContent, "Join selected-orchestrator's cluster");
-  assert.match(description.textContent, /fingerprint out of band/);
+  assert.match(description.textContent, /one-use PIN without a fingerprint/);
   assert.equal(context.pairingFingerprint.value, "");
+  assert.equal(context.pairingFingerprint.required, false);
   assert.equal(context.pairingAddress.value, "https://192.168.1.20:7450");
   assert.equal(context.pairingAddress.required, true);
   assert.equal(context.pairingAddressField.hidden, false);
@@ -2822,7 +2823,31 @@ test("Pairing a selected orchestrator never trusts a discovery fingerprint", () 
   assert.equal(context.pairingConnectButton.textContent, "Join cluster");
 });
 
-test("Pairing a selected orchestrator sends its expected identity to the local node API", async () => {
+test("Strict pairing keeps the fingerprint required in the join form", () => {
+  const dialogSource = source.slice(source.indexOf("function openPairingDialog("), source.indexOf("pairingPinRegenerateBtn?.addEventListener("));
+  const fingerprint = { value: "" };
+  const context = vm.createContext({
+    dashboardState: {
+      pairing: {
+        status: { role: "node", require_pairing_verification: true },
+        targetNode: null,
+      },
+    },
+    pairingConnectDialog: { open: false, showModal() {} },
+    pairingStatus: {},
+    pairingAddressField: {},
+    pairingAddress: { value: "", focus() {} },
+    pairingCode: { value: "" },
+    pairingFingerprint: fingerprint,
+    pairingConnectButton: {},
+    document: { getElementById: () => ({}) },
+  });
+  vm.runInContext(dialogSource, context);
+  context.openPairingDialog();
+  assert.equal(fingerprint.required, true);
+});
+
+test("Pairing a selected orchestrator sends its expected identity and PIN without a fingerprint", async () => {
   const start = source.indexOf("pairingConnectForm?.addEventListener(");
   const end = source.indexOf("\n});", start) + 4;
   const submissionSource = source.slice(start, end);
@@ -2837,8 +2862,8 @@ test("Pairing a selected orchestrator sends its expected identity to the local n
     pairingConnectForm: { addEventListener: (_event, handler) => { submit = handler; } },
     pairingConnectButton: { disabled: false },
     pairingAddress: { value: "https://192.168.1.20:7450" },
-    pairingCode: { value: "" },
-    pairingFingerprint: { value: "a".repeat(64) },
+    pairingCode: { value: "123456" },
+    pairingFingerprint: { value: "" },
     pairingStatus: { textContent: "" },
     pairingState: { textContent: "" },
     pairingConnectDialog: { close() {} },
@@ -2855,8 +2880,8 @@ test("Pairing a selected orchestrator sends its expected identity to the local n
   assert.equal(requests[0].endpoint, "/api/pairing/connect");
   assert.deepEqual(JSON.parse(requests[0].options.body), {
     address: "https://192.168.1.20:7450",
-    pin: "",
-    fingerprint: "a".repeat(64),
+    pin: "123456",
+    fingerprint: "",
     orchestrator_id: "selected-orchestrator",
   });
   assert.match(context.pairingStatus.textContent, /Connected to selected-orchestrator/);

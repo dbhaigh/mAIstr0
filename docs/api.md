@@ -12,14 +12,15 @@ See [timing, privacy, retention and benchmark semantics](./end-to-end-benchmarks
 
 ## Enrollment security migration
 
-New `POST /api/pairing/connect` requests supply `address`, a valid one-use `pin`,
-and the out-of-band verified `fingerprint` (64 hexadecimal characters, SHA-256
-of the complete DER leaf certificate), unless the coordinator's strict policy
-is disabled and the connection is on a prefix assigned to one of its local
-interfaces. The same-subnet path independently validates client TLS identity;
-discovery IDs and addresses alone are not authorization. TLS redirects are
-refused and enrollment certificates must match the actual TLS leaf before
-trust changes.
+New `POST /api/pairing/connect` requests supply `address` and normally a valid
+one-use `pin`; an out-of-band verified `fingerprint` (64 hexadecimal characters,
+SHA-256 of the complete DER leaf certificate) is required off-subnet or when
+the coordinator's strict policy is enabled. With strict mode disabled, a
+connection on a prefix assigned to a coordinator's local interface can use the
+PIN without the fingerprint, or auto-join without either. The same-subnet path
+independently validates client TLS identity; discovery IDs and addresses alone
+are not authorization. TLS redirects are refused and enrollment certificates
+must match the actual TLS leaf before trust changes.
 
 `POST /api/discovery/{id}/pairing/invite` accepts either the legacy orchestrator
 `pin` or the new `node_pin`, together with the destination node's verified

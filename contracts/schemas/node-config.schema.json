@@ -18,7 +18,7 @@
     "sync_max_bytes": {"type": "integer", "minimum": 1, "maximum": 268435456, "default": 67108864},
     "sync_timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 3600, "default": 600},
     "pairing_pin": {"type": "string"},
-    "orchestrator_fingerprint": {"type": "string", "pattern": "^[a-fA-F0-9]{64}$", "description": "Out-of-band verified SHA-256 DER certificate fingerprint for first-contact pairing. Existing selected pinned identities use their stored pins; explicitly supply the new fingerprint through the re-pairing UI/API to rotate one."},
+    "orchestrator_fingerprint": {"type": "string", "pattern": "^[a-fA-F0-9]{64}$", "description": "Out-of-band verified SHA-256 DER certificate fingerprint for strict or off-subnet first-contact pairing. Same-subnet pairing can use a one-use PIN without it when strict verification is disabled. Existing selected pinned identities use their stored pins; explicitly supply the new fingerprint through the re-pairing UI/API to rotate one."},
     "discovery_hmac_secret": {"type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$", "description": "Optional base64-encoded 32-byte cluster discovery HMAC key. Use the same value on every cluster member; omitted keeps legacy unauthenticated discovery."},
     "peer_update_publisher_key": {"type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$", "description": "Optional base64-encoded 32-byte Ed25519 public key used to verify peer update manifests."},
     "central_update_publisher_key": {"type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$", "description": "Optional base64-encoded 32-byte Ed25519 public key required to verify central update catalogs."},

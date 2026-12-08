@@ -187,6 +187,9 @@ pairingConnectForm?.addEventListener("submit", async (event) => {
       : node
         ? `/api/nodes/${encodeURIComponent(node.id)}/pairing/connect`
         : "/api/pairing/connect";
+    if (invitation && !/^[a-fA-F0-9]{64}$/.test(pairingFingerprint?.value.trim() || "")) {
+      throw new Error("Enter the destination certificate fingerprint verified out of band.");
+    }
     const result = await fetchJSON(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

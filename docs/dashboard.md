@@ -18,7 +18,8 @@ instance. This reports whether the optional `discovery_hmac_secret` is
 configured; it does not display the secret. HMAC authenticates discovery
 announcements but does not replace the cluster-wide **Pairing access** policy.
 With strict verification disabled, nodes on a connected local interface prefix
-can auto-join; strict mode requires an out-of-band fingerprint and one-use PIN
+can auto-join without credentials or pair using the one-use PIN without a
+fingerprint. Strict mode requires an out-of-band fingerprint and one-use PIN
 for new joins and re-pairs. Configure the same discovery secret on all cluster
 members to enable the authenticated mode.
 

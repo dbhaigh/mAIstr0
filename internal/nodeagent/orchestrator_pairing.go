@@ -85,7 +85,7 @@ func (c *orchestratorLink) pairWithAddressContext(ctx context.Context, address, 
 func (c *orchestratorLink) pairWithAddressContextAndSubnetPolicy(
 	ctx context.Context,
 	address, expectedID, pin string,
-	allowSubnetAutoPair bool,
+	allowSubnetPairing bool,
 	fingerprint ...string,
 ) (resultErr error) {
 	defer func() {
@@ -96,13 +96,13 @@ func (c *orchestratorLink) pairWithAddressContextAndSubnetPolicy(
 	if !c.trust.Initialized() {
 		return errors.New("node identity is not initialized")
 	}
-	autoPairOnSubnet := false
-	if allowSubnetAutoPair && !c.pairingVerificationRequired() {
+	useSubnetPairing := false
+	if (allowSubnetPairing || pin != "") && !c.pairingVerificationRequired() {
 		onLocalSubnet, err := netutil.URLOnLocalSubnet(address)
 		if err != nil {
 			return fmt.Errorf("check whether the orchestrator is on a local subnet: %w", err)
 		}
-		autoPairOnSubnet = onLocalSubnet
+		useSubnetPairing = onLocalSubnet
 	}
 	if pin == "" {
 		logging.Infof("nodeagent", "nodeagent: attempting auto-join with orchestrator at %s", address)
@@ -111,7 +111,7 @@ func (c *orchestratorLink) pairWithAddressContextAndSubnetPolicy(
 	}
 	cfg := c.configState.configSnapshot()
 	transport := c.trust.BootstrapTransport()
-	if autoPairOnSubnet {
+	if useSubnetPairing {
 		transport = c.trust.BootstrapTransportForLANID(expectedID)
 	} else if expectedID != "" {
 		transport = c.trust.BootstrapTransportForID(expectedID)
@@ -122,9 +122,6 @@ func (c *orchestratorLink) pairWithAddressContextAndSubnetPolicy(
 	}
 	if len(fingerprint) > 0 && fingerprint[0] != "" {
 		verifiedFingerprint = strings.TrimSpace(fingerprint[0])
-	}
-	if autoPairOnSubnet && verifiedFingerprint == "" {
-		pin = ""
 	}
 	clusterID, raftAddress, err := c.quorumPairingMetadata(cfg)
 	if err != nil {
@@ -142,7 +139,7 @@ func (c *orchestratorLink) pairWithAddressContextAndSubnetPolicy(
 			return err
 		}
 		transport = c.trust.BootstrapTransportForFingerprint(expectedID, verifiedFingerprint)
-	} else if autoPairOnSubnet {
+	} else if useSubnetPairing {
 		transport.DialContext = dialSameSubnet
 	}
 	defer transport.CloseIdleConnections()
