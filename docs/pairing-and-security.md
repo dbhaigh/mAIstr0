@@ -26,10 +26,11 @@ LocalSystem on Windows.
 
 ## Pairing a node
 
-1. The orchestrator's **Pairing access** panel displays the active one-time PIN
-   and certificate SHA-256 fingerprint. The fingerprint is 64 hexadecimal
-   characters of the complete DER-encoded leaf certificate, not the public key
-   alone.
+1. The orchestrator's local **Setup > Pairing access** panel displays the
+   active one-time PIN below the certificate SHA-256 fingerprint. The
+   fingerprint is 64 hexadecimal characters of the complete DER-encoded leaf
+   certificate, not the public key alone. Generate a PIN there if none is
+   active.
 2. With the default policy, a discovered node on a prefix assigned to one of
    the orchestrator's local interfaces can join automatically without the
    fingerprint or PIN. The node resolves advertised hostnames when checking

@@ -165,6 +165,7 @@
             <p id="pairing-instructions">Generate a one-use PIN on the orchestrator. First-time pairing is started from the node.</p>
           </div>
         </div>
+        <p>Local certificate SHA-256 (verify out of band): <code id="pairing-fingerprint-display"></code></p>
         <div id="pairing-pin-view" hidden>
           <p>Use this one-use PIN and HTTPS address on the node you want to add or re-pair.</p>
           <p class="pairing-address-line"><strong>Orchestrator address</strong><code id="pairing-address-display"></code></p>
@@ -176,7 +177,6 @@
           <label class="checkbox-field"><input id="pairing-require-verification" type="checkbox"> Require the out-of-band fingerprint and one-use PIN for every new join or re-pair</label>
           <p id="pairing-policy-state" class="panel-caption" role="status" aria-live="polite"></p>
         </div>
-        <p>Local certificate SHA-256 (verify out of band): <code id="pairing-fingerprint-display"></code></p>
         <p id="pairing-state" class="pairing-state" role="status" aria-live="polite">Loading pairing status…</p>
         <div id="pairing-node-connect" class="pairing-node-connect" hidden>
           <h4>Join this node to a cluster</h4>

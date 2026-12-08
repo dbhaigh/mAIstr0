@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.1.23 (2026-12-07)
+
+- Bumped the release version to `0.1.1.23`.
+- Moved the orchestrator's one-use pairing PIN section below the certificate
+  fingerprint in Setup. Local-only PIN disclosure is unchanged.
+
 ## 0.1.1.22 (2026-12-07)
 
 - Bumped the release version to `0.1.1.22`.

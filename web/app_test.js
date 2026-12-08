@@ -814,6 +814,14 @@ test("Pairing PIN view model covers active, missing, and node-side states", () =
   assert.equal(dashboardViewModel.pairingPINViewModel({ role: "node" }).visible, false);
 });
 
+test("Setup page displays the orchestrator pairing PIN below its certificate fingerprint", () => {
+  const fingerprintIndex = indexSource.indexOf('id="pairing-fingerprint-display"');
+  const pinViewIndex = indexSource.indexOf('id="pairing-pin-view"');
+  assert.notEqual(fingerprintIndex, -1);
+  assert.notEqual(pinViewIndex, -1);
+  assert.ok(fingerprintIndex < pinViewIndex);
+});
+
 test("Pairing access retains the generated PIN across TLS status refreshes and saves cluster policy", async () => {
   const sourceStart = pairingDialogSource.indexOf("let generatedPairingPIN = null;");
   const sourceEnd = pairingDialogSource.indexOf("\nasync function loadPairingStatus(", sourceStart);

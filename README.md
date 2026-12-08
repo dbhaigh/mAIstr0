@@ -5,7 +5,7 @@ across trusted LAN machines. It includes a web dashboard, worker nodes,
 interactive agents, and synchronized cluster memory; a cloud service is not
 required.
 
-Current version: **0.1.1.22**. See the [changelog](./changelog.md#01122-2026-12-07)
+Current version: **0.1.1.23**. See the [changelog](./changelog.md#01123-2026-12-07)
 and the [documentation index](./docs/README.md).
 
 ## Quick start
@@ -60,6 +60,8 @@ When both machines share a connected local interface prefix, a node can join
 automatically if the coordinator's **Pairing access** panel has strict
 verification disabled. For other connections, pair in the **Setup** panels
 using the one-time PIN and independently verified certificate fingerprint.
+Find the PIN below the certificate fingerprint in the orchestrator's local
+**Setup > Pairing access** panel.
 Enable strict verification in **Pairing access** to require both checks for
 every new join or re-pair. Discovery by itself never establishes trust. For
 unattended enrollment, provide the PIN securely with `--pairing-pin`; do not
