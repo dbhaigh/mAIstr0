@@ -143,8 +143,12 @@ func (c *engineComponent) inspectInventory() ([]ModelState, []engine.Status) {
 	statuses := make([]engine.Status, 0, len(engines))
 	for _, eng := range engines {
 		protocols := engine.ProtocolsForEngine(eng.Name())
+		localOnly := false
+		if endpoint, ok := eng.(interface{ URL() string }); ok {
+			localOnly = engine.IsLocalEndpoint(endpoint.URL())
+		}
 		status := engine.Status{
-			Name: eng.Name(), Protocols: protocols, InventoryState: engine.ModelInventoryUnknown,
+			Name: eng.Name(), LocalOnly: localOnly, Protocols: protocols, InventoryState: engine.ModelInventoryUnknown,
 			Capabilities: engine.CapabilitiesFor(eng),
 		}
 		listed, err := eng.ListModels()
@@ -197,6 +201,7 @@ func (c *engineComponent) inspectInventory() ([]ModelState, []engine.Status) {
 		}
 		for _, model := range listed {
 			model.Engine = eng.Name()
+			model.LocalOnly = localOnly
 			model.Protocols = append([]string(nil), protocols...)
 			models = append(models, ModelState{Model: model})
 		}
@@ -353,7 +358,7 @@ func (c *engineComponent) engineCapabilityStatusSnapshot() []engine.Status {
 	statuses := make([]engine.Status, len(c.reportedEngines))
 	for i, status := range c.reportedEngines {
 		statuses[i] = engine.Status{
-			Name: status.Name, Ready: status.Ready, ModelCount: status.ModelCount,
+			Name: status.Name, Ready: status.Ready, LocalOnly: status.LocalOnly, ModelCount: status.ModelCount,
 			// Capability slices are read-only after publication; refresh replaces the status snapshot.
 			Capabilities: status.Capabilities,
 		}

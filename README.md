@@ -5,8 +5,14 @@ across trusted LAN machines. It includes a web dashboard, worker nodes,
 interactive agents, and synchronized cluster memory; a cloud service is not
 required.
 
-Current version: **0.1.1.26**. See the [changelog](./changelog.md#01126-2026-12-07)
+Current version: **0.1.1.27**. See the [changelog](./changelog.md#01127-2026-12-07)
 and the [documentation index](./docs/README.md).
+
+Task workflows select models from local-addressed engines or managed local
+shards; locally downloaded models remain eligible. This is not an egress
+firewall: a local engine or proxy can still forward requests to a paid cloud
+service. Other inference APIs and optional agent harnesses are not restricted
+by this task policy. See [model engine configuration](./docs/configuration.md#model-engines).
 
 ## Quick start
 

@@ -52,11 +52,11 @@ func TestTaskDispatchDoesNotHedgeSideEffectingExecution(t *testing.T) {
 	for _, node := range []cluster.NodeStatus{
 		{
 			ID: "node-a", Address: primary.URL, Healthy: true, MaxConcurrentTasks: 2, AvailableCapacity: 2,
-			Models: []engine.Model{{Name: "shared-model", Engine: "ollama", Tags: []string{"general"}}},
+			Models: []engine.Model{{Name: "shared-model", Engine: "ollama", LocalOnly: true, Tags: []string{"general"}}},
 		},
 		{
 			ID: "node-b", Address: hedge.URL, Healthy: true, MaxConcurrentTasks: 2, AvailableCapacity: 2,
-			Models: []engine.Model{{Name: "shared-model", Engine: "ollama", Tags: []string{"general"}}},
+			Models: []engine.Model{{Name: "shared-model", Engine: "ollama", LocalOnly: true, Tags: []string{"general"}}},
 		},
 	} {
 		srv.registry.Upsert(node)

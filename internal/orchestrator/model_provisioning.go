@@ -158,7 +158,7 @@ func modelCandidates(subtask scheduler.Subtask, nodes []cluster.NodeStatus) []mo
 	var candidates []modelCandidate
 	catalog := engine.ModelCatalog("ollama", "")
 	for _, node := range nodes {
-		if !node.Healthy || !node.EngineReady("ollama") {
+		if !node.Healthy || !localEngineReady(node, "ollama") {
 			continue
 		}
 		for _, catalogModel := range catalog {
@@ -167,7 +167,7 @@ func modelCandidates(subtask scheduler.Subtask, nodes []cluster.NodeStatus) []mo
 				continue
 			}
 			model := engine.Model{
-				Name: catalogModel.Name, Engine: catalogModel.Engine,
+				Name: catalogModel.Name, Engine: catalogModel.Engine, LocalOnly: true,
 				Tags: append([]string(nil), catalogModel.Tags...), SizeGB: sizeGB,
 			}
 			candidateNode := node
@@ -195,6 +195,15 @@ func modelCandidates(subtask scheduler.Subtask, nodes []cluster.NodeStatus) []mo
 		return candidates[i].model.Name < candidates[j].model.Name
 	})
 	return candidates
+}
+
+func localEngineReady(node cluster.NodeStatus, name string) bool {
+	for _, status := range node.Engines {
+		if strings.EqualFold(status.Name, name) {
+			return status.Ready && status.LocalOnly
+		}
+	}
+	return false
 }
 
 func estimatedModelSizeGB(name string) (float64, bool) {

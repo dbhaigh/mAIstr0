@@ -76,7 +76,10 @@ documents engine-direct baselines, server observations, unavailable metrics,
 correlated router diagnostics, and their deliberate scope limits.
 
 - **Task API:** plans work as a dependency graph, filters eligible nodes, then
-  schedules subtasks within orchestrator and node capacity limits.
+  schedules subtasks within orchestrator and node capacity limits. Task
+  planning, execution, retries, and synthesis use local-addressed engines or
+  ready managed local shards; see [model engine configuration](./configuration.md#model-engines)
+  for classification and its limits.
 - **Transparent router:** forwards provider-compatible requests without task
   planning or chat-tool translation. Its routing and retry boundaries are
   documented in the [API reference](./api.md).

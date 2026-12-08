@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.1.1.27 (2026-12-07)
+
+- Bumped the release version to `0.1.1.27`.
+- Restrict task planning, subtask execution and retries, and final synthesis to
+  local/private model endpoints. Public or unclassified endpoints remain
+  available to non-task APIs but are not selected by task workflows;
+  downloaded models served locally remain eligible.
+- Node inventory now reports additive `local_only` metadata; older nodes are
+  excluded from task model selection until upgraded. Local endpoints can
+  still proxy requests to paid services, so this is not an egress firewall.
+
 ## 0.1.1.26 (2026-12-07)
 
 - Bumped the release version to `0.1.1.26`.

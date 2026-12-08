@@ -51,7 +51,7 @@ func TestDependenciesRemainLiveWithOneDispatchWorker(t *testing.T) {
 	}, workpool.Options{})
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "worker", Address: worker.URL, Healthy: true, MaxConcurrentTasks: 1, AvailableCapacity: 1,
-		Models: []engine.Model{{Name: "general", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "general", LocalOnly: true, Tags: []string{"general"}}},
 	})
 	task, err := srv.createTask(context.Background(), createTaskRequest{
 		Description: "dependency ordering",
@@ -100,7 +100,7 @@ func TestTaskCreationRejectsSaturatedQueueAndPersistsFailure(t *testing.T) {
 	saturateDispatchQueue(t, srv)
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "worker", Address: "http://worker.invalid", Healthy: true,
-		Models: []engine.Model{{Name: "general", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "general", LocalOnly: true, Tags: []string{"general"}}},
 	})
 	rec := httptest.NewRecorder()
 	srv.handleCreateTask(rec, httptest.NewRequest(http.MethodPost, "/api/tasks",
@@ -144,7 +144,7 @@ func TestCanceledTaskCreationDoesNotPersistOrDispatch(t *testing.T) {
 	srv := newTestServer(t)
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "worker", Address: "http://worker.invalid", Healthy: true,
-		Models: []engine.Model{{Name: "general", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "general", LocalOnly: true, Tags: []string{"general"}}},
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

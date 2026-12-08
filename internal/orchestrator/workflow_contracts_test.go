@@ -108,7 +108,7 @@ func newSimulatedContractWorker(t *testing.T, srv *Server, onExecute func(contra
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "simulated-worker", Address: worker.URL, Healthy: true, DefaultModel: "simulated-general",
 		Models: []engine.Model{{
-			Name: "simulated-general", Engine: "simulated", Tags: []string{"chat", "general"},
+			Name: "simulated-general", Engine: "simulated", LocalOnly: true, Tags: []string{"chat", "general"},
 		}},
 	})
 	return worker
@@ -141,7 +141,7 @@ func newPlanningContractWorker(t *testing.T, srv *Server, planOutput string) *ht
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "simulated-planner", Address: worker.URL, Healthy: true, DefaultModel: "simulated-general",
 		Models: []engine.Model{{
-			Name: "simulated-general", Engine: "simulated", Tags: []string{"chat", "general"},
+			Name: "simulated-general", Engine: "simulated", LocalOnly: true, Tags: []string{"chat", "general"},
 		}},
 	})
 	return worker
@@ -512,7 +512,7 @@ func TestTaskHTTPErrorAndCancelContracts(t *testing.T) {
 	t.Cleanup(worker.Close)
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "cancel-worker", Address: worker.URL, Healthy: true,
-		Models: []engine.Model{{Name: "general-model", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "general-model", LocalOnly: true, Tags: []string{"general"}}},
 	})
 	mux = srv.Mux()
 	createdResponse := serveContractRequest(mux, http.MethodPost, "/api/tasks",
@@ -557,7 +557,7 @@ func TestTaskExecutionFailureHTTPContract(t *testing.T) {
 	srv := newTestServer(t)
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "failed-worker", Address: worker.URL, Healthy: true,
-		Models: []engine.Model{{Name: "general-model", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "general-model", LocalOnly: true, Tags: []string{"general"}}},
 	})
 	mux := srv.Mux()
 	created := serveContractRequest(mux, http.MethodPost, "/api/tasks",

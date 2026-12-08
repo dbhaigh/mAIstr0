@@ -310,6 +310,9 @@ func assertNodeAgentInventory(t *testing.T, states []ModelState, modelNames ...s
 	seen := make(map[string]bool, len(states))
 	for _, state := range states {
 		seen[state.Engine+"/"+state.Name] = true
+		if !state.LocalOnly {
+			t.Errorf("model %s/%s was not marked local-only", state.Engine, state.Name)
+		}
 		if state.Name == "shared-model" && (!state.Enabled || !state.Default) {
 			t.Errorf("shared model state = %+v, want enabled and default", state)
 		}

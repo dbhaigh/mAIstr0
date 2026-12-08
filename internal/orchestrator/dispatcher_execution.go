@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/maistr0/maistr0/internal/closeutil"
+	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/inferroute"
 	"github.com/maistr0/maistr0/internal/logging"
@@ -275,6 +276,12 @@ func (d *dispatcherComponent) runDispatchAttempt(
 				errors.New("node was ejected before dispatch"),
 				dispatchPhaseNodeSelection, true, attempt,
 			)
+		} else if !d.localTaskAssignment(node, current) {
+			result = d.retryBeforeDispatch(
+				ctx, taskID, current, alreadyTried,
+				errors.New("assigned model is not a local inference endpoint"),
+				dispatchPhaseNodeSelection, true, attempt,
+			)
 		} else {
 			reservation, err := d.reserveTaskCapacity(ctx, current)
 			if err != nil {
@@ -295,6 +302,24 @@ func (d *dispatcherComponent) runDispatchAttempt(
 		result.failure.assignment = result.assignment
 	}
 	return result
+}
+
+func (d *dispatcherComponent) localTaskAssignment(node cluster.NodeStatus, assignment scheduler.Assignment) bool {
+	if strings.HasPrefix(assignment.Engine, "shard-group:") {
+		if d.shards == nil {
+			return false
+		}
+		group, ok := d.shards.Get(strings.TrimPrefix(assignment.Engine, "shard-group:"))
+		return ok && group.State == ShardGroupReady &&
+			strings.EqualFold(group.Model.Name, assignment.Model)
+	}
+	for _, model := range node.Models {
+		if strings.EqualFold(model.Name, assignment.Model) &&
+			(assignment.Engine == "" || strings.EqualFold(model.Engine, assignment.Engine)) {
+			return model.LocalOnly
+		}
+	}
+	return false
 }
 
 func (d *dispatcherComponent) retryBeforeDispatch(

@@ -50,7 +50,7 @@ func TestAutoPlanCorrectsInvalidResponses(t *testing.T) {
 			model := &planResponseModel{outputs: []string{tt.output, valid}}
 			nodes := []cluster.NodeStatus{{
 				ID: "planner", Address: "http://planner", Healthy: true,
-				Models: []engine.Model{{Name: "general", Tags: []string{"general"}}},
+				Models: []engine.Model{{Name: "general", LocalOnly: true, Tags: []string{"general"}}},
 			}}
 			planner := newTaskPlanner(schedulerAdapter{}, nil, nil, model, func() []cluster.NodeStatus { return nodes }, nil)
 			graph, tasks, err := planner.planSubtasks(context.Background(), "Do the work")
@@ -74,7 +74,7 @@ func TestAutoPlanInvalidResponseFailoverIsBounded(t *testing.T) {
 	model := &planResponseModel{outputs: []string{"prose", "prose", "prose", "prose"}}
 	nodes := []cluster.NodeStatus{{
 		ID: "planner", Address: "http://planner", Healthy: true, DefaultModel: "first",
-		Models: []engine.Model{{Name: "first"}, {Name: "second"}},
+		Models: []engine.Model{{Name: "first", LocalOnly: true}, {Name: "second", LocalOnly: true}},
 	}}
 	planner := newTaskPlanner(schedulerAdapter{}, nil, nil, model, func() []cluster.NodeStatus { return nodes }, nil)
 	_, _, err := planner.planSubtasks(context.Background(), "Do the work")
@@ -92,7 +92,7 @@ func TestAutoPlanInvalidResponseUsesAlternateModel(t *testing.T) {
 	}}
 	nodes := []cluster.NodeStatus{{
 		ID: "planner", Address: "http://planner", Healthy: true, DefaultModel: "first",
-		Models: []engine.Model{{Name: "first"}, {Name: "second"}},
+		Models: []engine.Model{{Name: "first", LocalOnly: true}, {Name: "second", LocalOnly: true}},
 	}}
 	planner := newTaskPlanner(schedulerAdapter{}, nil, nil, model, func() []cluster.NodeStatus { return nodes }, nil)
 	if _, _, err := planner.planSubtasks(context.Background(), "Do the work"); err != nil {
@@ -111,7 +111,7 @@ func TestAutoPlanCancellationStopsCorrectiveRetry(t *testing.T) {
 			model := &planResponseModel{outputs: []string{output}, cancel: cancel}
 			nodes := []cluster.NodeStatus{{
 				ID: "planner", Address: "http://planner", Healthy: true,
-				Models: []engine.Model{{Name: "general"}},
+				Models: []engine.Model{{Name: "general", LocalOnly: true}},
 			}}
 			planner := newTaskPlanner(schedulerAdapter{}, nil, nil, model, func() []cluster.NodeStatus { return nodes }, nil)
 			_, _, err := planner.planSubtasks(ctx, "Do the work")

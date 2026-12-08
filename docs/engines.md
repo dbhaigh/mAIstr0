@@ -59,6 +59,10 @@ authentication; it is redacted from config dumps and never returned by node
 or orchestrator APIs. The typed NPU profiles only advertise documented
 vendor/backend capabilities; see the
 [configuration guide](./configuration.md#model-engines) for examples.
+Task workflows filter models by their engine endpoint's locality; other
+inference APIs and optional agent harnesses do not apply that task-only rule.
+See the same guide for accepted addresses, upgrade requirements, and the
+local-proxy caveat.
 
 Responses from a configured engine are size-limited so that a faulty engine
 cannot exhaust the node's memory: 8 MiB for model lists and engine properties,

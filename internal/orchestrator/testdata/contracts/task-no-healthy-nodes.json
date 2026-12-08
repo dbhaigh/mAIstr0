@@ -3,7 +3,7 @@
   "content_type": "application/json",
   "body": {
     "code": "unavailable",
-    "error": "scheduler: no healthy nodes available",
+    "error": "local-only task model assignment: scheduler: no healthy nodes available",
     "retryable": true
   }
 }

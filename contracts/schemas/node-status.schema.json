@@ -70,7 +70,7 @@
       },
       "additionalProperties": true
     },
-    "models": {"type": ["array", "null"], "items": {"type": "object", "required": ["name", "engine", "tags"], "properties": {"name": {"type": "string"}, "engine": {"type": "string"}, "tags": {"type": ["array", "null"], "items": {"type": "string"}}, "protocols": {"type": "array", "items": {"type": "string"}}, "size_gb": {"type": "number"}, "context_length": {"type": "integer", "minimum": 0}, "device": {"type": "string", "enum": ["cpu", "gpu", "npu"]}, "quantization": {"type": "string"}}, "additionalProperties": true}},
+    "models": {"type": ["array", "null"], "items": {"type": "object", "required": ["name", "engine", "tags"], "properties": {"name": {"type": "string"}, "engine": {"type": "string"}, "local_only": {"type": "boolean", "description": "True when the engine endpoint is loopback, private, link-local, or uses a reserved local hostname; task workflows schedule only these models."}, "tags": {"type": ["array", "null"], "items": {"type": "string"}}, "protocols": {"type": "array", "items": {"type": "string"}}, "size_gb": {"type": "number"}, "context_length": {"type": "integer", "minimum": 0}, "device": {"type": "string", "enum": ["cpu", "gpu", "npu"]}, "quantization": {"type": "string"}}, "additionalProperties": true}},
     "engines": {"type": "array", "items": {"$ref": "engine-status.schema.json"}},
     "supported_shard_models": {"type": "array", "items": {"type": "string"}},
     "managed_vllm_models": {

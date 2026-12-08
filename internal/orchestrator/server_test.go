@@ -1771,11 +1771,11 @@ func TestDispatchRetriesOnAnotherHealthyNode(t *testing.T) {
 	srv := newTestServer(t)
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "node-a", Address: first.URL, Healthy: true,
-		Models: []engine.Model{{Name: "general", Engine: "ollama", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "general", Engine: "ollama", LocalOnly: true, Tags: []string{"general"}}},
 	})
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "node-b", Address: second.URL, Healthy: true,
-		Models: []engine.Model{{Name: "other-model", Engine: "ollama", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "other-model", Engine: "ollama", LocalOnly: true, Tags: []string{"general"}}},
 	})
 	task, err := srv.tasks.CreateChecked("Run one step", []scheduler.Assignment{{
 		Subtask: scheduler.Subtask{ID: "sub-a", Description: "Run it", TaskType: "general", Tags: []string{"general"}},
@@ -1851,11 +1851,11 @@ func TestDispatchPermanentFailureDoesNotRetry(t *testing.T) {
 	srv := newTestServer(t)
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "node-a", Address: first.URL, Healthy: true,
-		Models: []engine.Model{{Name: "general", Engine: "ollama", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "general", Engine: "ollama", LocalOnly: true, Tags: []string{"general"}}},
 	})
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "node-b", Address: second.URL, Healthy: true,
-		Models: []engine.Model{{Name: "other", Engine: "ollama", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "other", Engine: "ollama", LocalOnly: true, Tags: []string{"general"}}},
 	})
 	task, err := srv.tasks.CreateChecked("Run one step", []scheduler.Assignment{{
 		Subtask: scheduler.Subtask{ID: "permanent", Description: "Run it", TaskType: "general", Tags: []string{"general"}},
@@ -1902,11 +1902,11 @@ func TestDispatchCancellationDuringExecutionFailsWithoutRetry(t *testing.T) {
 	srv := newTestServer(t)
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "node-a", Address: first.URL, Healthy: true,
-		Models: []engine.Model{{Name: "general", Engine: "ollama", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "general", Engine: "ollama", LocalOnly: true, Tags: []string{"general"}}},
 	})
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "node-b", Address: second.URL, Healthy: true,
-		Models: []engine.Model{{Name: "other", Engine: "ollama", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "other", Engine: "ollama", LocalOnly: true, Tags: []string{"general"}}},
 	})
 	task, err := srv.tasks.CreateChecked("Run one step", []scheduler.Assignment{{
 		Subtask: scheduler.Subtask{ID: "cancelled", Description: "Run it", TaskType: "general", Tags: []string{"general"}},
@@ -2012,11 +2012,11 @@ func TestDispatchDoesNotRetryWhenCompletedResponseIsLost(t *testing.T) {
 	}
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "node-a", Address: first.URL, Healthy: true,
-		Models: []engine.Model{{Name: "general", Engine: "ollama", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "general", Engine: "ollama", LocalOnly: true, Tags: []string{"general"}}},
 	})
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "node-b", Address: second.URL, Healthy: true,
-		Models: []engine.Model{{Name: "other", Engine: "ollama", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "other", Engine: "ollama", LocalOnly: true, Tags: []string{"general"}}},
 	})
 	task, err := srv.tasks.CreateChecked("Run one step", []scheduler.Assignment{{
 		Subtask: scheduler.Subtask{ID: "lost-response", Description: "Run it", TaskType: "general", Tags: []string{"general"}},
@@ -2065,7 +2065,7 @@ func TestDispatchDoesNotRetryWhenAssignedNodeDisappears(t *testing.T) {
 	defer available.Close()
 
 	srv := newTestServer(t)
-	model := []engine.Model{{Name: "general", Engine: "ollama", Tags: []string{"general"}}}
+	model := []engine.Model{{Name: "general", Engine: "ollama", LocalOnly: true, Tags: []string{"general"}}}
 	srv.registry.Upsert(cluster.NodeStatus{ID: "node-a", Address: disappearedAddress, Healthy: true, Models: model})
 	srv.registry.Upsert(cluster.NodeStatus{ID: "node-b", Address: available.URL, Healthy: true, Models: model})
 	task, err := srv.tasks.CreateChecked("Run after node loss", []scheduler.Assignment{{
@@ -2218,7 +2218,7 @@ func TestDispatchDeadlineDuringRetryStopsFurtherAttempts(t *testing.T) {
 		srv.registry.Upsert(cluster.NodeStatus{
 			ID: node.id, Address: node.address, Healthy: true,
 			Hardware: hardware.Info{Score: node.score},
-			Models:   []engine.Model{{Name: "general", Tags: []string{"general"}}},
+			Models:   []engine.Model{{Name: "general", LocalOnly: true, Tags: []string{"general"}}},
 		})
 	}
 	task, err := srv.tasks.CreateChecked("Run one step", []scheduler.Assignment{{
@@ -2300,7 +2300,7 @@ func TestDispatcherUsesConfiguredTimeout(t *testing.T) {
 	srv.dispatcher.dispatchTimeout = 50 * time.Millisecond
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "slow-worker", Address: worker.URL, Healthy: true,
-		Models: []engine.Model{{Name: "general", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "general", LocalOnly: true, Tags: []string{"general"}}},
 	})
 	task, err := srv.tasks.CreateChecked("Run one step", []scheduler.Assignment{{
 		Subtask: scheduler.Subtask{
@@ -2358,7 +2358,7 @@ func TestDispatchRetriesAcrossMoreThanTwoNodes(t *testing.T) {
 		srv.registry.Upsert(cluster.NodeStatus{
 			ID: fmt.Sprintf("node-%d", i), Address: node.URL, Healthy: true,
 			Hardware: hardware.Info{Score: float64(100 - i*40)},
-			Models:   []engine.Model{{Name: "general", Tags: []string{"general"}}},
+			Models:   []engine.Model{{Name: "general", LocalOnly: true, Tags: []string{"general"}}},
 		})
 	}
 	task, err := srv.tasks.CreateChecked("Run one step", []scheduler.Assignment{{
@@ -2414,6 +2414,7 @@ func TestIndependentSubtasksDispatchConcurrently(t *testing.T) {
 		srv.registry.Upsert(cluster.NodeStatus{
 			ID: id, Address: node.URL, Healthy: true,
 			MaxConcurrentTasks: 1, AvailableCapacity: 1,
+			Models: []engine.Model{{Name: "test", LocalOnly: true}},
 		})
 		assignments = append(assignments, scheduler.Assignment{
 			Subtask: scheduler.Subtask{ID: id, Description: "independent work"},

@@ -146,11 +146,29 @@ func newTaskPlanner(
 
 func (p *taskPlanner) assign(subtasks []scheduler.Subtask, nodes []cluster.NodeStatus) ([]scheduler.Assignment, error) {
 	started := time.Now()
-	assignments, err := p.scheduler.AssignWithExperience(subtasks, nodes, p.experience)
+	assignments, err := p.scheduler.AssignWithExperience(subtasks, localTaskNodes(nodes), p.experience)
 	if p.metrics != nil {
 		p.metrics.recordAssignment(time.Since(started))
 	}
+	if err != nil {
+		return nil, fmt.Errorf("local-only task model assignment: %w", err)
+	}
 	return assignments, err
+}
+
+func localTaskNodes(nodes []cluster.NodeStatus) []cluster.NodeStatus {
+	local := make([]cluster.NodeStatus, 0, len(nodes))
+	for _, node := range nodes {
+		models := make([]engine.Model, 0, len(node.Models))
+		for _, model := range node.Models {
+			if model.LocalOnly {
+				models = append(models, model)
+			}
+		}
+		node.Models = models
+		local = append(local, node)
+	}
+	return local
 }
 
 func (s *Server) createTask(ctx context.Context, req createTaskRequest) (*taskmgr.Task, error) {

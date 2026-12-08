@@ -21,6 +21,9 @@ func TestTaskHTTPAPIReturnsOrderedSimulatedSynthesis(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for i := range models {
+		models[i].LocalOnly = true
+	}
 
 	var synthesisMu sync.Mutex
 	synthesisCalls := 0

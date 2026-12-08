@@ -27,7 +27,7 @@ func characterizationNode(id, address, model string, capacity int) cluster.NodeS
 	return cluster.NodeStatus{
 		ID: id, Address: address, Healthy: true,
 		MaxConcurrentTasks: capacity, AvailableCapacity: capacity,
-		Models: []engine.Model{{Name: model, Engine: "ollama", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: model, Engine: "ollama", LocalOnly: true, Tags: []string{"general"}}},
 	}
 }
 
@@ -162,6 +162,35 @@ func TestTaskCancellationDuringDispatchCancelsNodeRequestAndReleasesCapacity(t *
 		t.Fatalf("worker calls = %d, want 1 with no retry after cancellation", calls.Load())
 	}
 	assertDispatchCapacityReleased(t, srv, gate, "node-a")
+}
+
+func TestTaskDispatchRejectsExistingNonLocalAssignment(t *testing.T) {
+	var calls atomic.Int32
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]string{"output": "unexpected"})
+	}))
+	defer worker.Close()
+
+	srv := newTestServer(t)
+	node := cluster.NodeStatus{
+		ID: "cloud", Address: worker.URL, Healthy: true,
+		Models: []engine.Model{{Name: "cloud-model", Engine: "openai", Tags: []string{"general"}}},
+	}
+	srv.registry.Upsert(node)
+	task, err := srv.tasks.CreateChecked("Reject cloud assignment", []scheduler.Assignment{{
+		Subtask: scheduler.Subtask{ID: "work", Description: "Work", TaskType: "general", Tags: []string{"general"}},
+		NodeID:  node.ID, Address: node.Address, Model: "cloud-model", Engine: "openai",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	awaitSignal(t, runDispatch(srv, task.ID, task.Subtasks[0].Assignment), "dispatch return")
+	final, ok := srv.tasks.Get(task.ID)
+	if !ok || final.Status != taskmgr.StatusFailed || calls.Load() != 0 {
+		t.Fatalf("non-local assignment status=%v calls=%d; want failed without dispatch", final, calls.Load())
+	}
 }
 
 type reserveSignalGate struct {

@@ -7,6 +7,7 @@
   "properties": {
     "name": {"type": "string"},
     "ready": {"type": "boolean"},
+    "local_only": {"type": "boolean", "description": "True when this engine endpoint is loopback, private, link-local, or uses a reserved local hostname."},
     "protocols": {"type": "array", "items": {"type": "string"}},
     "capabilities": {
       "type": "object",

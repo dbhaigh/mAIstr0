@@ -87,7 +87,7 @@ func TestAutoPlanRunsRoleTasksWithValidationAndReview(t *testing.T) {
 	})
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "workflow-worker", Address: worker.URL, Healthy: true,
-		Models: []engine.Model{{Name: "code-model", Tags: []string{"code"}}},
+		Models: []engine.Model{{Name: "code-model", LocalOnly: true, Tags: []string{"code"}}},
 	})
 
 	task, err := srv.createTask(context.Background(), createTaskRequest{
@@ -133,13 +133,14 @@ func TestAutoPlanRetriesWithAnotherModelAfterModelLoadFailure(t *testing.T) {
 		{
 			ID: "vision-node", Address: "http://vision-node", Healthy: true,
 			DefaultModel: "llava-v1.5-7b-llamafile",
-			Models:       []engine.Model{{Name: "llava-v1.5-7b-llamafile", Tags: []string{"general", "vision"}}},
+			Models:       []engine.Model{{Name: "llava-v1.5-7b-llamafile", LocalOnly: true, Tags: []string{"general", "vision"}}},
 		},
 		{
 			ID: "general-node", Address: "http://general-node", Healthy: true,
-			Models: []engine.Model{{Name: "general-model", Tags: []string{"general"}}},
+			Models: []engine.Model{{Name: "general-model", LocalOnly: true, Tags: []string{"general"}}},
 		},
 	}
+
 	planner := newTaskPlanner(schedulerAdapter{}, nil, nil, model, func() []cluster.NodeStatus {
 		return nodes
 	}, nil)
@@ -156,11 +157,54 @@ func TestAutoPlanRetriesWithAnotherModelAfterModelLoadFailure(t *testing.T) {
 	}
 }
 
+func TestTaskPlannerUsesOnlyLocalInferenceEndpoints(t *testing.T) {
+	planner := newTaskPlanner(
+		schedulerAdapter{}, nil, nil, nil, func() []cluster.NodeStatus {
+			return []cluster.NodeStatus{
+				{
+					ID: "cloud", Address: "https://api.example", Healthy: true,
+					Models: []engine.Model{{Name: "cloud-model", Engine: "openai", Tags: []string{"general"}}},
+				},
+				{
+					ID: "local", Address: "http://192.168.1.20", Healthy: true,
+					Models: []engine.Model{{Name: "local-model", Engine: "ollama", LocalOnly: true, Tags: []string{"general"}}},
+				},
+			}
+		}, nil,
+	)
+	assignments, err := planner.assign([]scheduler.Subtask{{
+		ID: "work", Description: "Do the work", TaskType: "general", Tags: []string{"general"},
+	}}, planner.nodes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(assignments) != 1 || assignments[0].NodeID != "local" || assignments[0].Model != "local-model" {
+		t.Fatalf("task assignment = %+v, want local node/model only", assignments)
+	}
+}
+
+func TestTaskPlannerRejectsCloudOnlyModels(t *testing.T) {
+	planner := newTaskPlanner(
+		schedulerAdapter{}, nil, nil, nil, func() []cluster.NodeStatus {
+			return []cluster.NodeStatus{{
+				ID: "cloud", Address: "https://api.example", Healthy: true,
+				Models: []engine.Model{{Name: "cloud-model", Engine: "openai", Tags: []string{"general"}}},
+			}}
+		}, nil,
+	)
+	_, err := planner.assign([]scheduler.Subtask{{
+		ID: "work", Description: "Do the work", TaskType: "general", Tags: []string{"general"},
+	}}, planner.nodes())
+	if err == nil || !strings.Contains(err.Error(), "local-only task model assignment") {
+		t.Fatalf("cloud-only task assignment error = %v, want local-only failure", err)
+	}
+}
+
 func TestAutoPlanCacheNormalizesDescriptionsAndReturnsCopies(t *testing.T) {
 	model := &fallbackPlannerModel{}
 	nodes := []cluster.NodeStatus{{
 		ID: "planner", Address: "http://planner", Healthy: true,
-		Models: []engine.Model{{Name: "general-model", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "general-model", LocalOnly: true, Tags: []string{"general"}}},
 	}}
 	planner := newTaskPlanner(schedulerAdapter{}, nil, nil, model, func() []cluster.NodeStatus {
 		return nodes
@@ -192,7 +236,7 @@ func TestAutoPlanCacheDoesNotStoreInvalidPlans(t *testing.T) {
 	model := &invalidPlanModel{}
 	nodes := []cluster.NodeStatus{{
 		ID: "planner", Address: "http://planner", Healthy: true,
-		Models: []engine.Model{{Name: "general-model", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "general-model", LocalOnly: true, Tags: []string{"general"}}},
 	}}
 	planner := newTaskPlanner(schedulerAdapter{}, nil, nil, model, func() []cluster.NodeStatus {
 		return nodes
@@ -216,7 +260,7 @@ func TestTaskApprovalEndpointResumesSynthesis(t *testing.T) {
 	srv := newTestServer(t)
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "approval-worker", Address: worker.URL, Healthy: true,
-		Models: []engine.Model{{Name: "general", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "general", LocalOnly: true, Tags: []string{"general"}}},
 	})
 	requestBody := bytes.NewBufferString(`{"description":"Review this task","require_approval":true,"subtasks":[{"id":"work","description":"Do the work","routing_preference":"latency"}]}`)
 	createdResponse := httptest.NewRecorder()
@@ -322,7 +366,7 @@ func TestFencedJSONOutputAllowsDependentSubtaskToRun(t *testing.T) {
 	srv := newTestServer(t)
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "workflow-worker", Address: worker.URL, Healthy: true,
-		Models: []engine.Model{{Name: "general-model", Tags: []string{"general"}}},
+		Models: []engine.Model{{Name: "general-model", LocalOnly: true, Tags: []string{"general"}}},
 	})
 	task, err := srv.createTask(context.Background(), createTaskRequest{
 		Description: "Run a coordinator step and then a dependent step",

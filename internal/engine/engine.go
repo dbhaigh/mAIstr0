@@ -5,6 +5,9 @@ package engine
 
 import (
 	"context"
+	"net/netip"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/maistr0/maistr0/internal/httpx"
@@ -15,6 +18,7 @@ import (
 type Model struct {
 	Name          string   `json:"name"`
 	Engine        string   `json:"engine"`
+	LocalOnly     bool     `json:"local_only,omitempty"`
 	Tags          []string `json:"tags"`
 	Protocols     []string `json:"protocols,omitempty"`
 	SizeGB        float64  `json:"size_gb,omitempty"`
@@ -24,9 +28,27 @@ type Model struct {
 	Members       []string `json:"members,omitempty"`
 }
 
+// IsLocalEndpoint reports whether an inference endpoint uses a loopback,
+// private, or link-local address, or a reserved local hostname.
+func IsLocalEndpoint(endpoint string) bool {
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Hostname() == "" {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
+	if address, err := netip.ParseAddr(host); err == nil {
+		return address.IsLoopback() || address.IsPrivate() || address.IsLinkLocalUnicast()
+	}
+	return host == "localhost" ||
+		strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".local") ||
+		strings.HasSuffix(host, ".home.arpa")
+}
+
 type Status struct {
 	Name               string                     `json:"name"`
 	Ready              bool                       `json:"ready"` // The engine responded to its model inventory request.
+	LocalOnly          bool                       `json:"local_only,omitempty"`
 	Protocols          []string                   `json:"protocols,omitempty"`
 	Capabilities       Capabilities               `json:"capabilities,omitempty"`
 	CapabilitiesError  string                     `json:"capabilities_error,omitempty"`

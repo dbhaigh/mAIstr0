@@ -17,6 +17,7 @@ func TestConfiguredOpenAICompatibleEngines(t *testing.T) {
 			if r.Method != http.MethodGet {
 				t.Errorf("models method = %q, want GET", r.Method)
 			}
+
 			_, _ = fmt.Fprint(w, `{"data":[{"id":"served-model"}]}`)
 		case "/v1/chat/completions":
 			var request struct {
@@ -72,6 +73,30 @@ func TestConfiguredOpenAICompatibleEngines(t *testing.T) {
 			}
 			if response != "hello" {
 				t.Fatalf("response = %q, want hello", response)
+			}
+		})
+	}
+}
+
+func TestIsLocalEndpoint(t *testing.T) {
+	tests := []struct {
+		endpoint string
+		want     bool
+	}{
+		{"http://127.0.0.1:8080", true},
+		{"http://[::1]:8080", true},
+		{"http://192.168.1.20:8080", true},
+		{"http://[fd00::20]:8080", true},
+		{"http://engine.local:8080", true},
+		{"http://engine.home.arpa:8080", true},
+		{"https://api.openai.com/v1", false},
+		{"https://engine.example:8080", false},
+		{"not a url", false},
+	}
+	for _, test := range tests {
+		t.Run(test.endpoint, func(t *testing.T) {
+			if got := IsLocalEndpoint(test.endpoint); got != test.want {
+				t.Fatalf("IsLocalEndpoint(%q) = %t, want %t", test.endpoint, got, test.want)
 			}
 		})
 	}

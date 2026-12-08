@@ -379,6 +379,17 @@ Configured engine URLs may point to local or operator-managed services; no
 cloud inference endpoint is required. The selected server remains responsible
 for model files, hardware acceleration, and model-format support. Inventory
 checks list models but do not guarantee that a model can load or generate.
+Task planning, execution, retries, and final synthesis use only engines whose
+URLs are loopback, private, or link-local IP addresses, or use `localhost`,
+`.localhost`, `.local`, or `.home.arpa` hostnames. Hostnames are classified
+by name, not DNS resolution, so other private DNS names are unclassified.
+Public and unclassified endpoints remain visible to other APIs but are not
+eligible for task workflows. Downloaded models served by a local engine and
+ready managed local shard groups remain eligible. Nodes must report the
+`local_only` engine/model status field; nodes on older versions are excluded
+from task workflows until upgraded. This is task-routing policy, not an
+egress firewall; a local service configured to proxy to a cloud provider can
+still generate provider charges.
 
 ### NPU engine profiles
 

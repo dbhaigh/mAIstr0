@@ -66,6 +66,7 @@ export interface NodeHardware {
 export interface NodeModel {
   name: string;
   engine: string;
+  local_only?: boolean;
   tags: string[] | null;
   protocols?: string[];
   size_gb?: number;
@@ -80,6 +81,7 @@ export interface NodeModel {
 export interface EngineStatus {
   name: string;
   ready: boolean;
+  local_only?: boolean;
   protocols?: string[];
   capabilities?: Record<string, unknown>;
   capabilities_error?: string;

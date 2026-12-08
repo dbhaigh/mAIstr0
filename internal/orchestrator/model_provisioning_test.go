@@ -20,7 +20,7 @@ func TestModelCandidatesRespectNodeMemoryAndSubtaskCapabilities(t *testing.T) {
 	node := cluster.NodeStatus{
 		ID: "worker", Address: "http://worker", Healthy: true,
 		Hardware: hardware.Info{TotalRAMMB: 4 * 1024, MemoryStatsAvailable: true, MemoryUsage: 10},
-		Engines:  []engine.Status{{Name: "ollama", Ready: true}},
+		Engines:  []engine.Status{{Name: "ollama", Ready: true, LocalOnly: true}},
 	}
 	subtask := scheduler.Subtask{
 		ID: "code", TaskType: "code", RequiredCapabilities: []string{"coder"},
@@ -51,7 +51,7 @@ func TestModelCandidatesTreatTextRolesAsAdvisory(t *testing.T) {
 	node := cluster.NodeStatus{
 		ID: "worker", Address: "http://worker", Healthy: true,
 		Hardware: hardware.Info{TotalRAMMB: 4 * 1024},
-		Engines:  []engine.Status{{Name: "ollama", Ready: true}},
+		Engines:  []engine.Status{{Name: "ollama", Ready: true, LocalOnly: true}},
 	}
 	for _, capability := range []string{"researcher", "translator", "editor"} {
 		t.Run(capability, func(t *testing.T) {
@@ -67,6 +67,19 @@ func TestModelCandidatesTreatTextRolesAsAdvisory(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestModelCandidatesIgnoreRemoteOllamaEndpoints(t *testing.T) {
+	node := cluster.NodeStatus{
+		ID: "remote-worker", Address: "https://api.example", Healthy: true,
+		Hardware: hardware.Info{TotalRAMMB: 4 * 1024, MemoryStatsAvailable: true, MemoryUsage: 10},
+		Engines:  []engine.Status{{Name: "ollama", Ready: true}},
+	}
+	if candidates := modelCandidates(scheduler.Subtask{
+		ID: "code", TaskType: "code", RequiredCapabilities: []string{"coder"},
+	}, []cluster.NodeStatus{node}); len(candidates) != 0 {
+		t.Fatalf("remote Ollama endpoint was offered for download: %+v", candidates)
 	}
 }
 
@@ -105,7 +118,7 @@ func TestAutomaticModelProvisioningPullsAndRefreshesBeforeTaskAssignment(t *test
 			}
 			mu.Lock()
 			installed = append(installed, engine.Model{
-				Name: request.Model, Engine: request.Engine, Tags: tags,
+				Name: request.Model, Engine: request.Engine, LocalOnly: true, Tags: tags,
 			})
 			mu.Unlock()
 			pullCount.Add(1)
@@ -117,7 +130,7 @@ func TestAutomaticModelProvisioningPullsAndRefreshesBeforeTaskAssignment(t *test
 			_ = json.NewEncoder(w).Encode(cluster.NodeStatus{
 				ID: "provisioning-worker", Address: nodeAddress,
 				Hardware: hardware.Info{TotalRAMMB: 4 * 1024, MemoryStatsAvailable: true, MemoryUsage: 10},
-				Engines:  []engine.Status{{Name: "ollama", Ready: true}},
+				Engines:  []engine.Status{{Name: "ollama", Ready: true, LocalOnly: true}},
 				Models:   models,
 			})
 		case "/execute":
@@ -133,7 +146,7 @@ func TestAutomaticModelProvisioningPullsAndRefreshesBeforeTaskAssignment(t *test
 	srv.registry.Upsert(cluster.NodeStatus{
 		ID: "provisioning-worker", Address: worker.URL, Healthy: true,
 		Hardware: hardware.Info{TotalRAMMB: 4 * 1024, MemoryStatsAvailable: true, MemoryUsage: 10},
-		Engines:  []engine.Status{{Name: "ollama", Ready: true}},
+		Engines:  []engine.Status{{Name: "ollama", Ready: true, LocalOnly: true}},
 	})
 
 	_, err := srv.createTask(context.Background(), createTaskRequest{

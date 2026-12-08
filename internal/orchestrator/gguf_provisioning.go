@@ -26,7 +26,7 @@ func (p *autoModelProvisioner) provisioningNodes() []cluster.NodeStatus {
 	if p.shards != nil {
 		nodes = shardSchedulerNodes(nodes, p.shards.List())
 	}
-	return nodes
+	return localTaskNodes(nodes)
 }
 
 // ggufProvisionOptions narrows managed GGUF acquisition. A non-empty

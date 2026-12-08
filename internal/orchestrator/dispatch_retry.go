@@ -74,7 +74,7 @@ func (d *dispatcherComponent) retryAssignment(
 	if err := ctx.Err(); err != nil {
 		return scheduler.Assignment{}, err
 	}
-	nodes := d.schedulerNodes()
+	nodes := localTaskNodes(d.schedulerNodes())
 	eligible := make([]cluster.NodeStatus, 0, len(nodes))
 	for _, node := range nodes {
 		models := make([]engine.Model, 0, len(node.Models))

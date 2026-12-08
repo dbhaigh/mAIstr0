@@ -269,6 +269,14 @@ in-memory cache. Omitting `plan_mode` uses the current heuristic;
 `"plan_mode":"heuristic_v1"` selects the legacy heuristic explicitly.
 Explicit plans are available for callers that need fixed IDs, roles, and
 dependencies.
+Task planning, execution, retries, and synthesis use models served by
+local-addressed endpoints or ready managed local shard groups. If no eligible
+model can be found or provisioned, the task returns an error; downloaded models
+served locally remain eligible. Other inference APIs and optional agent
+harnesses are not restricted by this task policy. Endpoint locality is not an
+egress guarantee: a local engine or proxy can forward requests to a cloud
+provider. See [model engine configuration](./configuration.md#model-engines)
+for the address classification and mixed-version behavior.
 
 The automatic planner retries another advertised node/model if the selected
 coordinator model fails. If no candidate succeeds, the error is returned.

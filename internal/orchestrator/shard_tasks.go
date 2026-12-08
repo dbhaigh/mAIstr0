@@ -59,7 +59,7 @@ func shardSchedulerNodes(nodes []cluster.NodeStatus, groups []ShardGroup) []clus
 					weights = group.Model.WeightsSizeBytes
 				}
 				nodes[i].Models = append(nodes[i].Models, engine.Model{
-					Name: group.Model.Name, Engine: name, Tags: shardTextTags(group.Model.Name),
+					Name: group.Model.Name, Engine: name, LocalOnly: true, Tags: shardTextTags(group.Model.Name),
 					SizeGB:    float64(weights) / (1 << 30),
 					Protocols: []string{"openai"}, ContextLength: group.Model.RequestedContext,
 					Quantization: group.Model.Quantization,
