@@ -100,10 +100,11 @@ restricted — see weakness 7).
    measurement JSON checked into `docs/` (`end-to-end-benchmarks.json` 772K,
    `concurrency-census.json` 480K), and a 73 MB `.git`. Individually minor;
    collectively they slow every clone, grep, and review.
-   *Status 2026-12-10 (A1): stale local branches deleted, empty directory
-   removed, measurement JSONs archived to `docs/archive/` with regeneration
-   paths documented and `docs/concurrency-census.json` gitignored. Remote
-   branch deletion pending GitHub authentication.*
+   *Status 2026-12-10 (A1): stale local and remote branches deleted (six
+      merged branches removed from origin; the open dependabot PR branch kept),
+      empty directory removed, measurement JSONs archived to `docs/archive/`
+      with regeneration paths documented and `docs/concurrency-census.json`
+      gitignored.*
 9. **Two parallel DeepSeek agent implementations.** `internal/deepseek`
    (2,793 LOC: agent loop, harness loop, tool registry, routing) coexists with
    `internal/agent/deepseekadapter` (125 LOC, 0% coverage). The boundary
