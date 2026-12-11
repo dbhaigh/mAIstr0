@@ -18,6 +18,9 @@
 .flm/*.tmp
 .flm/memory.json
 
+# Generated measurement evidence (regenerate; archived runs live in docs/archive/)
+docs/concurrency-census.json
+
 # Editor and operating-system files
 .DS_Store
 .vscode/

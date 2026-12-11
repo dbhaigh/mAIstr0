@@ -9,11 +9,15 @@ now reports an explicit error instead of blocking an HTTP submission indefinitel
 
 The standard-library [AST census tool](../build/audit-concurrency.go) indexes
 all non-test Go sources, including platform variants. Regenerate the
-[machine-readable census](./concurrency-census.json) with:
+machine-readable census with:
 
 ```powershell
 go run .\build\audit-concurrency.go -root . -output .\docs\concurrency-census.json
 ```
+
+The census is generated evidence and is not tracked in the repository; the
+recorded October 2026 run is archived at
+[docs/archive/concurrency-census-2026-10.json](./archive/concurrency-census-2026-10.json).
 
 The current census covers 277 files and 2,505 syntactic sites, including 40
 direct goroutine launches and 29 timer/wait sites. It includes locks,

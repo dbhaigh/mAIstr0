@@ -2,7 +2,7 @@
 
 ## What is measured
 
-[The recorded Linux run](./end-to-end-benchmarks.json) compares an engine-direct
+[The recorded Linux run](./archive/end-to-end-benchmarks-2026-10.json) compares an engine-direct
 HTTP endpoint, the real transparent router with one worker, and that router
 with three heterogeneous workers. All run on the same host using fake engine
 facades, not full node agents, mTLS, GPUs, real models, or subprocess inference.
