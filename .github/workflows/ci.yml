@@ -110,11 +110,52 @@ jobs:
       - name: Run short shuffled tests
         run: go test -short -shuffle=on -count=1 -timeout=120s ./...
 
+  fuzz-smoke:
+    name: Fuzz smoke (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - "FuzzDecodeCompatStreamEvent|./internal/orchestrator"
+          - "FuzzCompatStreamParserWrite|./internal/orchestrator"
+          - "FuzzDecodeCompatibilityPayloadOllamaChat|./internal/orchestrator"
+          - "FuzzDecodeCompatibilityPayloadOllamaGenerate|./internal/orchestrator"
+          - "FuzzDecodeCompatibilityPayloadAnthropic|./internal/orchestrator"
+          - "FuzzDecodeSyncBody|./internal/memory"
+          - "FuzzDecodeWatermarksHeader|./internal/memory"
+          - "FuzzReadSyncHeaders|./internal/memory"
+          - "FuzzTaskSyncPayloadRoundTrip|./internal/taskmgr"
+          - "FuzzTaskGraphUnmarshal|./internal/scheduler"
+          - "FuzzValidateFingerprint|./internal/peeridentity"
+          - "FuzzCertificateFingerprint|./internal/peeridentity"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.mod
+            go.sum
+      - name: Run fuzz target briefly
+        env:
+          FUZZ_TARGET: ${{ matrix.target }}
+        run: |
+          target="${FUZZ_TARGET%%|*}"
+          package="${FUZZ_TARGET#*|}"
+          go test -run "^${target}$" -fuzz "^${target}$" -fuzztime=30s "$package"
+
   required:
     name: Required CI
     permissions: {}
     if: always()
-    needs: [checks, test]
+    needs: [checks, test, fuzz-smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

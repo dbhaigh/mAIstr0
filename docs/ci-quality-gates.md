@@ -51,7 +51,13 @@ and reusable release call:
 - **Test and build (ubuntu-latest/windows-latest/macos-latest)**: `go build ./...`,
   `go vet ./...`, `go test -short -count=1 -timeout=120s ./...`, and
   `go test -short -shuffle=on -count=1 -timeout=120s ./...`.
-- **Required CI**: always evaluates both upstream job results and fails for
+- **Fuzz smoke (one job per target)**: each Go fuzz target covering the
+  untrusted sync, compatibility-stream, and fingerprint parsing surfaces runs
+  for 30 seconds with `-fuzztime`, seeded from committed contract fixtures and
+  any corpora under `testdata/fuzz/`. Targets live next to the code they
+  exercise (`compat_fuzz_test.go`, `sync_fuzz_test.go`, `graph_fuzz_test.go`,
+  `trust_fuzz_test.go`); a failure fails this job and therefore Required CI.
+- **Required CI**: always evaluates all upstream job results and fails for
   failure, cancellation or skip. It has no token permissions and no checkout.
 
 **Repository setting still required:** the read-only GitHub inspection on
