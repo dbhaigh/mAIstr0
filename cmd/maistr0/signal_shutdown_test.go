@@ -44,7 +44,7 @@ func TestSignalShutdownClosesRunningNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	executable := filepath.Join(dir, "maistr0-bin")
-	build := exec.Command("go", "build", "-o", executable, ".")
+	build := exec.Command("go", "build", "-buildvcs=false", "-o", executable, ".")
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build node subprocess: %v\n%s", err, output)
 	}

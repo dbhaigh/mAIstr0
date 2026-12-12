@@ -266,7 +266,7 @@ func buildReleaseFixture(t *testing.T, release string) string {
 	}
 	path := filepath.Join(t.TempDir(), "maistr0-"+release+extension)
 	packagePath := "." + string(filepath.Separator) + filepath.Join("testdata", "helper")
-	command := exec.Command("go", "build", "-ldflags", "-X main.release="+release, "-o", path, packagePath)
+	command := exec.Command("go", "build", "-buildvcs=false", "-ldflags", "-X main.release="+release, "-o", path, packagePath)
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("build %s release fixture: %v\n%s", release, err, output)
 	}
@@ -348,7 +348,7 @@ func TestDistributionUsesRunningExecutableVersion(t *testing.T) {
 		extension = ".exe"
 	}
 	executable := filepath.Join(t.TempDir(), "maistr0"+extension)
-	command := exec.Command("go", "build", "-ldflags", "-X main.release=9.0.1", "-o", executable, "."+string(filepath.Separator)+"testdata"+string(filepath.Separator)+"helper")
+	command := exec.Command("go", "build", "-buildvcs=false", "-ldflags", "-X main.release=9.0.1", "-o", executable, "."+string(filepath.Separator)+"testdata"+string(filepath.Separator)+"helper")
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("build version probe fixture: %v\n%s", err, output)
 	}
@@ -502,7 +502,7 @@ func TestReplacementHelperPreservesArgumentsAndBackup(t *testing.T) {
 	target := filepath.Join(root, "maistr0"+extension)
 	staged := filepath.Join(root, ".maistr0-update-test"+extension)
 	for _, build := range []struct{ path, version string }{{target, "9.0.0"}, {staged, "9.0.1"}} {
-		command := exec.Command("go", "build", "-ldflags", "-X main.release="+build.version, "-o", build.path, filepath.Join("testdata", "helper"))
+		command := exec.Command("go", "build", "-buildvcs=false", "-ldflags", "-X main.release="+build.version, "-o", build.path, filepath.Join("testdata", "helper"))
 		command.Args[len(command.Args)-1] = "." + string(filepath.Separator) + command.Args[len(command.Args)-1]
 		if output, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("build helper: %v\n%s", err, output)

@@ -174,7 +174,7 @@ func buildShardFakes(t *testing.T) map[string]string {
 			filename += ".exe"
 		}
 		binary := filepath.Join(t.TempDir(), filename)
-		cmd := exec.Command("go", "build", "-o", binary, "."+string(filepath.Separator)+filepath.Join("testdata", name))
+		cmd := exec.Command("go", "build", "-buildvcs=false", "-o", binary, "."+string(filepath.Separator)+filepath.Join("testdata", name))
 		if output, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("build %s: %v\n%s", name, err, output)
 		}

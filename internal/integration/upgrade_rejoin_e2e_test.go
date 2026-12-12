@@ -238,7 +238,7 @@ func buildUpgradeBinary(t *testing.T, root, output, version string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	command := exec.CommandContext(
-		ctx, "go", "build",
+		ctx, "go", "build", "-buildvcs=false",
 		"-ldflags", "-X=github.com/maistr0/maistr0/internal/version.Value="+version,
 		"-o", output, "./cmd/maistr0",
 	)

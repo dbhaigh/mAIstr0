@@ -460,7 +460,7 @@ func buildFakeEngine(t *testing.T) string {
 		name += ".exe"
 	}
 	binary := filepath.Join(t.TempDir(), name)
-	command := exec.Command("go", "build", "-o", binary, "./testdata/fakeengine")
+	command := exec.Command("go", "build", "-buildvcs=false", "-o", binary, "./testdata/fakeengine")
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("build fake engine: %v\n%s", err, output)

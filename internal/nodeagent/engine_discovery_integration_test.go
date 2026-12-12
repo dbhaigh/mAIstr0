@@ -240,7 +240,7 @@ func buildNodeAgentFakeEngine(t *testing.T) string {
 	if runtime.GOOS == "windows" {
 		binary += ".exe"
 	}
-	command := exec.Command(goBinary, "build", "-o", binary, "./supervisor/testdata/fakeengine")
+	command := exec.Command(goBinary, "build", "-buildvcs=false", "-o", binary, "./supervisor/testdata/fakeengine")
 	command.Dir = filepath.Dir(currentFile)
 	output, err := command.CombinedOutput()
 	if err != nil {

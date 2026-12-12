@@ -31,6 +31,35 @@ go test ./...
 node --test web/app_test.js
 ```
 
+### Restricted environments (no git access)
+
+Some Windows configurations restrict the git binary for untrusted processes.
+Go then stamps VCS revision information into test-built binaries and fails with
+`Access is denied`. Set `GOFLAGS` for the whole run so both the top-level build
+and the `go build` subprocesses that integration tests spawn inherit it:
+
+PowerShell:
+
+```powershell
+$env:GOFLAGS = '-buildvcs=false'
+go build ./...
+go vet ./...
+go test -count=1 ./...
+```
+
+bash:
+
+```sh
+export GOFLAGS=-buildvcs=false
+go build ./...
+go vet ./...
+go test -count=1 ./...
+```
+
+This is additive: on unrestricted environments `-buildvcs=false` only skips VCS
+stamping for these test builds, so the Linux CI result is unchanged and no tests
+are skipped.
+
 Before pushing, run the same gates as hosted CI with one command. Hosted CI
 builds, lints, and tests on Linux and macOS as well as Windows, so a
 Windows-only run cannot see code behind Unix build tags or tests that assume
