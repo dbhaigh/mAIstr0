@@ -7,7 +7,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -38,8 +37,6 @@ import (
 	buildversion "github.com/maistr0/maistr0/internal/version"
 )
 
-const startupElectionWindow = 15 * time.Second
-
 func main() {
 	if handled, exitCode := runSubcommand(os.Args[1:], os.Stdout, os.Stderr); handled {
 		if exitCode != 0 {
@@ -55,183 +52,66 @@ func main() {
 		return
 	}
 
-	role := flag.String("role", "auto", "which component to run: auto, orchestrator, node, or both")
-	runtimeConfigPath := flag.String("runtime-config", config.DefaultRuntimeSettingsPath(), "path to persistent runtime settings")
-	nodeConfigPath := flag.String("node-config", "", "path to node JSON config file")
-	orchConfigPath := flag.String("orchestrator-config", "", "path to orchestrator JSON config file")
-	nodeListenAddr := flag.String("node-listen", "", "override node listen address, e.g. :7451")
-	orchListenAddr := flag.String("orchestrator-listen", "", "override orchestrator listen address, e.g. :7450")
-	orchestratorAddr := flag.String("orchestrator-addr", "", "override the orchestrator address the node registers with (empty = auto-discover on the LAN)")
-	pairTo := flag.String("pair-to", "", "deprecated; orchestrator federation is disabled")
-	pairingPIN := flag.String("pairing-pin", "", "one-time PIN displayed by the orchestrator accepting a node")
-	orchestratorFingerprint := flag.String("orchestrator-fingerprint", "", "out-of-band verified SHA-256 certificate fingerprint for first-contact pairing")
-	trayMode := flag.String("tray-mode", "", `override tray behavior: "taskbar" or "hidden"`)
-	noBrowser := flag.Bool("no-browser", false, "do not auto-open the dashboard in a browser on startup")
-	autoOpenBrowser := flag.Bool("auto-open-browser", false, "auto-open the dashboard in a browser on startup")
-	noDiscovery := flag.Bool("no-discovery", false, "disable LAN auto-discovery (node-only; orchestrator election requires discovery)")
-	enableDiscovery := flag.Bool("enable-discovery", false, "enable LAN auto-discovery")
-	harness := flag.String("harness", "", `override orchestrator agent backend (default: "pi")`)
-	memoryPath := flag.String("memory-path", "", "override the cluster memory database file (empty = per-user data dir)")
-	showVersion := flag.Bool("version", false, "print version and exit")
-	printConfig := flag.Bool("print-config", false, "print normalized configuration and exit")
-	diagnostics := flag.Bool("diagnostics", false, "print a redacted local health summary and exit")
-	noPeerUpdates := flag.Bool("no-peer-updates", false, "disable explicitly requested upgrades from paired peers")
-	allowPeerUpdates := flag.Bool("allow-peer-updates", false, "allow explicitly requested executable upgrades from paired peers (disabled by default)")
-	noCentralUpdates := flag.Bool("no-central-updates", false, "disable central orchestrator-led updates")
-	allowCentralUpdates := flag.Bool("allow-central-updates", false, "allow signed orchestrator-led executable updates (disabled by default)")
-	applyPeerUpdate := flag.String("apply-peer-update", "", "internal staged executable replacement job")
-	cleanupPeerUpdate := flag.String("cleanup-peer-update", "", "internal exited replacement-helper cleanup")
-	hostControlAddr := flag.String("host-control-addr", "", "internal host controller address")
-	hostControllerPID := flag.Int("host-controller-pid", 0, "internal host controller process ID")
-	hostControllerManaged := flag.Bool("host-controller-managed", false, "internal OS service-managed controller marker")
-	hostControllerRestartArgs := flag.String("host-controller-restart-args", "", "internal controller restart arguments")
-	flag.Parse()
-	if *showVersion {
+	opts := parseStartupOptions(os.Args[1:])
+	if opts.showVersion {
 		fmt.Printf("maistr0 %s\n", buildversion.String())
 		return
 	}
-	var controllerRestartArgs []string
-	if *hostControllerRestartArgs != "" {
-		if err := json.Unmarshal([]byte(*hostControllerRestartArgs), &controllerRestartArgs); err != nil {
-			fatalf("decode controller restart arguments: %v", err)
-		}
-		if len(controllerRestartArgs) == 0 || controllerRestartArgs[0] != "controller" {
-			fatal("invalid controller restart arguments")
-		}
-	}
-	runtimeSettings, err := config.LoadRuntimeSettings(*runtimeConfigPath)
-	if err != nil {
-		fatalf("failed to load runtime settings: %v", err)
-	}
-	savedAutoOpenBrowser := runtimeSettings.AutoOpenBrowser
-	savedDiscoveryEnabled := runtimeSettings.DiscoveryEnabled
-	explicitFlags := make(map[string]bool)
-	flag.Visit(func(parsed *flag.Flag) { explicitFlags[parsed.Name] = true })
-	if runtimeSettings.Role != nil && !explicitFlags["role"] {
-		*role = *runtimeSettings.Role
-	}
-	if runtimeSettings.NodeConfigPath != nil && !explicitFlags["node-config"] {
-		*nodeConfigPath = *runtimeSettings.NodeConfigPath
-	}
-	if runtimeSettings.OrchestratorConfigPath != nil && !explicitFlags["orchestrator-config"] {
-		*orchConfigPath = *runtimeSettings.OrchestratorConfigPath
-	}
-	if runtimeSettings.NodeListenAddr != nil && !explicitFlags["node-listen"] {
-		*nodeListenAddr = *runtimeSettings.NodeListenAddr
-	}
-	if runtimeSettings.OrchestratorListenAddr != nil && !explicitFlags["orchestrator-listen"] {
-		*orchListenAddr = *runtimeSettings.OrchestratorListenAddr
-	}
-	if runtimeSettings.OrchestratorAddr != nil && !explicitFlags["orchestrator-addr"] {
-		*orchestratorAddr = *runtimeSettings.OrchestratorAddr
-	}
-	if runtimeSettings.TrayMode != nil && !explicitFlags["tray-mode"] {
-		*trayMode = *runtimeSettings.TrayMode
-	}
-	if runtimeSettings.AutoOpenBrowser != nil && !explicitFlags["no-browser"] && !explicitFlags["auto-open-browser"] {
-		*noBrowser = !*runtimeSettings.AutoOpenBrowser
-	}
-	if explicitFlags["auto-open-browser"] && !explicitFlags["no-browser"] {
-		*noBrowser = !*autoOpenBrowser
-	}
-	if runtimeSettings.DiscoveryEnabled != nil && !explicitFlags["no-discovery"] && !explicitFlags["enable-discovery"] {
-		*noDiscovery = !*runtimeSettings.DiscoveryEnabled
-	}
-	if explicitFlags["enable-discovery"] && !explicitFlags["no-discovery"] {
-		*noDiscovery = !*enableDiscovery
-	}
-	if runtimeSettings.Harness != nil && !explicitFlags["harness"] {
-		*harness = *runtimeSettings.Harness
-	}
-	if runtimeSettings.MemoryPath != nil && !explicitFlags["memory-path"] {
-		*memoryPath = *runtimeSettings.MemoryPath
-	}
-	if runtimeSettings.AllowPeerUpdates != nil && !explicitFlags["allow-peer-updates"] {
-		*allowPeerUpdates = *runtimeSettings.AllowPeerUpdates
-	}
-	if runtimeSettings.NoPeerUpdates != nil && !explicitFlags["no-peer-updates"] {
-		*noPeerUpdates = *runtimeSettings.NoPeerUpdates
-	}
-	if runtimeSettings.AllowCentralUpdates != nil && !explicitFlags["allow-central-updates"] {
-		*allowCentralUpdates = *runtimeSettings.AllowCentralUpdates
-	}
-	if runtimeSettings.NoCentralUpdates != nil && !explicitFlags["no-central-updates"] {
-		*noCentralUpdates = *runtimeSettings.NoCentralUpdates
-	}
-	browserEnabledOverride := !*noBrowser && (explicitFlags["auto-open-browser"] ||
-		explicitFlags["no-browser"] ||
-		(savedAutoOpenBrowser != nil && *savedAutoOpenBrowser))
-	discoveryEnabledOverride := !*noDiscovery && (explicitFlags["enable-discovery"] ||
-		explicitFlags["no-discovery"] ||
-		(savedDiscoveryEnabled != nil && *savedDiscoveryEnabled))
-	runtimeSettings.Role = stringPointer(*role)
-	runtimeSettings.NodeConfigPath = stringPointer(*nodeConfigPath)
-	runtimeSettings.OrchestratorConfigPath = stringPointer(*orchConfigPath)
-	runtimeSettings.NodeListenAddr = stringPointer(*nodeListenAddr)
-	runtimeSettings.OrchestratorListenAddr = stringPointer(*orchListenAddr)
-	runtimeSettings.OrchestratorAddr = stringPointer(*orchestratorAddr)
-	runtimeSettings.TrayMode = stringPointer(*trayMode)
-	runtimeSettings.AutoOpenBrowser = boolPointer(!*noBrowser)
-	runtimeSettings.DiscoveryEnabled = boolPointer(!*noDiscovery)
-	runtimeSettings.Harness = stringPointer(*harness)
-	runtimeSettings.MemoryPath = stringPointer(*memoryPath)
-	runtimeSettings.AllowPeerUpdates = boolPointer(*allowPeerUpdates)
-	runtimeSettings.NoPeerUpdates = boolPointer(*noPeerUpdates)
-	runtimeSettings.AllowCentralUpdates = boolPointer(*allowCentralUpdates)
-	runtimeSettings.NoCentralUpdates = boolPointer(*noCentralUpdates)
+	runtimeSettings := &opts.runtimeSettings
+	explicitFlags := opts.explicitFlags
+	savedAutoOpenBrowser := opts.savedAutoOpenBrowser
+	savedDiscoveryEnabled := opts.savedDiscoveryEnabled
+	controllerRestartArgs := opts.controllerRestart
+	// Aliases into the resolved options so the composition body below keeps
+	// reading as flag-pointer usage; mutation through these writes back to opts.
+	nodeConfigPath := &opts.nodeConfigPath
+	orchConfigPath := &opts.orchestratorConfigPath
+	nodeListenAddr := &opts.nodeListenAddr
+	orchListenAddr := &opts.orchestratorListenAddr
+	orchestratorAddr := &opts.orchestratorAddr
+	pairingPIN := &opts.pairingPIN
+	orchestratorFingerprint := &opts.orchestratorFingerprint
+	trayMode := &opts.trayMode
+	noBrowser := &opts.noBrowser
+	autoOpenBrowser := &opts.autoOpenBrowser
+	noDiscovery := &opts.noDiscovery
+	enableDiscovery := &opts.enableDiscovery
+	harness := &opts.harness
+	memoryPath := &opts.memoryPath
+	runtimeConfigPath := &opts.runtimeConfigPath
+	allowPeerUpdates := &opts.allowPeerUpdates
+	noPeerUpdates := &opts.noPeerUpdates
+	allowCentralUpdates := &opts.allowCentralUpdates
+	noCentralUpdates := &opts.noCentralUpdates
+	hostControlAddr := &opts.hostControlAddr
+	hostControllerPID := &opts.hostControllerPID
+	hostControllerManaged := &opts.hostControllerManaged
 
-	if *applyPeerUpdate != "" {
-		if err := selfupdate.Apply(*applyPeerUpdate); err != nil {
-			fmt.Fprintf(os.Stderr, "peer update replacement failed: %v\n", err)
-			os.Exit(1)
-		}
+	// Record the effective post-merge values before any early exit so that
+	// later persistence writes the resolved settings (not pre-merge defaults).
+	opts.recordEffectiveSettings()
+
+	// Resolve early-exit jobs (peer-update apply/cleanup, diagnostics, print-config)
+	// before logging is configured. Returns true when the process must exit.
+	if opts.runStartupExits() {
 		return
 	}
-	if *cleanupPeerUpdate != "" {
-		if err := selfupdate.Cleanup(*cleanupPeerUpdate); err != nil {
-			fmt.Fprintf(os.Stderr, "peer update cleanup failed: %v\n", err)
-		}
-	}
-	if *diagnostics {
-		if err := runDiagnostics(os.Stdout, configPrintOptions{
-			role: *role, nodeConfigPath: *nodeConfigPath, orchConfigPath: *orchConfigPath,
-			nodeListenAddr: *nodeListenAddr, orchListenAddr: *orchListenAddr,
-			orchestratorAddr: *orchestratorAddr, pairingPIN: *pairingPIN, orchestratorFingerprint: *orchestratorFingerprint,
-			trayMode: *trayMode, noBrowser: *noBrowser, autoOpenBrowser: browserEnabledOverride,
-			noDiscovery: *noDiscovery, enableDiscovery: discoveryEnabledOverride,
-			harness: *harness, memoryPath: *memoryPath,
-		}); err != nil {
-			fmt.Fprintf(os.Stderr, "diagnostics failed: %v\n", err)
-			os.Exit(2)
-		}
-		return
-	}
-	if *printConfig {
-		err := printNormalizedConfig(os.Stdout, configPrintOptions{
-			role: *role, nodeConfigPath: *nodeConfigPath, orchConfigPath: *orchConfigPath,
-			nodeListenAddr: *nodeListenAddr, orchListenAddr: *orchListenAddr,
-			orchestratorAddr: *orchestratorAddr, pairingPIN: *pairingPIN, orchestratorFingerprint: *orchestratorFingerprint,
-			trayMode: *trayMode, noBrowser: *noBrowser, autoOpenBrowser: browserEnabledOverride,
-			noDiscovery: *noDiscovery, enableDiscovery: discoveryEnabledOverride,
-			harness: *harness, memoryPath: *memoryPath,
-		})
-		if err != nil {
-			printConfigValidationErrors(err)
-			os.Exit(2)
-		}
-		return
-	}
+
 	logFile, logFilePath, err := configureLogging()
 	if err != nil {
 		fatalf("failed to initialize application log: %v", err)
 	}
 	defer closeutil.Discard(logFile)
-	if *pairTo != "" {
+
+	if opts.pairTo != "" {
 		fatal("--pair-to is no longer supported; orchestrators cannot be paired")
 	}
-	if *role == "auto" && *orchestratorAddr != "" {
+
+	role := &opts.role
+	if *role == "auto" && opts.orchestratorAddr != "" {
 		*role = "node"
 	}
+
 	runCtx, stopRuntime := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopRuntime()
 	preferActiveOrchestrator := *role == "auto"
@@ -434,7 +314,7 @@ func main() {
 		if err != nil {
 			fatalf("failed to open node task history: %v", err)
 		}
-		agent.SetRuntimeSettings(*runtimeConfigPath, runtimeSettings)
+		agent.SetRuntimeSettings(*runtimeConfigPath, *runtimeSettings)
 		agent.SetShutdownHandler(stopRuntime)
 		configureNodeUpgrade(agent)
 		if err := agent.InitializeIdentity(); err != nil {
@@ -542,7 +422,7 @@ func main() {
 		if err != nil {
 			fatalf("failed to open node task history: %v", err)
 		}
-		agent.SetRuntimeSettings(*runtimeConfigPath, runtimeSettings)
+		agent.SetRuntimeSettings(*runtimeConfigPath, *runtimeSettings)
 		srv.SetPairingPolicyUpdater(agent.SetPairingVerificationRequired)
 		agent.SetShutdownHandler(stopRuntime)
 		configureNodeUpgrade(agent)
@@ -827,24 +707,6 @@ func loadOrchestratorConfig(path, listenOverride string, noDiscovery bool) confi
 		cfg.DiscoveryEnabled = false
 	}
 	return cfg
-}
-
-type configPrintOptions struct {
-	role                    string
-	nodeConfigPath          string
-	orchConfigPath          string
-	nodeListenAddr          string
-	orchListenAddr          string
-	orchestratorAddr        string
-	pairingPIN              string
-	orchestratorFingerprint string
-	trayMode                string
-	noBrowser               bool
-	autoOpenBrowser         bool
-	noDiscovery             bool
-	enableDiscovery         bool
-	harness                 string
-	memoryPath              string
 }
 
 func resolveAutoOpenBrowser(current bool, saved *bool, explicit map[string]bool, noBrowser, autoOpenBrowser bool) bool {
