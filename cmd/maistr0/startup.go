@@ -1,13 +1,22 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"time"
 
+	"github.com/maistr0/maistr0/internal/background"
+	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/config"
+	"github.com/maistr0/maistr0/internal/consensus"
+	"github.com/maistr0/maistr0/internal/discovery"
+	"github.com/maistr0/maistr0/internal/hardware"
+	"github.com/maistr0/maistr0/internal/logging"
+	"github.com/maistr0/maistr0/internal/nodeagent"
 	"github.com/maistr0/maistr0/internal/selfupdate"
 )
 
@@ -60,6 +69,11 @@ type startupOptions struct {
 	// as loaded from disk, before the merge. Config resolution needs them.
 	savedAutoOpenBrowser  *bool
 	savedDiscoveryEnabled *bool
+
+	// upgradeRequests carries executable-update requests from running agents
+	// to the update loops. It is created by main() before role startup and
+	// must never be nil when configureNodeUpgradeGate is called.
+	upgradeRequests chan selfupdate.UpgradeRequest
 }
 
 // parseStartupOptions defines all CLI flags, parses them, loads saved runtime
@@ -284,6 +298,156 @@ func (o *startupOptions) recordEffectiveSettings() {
 	o.runtimeSettings.NoPeerUpdates = boolPointer(o.noPeerUpdates)
 	o.runtimeSettings.AllowCentralUpdates = boolPointer(o.allowCentralUpdates)
 	o.runtimeSettings.NoCentralUpdates = boolPointer(o.noCentralUpdates)
+}
+
+// resolveRole returns the effective startup role. An explicit orchestrator
+// address in auto mode forces node mode: the process registers with the
+// given orchestrator instead of running its own election.
+func resolveRole(opts *startupOptions) string {
+	role := opts.role
+	if role == "auto" && opts.orchestratorAddr != "" {
+		role = "node"
+	}
+	return role
+}
+
+// electionResult reports the outcome of the startup orchestrator election.
+// When join is true the process must run as a node at PeerAddr; when stop is
+// true the startup window ended by signal and the process must exit.
+type electionResult struct {
+	stop     bool
+	join     bool
+	PeerAddr string
+	role     string
+}
+
+// runStartupElection resolves the role for auto/orchestrator/both startups.
+// With quorum enabled the election is skipped entirely (the process serves
+// read-only until voter admission completes); otherwise it runs the LAN
+// discovery election over the startup window and reports the resolved role.
+//
+// The function may call fatalf and exitConfigValidation on invalid input,
+// matching the original main() control flow.
+func runStartupElection(opts *startupOptions, runCtx context.Context) (electionResult, config.OrchestratorConfig, config.NodeConfig) {
+	role := opts.role
+	if role == "auto" || role == "orchestrator" || role == "both" {
+		orchCfg := loadOrchestratorConfig(opts.orchestratorConfigPath, opts.orchestratorListenAddr, opts.noDiscovery)
+		applyOrchConfigOverrides(&orchCfg, opts)
+		if err := orchCfg.Validate(); err != nil {
+			exitConfigValidation(err)
+		}
+		if err := logging.SetLevel(orchCfg.LogLevel); err != nil {
+			fatalf("configure log level: %v", err)
+		}
+		nodeCfg := loadNodeConfig(opts.nodeConfigPath, opts.nodeListenAddr, opts.orchestratorAddr, opts.noDiscovery)
+		applyNodeConfigOverrides(&nodeCfg, opts)
+		if err := nodeCfg.Validate(); err != nil {
+			exitConfigValidation(err)
+		}
+		if nodeCfg.QuorumEnabled {
+			return runQuorumStartupCheck(opts, role, orchCfg, nodeCfg), orchCfg, nodeCfg
+		}
+		return runLANElection(opts, runCtx, orchCfg, nodeCfg), orchCfg, nodeCfg
+	}
+	return electionResult{role: role}, config.OrchestratorConfig{}, config.NodeConfig{}
+}
+
+// runQuorumStartupCheck validates quorum enrollment constraints and resolves
+// the role for quorum-enabled startups. Quorum mode skips LAN election: the
+// process serves read-only until voter admission and authority fencing
+// complete. An enrolled non-bootstrap voter must start with --role=node, and
+// a combined quorum role requires a protected identity with a stable
+// orchestrator ID.
+func runQuorumStartupCheck(opts *startupOptions, role string, orchCfg config.OrchestratorConfig, nodeCfg config.NodeConfig) electionResult {
+	if err := checkQuorumStartup(nodeCfg); err != nil {
+		fatal(err.Error())
+	}
+	quorumState, err := consensus.InspectCluster(
+		nodeagent.ConsensusDataDir(nodeCfg.NodeID, nodeCfg.MemoryPath),
+		nodeCfg.NodeID,
+	)
+	if err != nil {
+		fatalf("inspect quorum enrollment: %v", err)
+	}
+	if quorumState.JoinIntent != nil && role != "node" {
+		fatal("an enrolled non-bootstrap voter must start with --role=node; only the bootstrap voter may host the orchestrator")
+	}
+	if role == "auto" || role == "orchestrator" {
+		role = "both"
+	}
+	if role != "node" &&
+		(!orchCfg.ProtectedIdentity || orchCfg.OrchestratorID == "") {
+		fatal("quorum-enabled combined role requires protected_identity and a stable orchestrator_id in the orchestrator config")
+	}
+	logging.Infof("main", "main: quorum mode skips LAN election; serving read-only until voter admission and authority fencing are complete")
+	return electionResult{role: role}
+}
+
+// runLANElection runs the LAN discovery election for a single-orchestrator
+// cluster over the startup window and resolves whether this process hosts the
+// orchestrator ("both"), joins an existing coordinator as a node, or must
+// exit because the window ended on signal.
+func runLANElection(opts *startupOptions, runCtx context.Context, orchCfg config.OrchestratorConfig, nodeCfg config.NodeConfig) electionResult {
+	if orchCfg.DiscoveryHMACSecret != nodeCfg.DiscoveryHMACSecret {
+		fatal("node and orchestrator discovery_hmac_secret must match in auto or both roles")
+	}
+	preferActiveOrchestrator := opts.role == "auto"
+	candidateID := orchCfg.OrchestratorID
+	if candidateID == "" {
+		candidateID = "orchestrator-" + discovery.OutboundIP()
+	}
+	candidateAddress, err := discovery.DefaultAdvertisedAddress(orchCfg.ListenAddr)
+	if err != nil {
+		fatalf("cannot determine orchestrator candidate address: %v", err)
+	}
+	candidate := discovery.Announcement{
+		Role: "candidate", ID: candidateID,
+		PeerAddr: candidateAddress,
+		Score:    cluster.SelfScore(hardware.Detect()),
+	}
+	probe := discovery.ListenWithSecret(orchCfg.DiscoveryHMACKey(), candidate.ID)
+	if err := probe.WaitReady(2 * time.Second); err != nil {
+		probe.Close()
+		fatalf("cannot elect a single orchestrator without LAN discovery: %v", err)
+	}
+	initialDiscoveryHealth := probe.Health()
+	if !initialDiscoveryHealth.Bound {
+		probe.Close()
+		fatal("cannot start an election while the LAN discovery listener is unavailable")
+	}
+	stop := make(chan struct{})
+	beaconDone := make(chan struct{})
+	go func() {
+		defer close(beaconDone)
+		discovery.BeaconWithSecretOnInterfaces(func() discovery.Announcement { return candidate },
+			func(ann discovery.Announcement, local net.IP) discovery.Announcement {
+				ann.PeerAddr = discovery.AdvertisedAddressOnInterface(ann.PeerAddr, orchCfg.ListenAddr, local)
+				return ann
+			}, 250*time.Millisecond, stop, orchCfg.DiscoveryHMACKey())
+	}()
+	logging.Infof("main", "main: checking for an active orchestrator and startup candidates for %s", startupElectionWindow)
+	started := background.Wait(runCtx, startupElectionWindow)
+	close(stop)
+	<-beaconDone
+	peers := probe.Snapshot()
+	finalDiscoveryHealth := probe.Health()
+	probe.Close()
+	if !started {
+		return electionResult{stop: true}
+	}
+	if !electionDiscoveryStable(initialDiscoveryHealth, finalDiscoveryHealth) {
+		fatal("LAN discovery listener failed during the startup election; refusing automatic promotion")
+	}
+	winner := startupOrchestratorWinner(candidate, peers, preferActiveOrchestrator)
+	if winner.ID != candidate.ID {
+		if winner.PeerAddr == "" {
+			fatalf("orchestrator election selected %s without an HTTPS address", winner.ID)
+		}
+		logging.Infof("main", "main: joining orchestrator %s at %s as a node", winner.ID, winner.PeerAddr)
+		return electionResult{join: true, PeerAddr: winner.PeerAddr, role: "node"}
+	}
+	logging.Infof("main", "main: elected orchestrator for this cluster; starting local node worker")
+	return electionResult{role: "both"}
 }
 
 // runStartupExits handles the one-shot jobs that run after the settings merge
