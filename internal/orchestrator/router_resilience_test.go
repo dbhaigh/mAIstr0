@@ -104,8 +104,8 @@ func TestRouterReportsInjectedSimulatedMidStreamFailure(t *testing.T) {
 		t.Fatalf("mid-stream failure triggered %d upstream attempts, want 1", calls.Load())
 	}
 	requestID := response.Header().Get("X-Request-ID")
-	if !routerHasEvent(srv.routerEvents.snapshot(), requestID, "attempt_failed", "stream_interrupted") {
-		t.Fatalf("mid-stream failure event missing: %+v", srv.routerEvents.snapshot())
+	if !routerHasEvent(srv.router.events.snapshot(), requestID, "attempt_failed", "stream_interrupted") {
+		t.Fatalf("mid-stream failure event missing: %+v", srv.router.events.snapshot())
 	}
 	if got := srv.metrics.routerActiveStreams.Load(); got != 0 {
 		t.Fatalf("active stream gauge = %d after failure, want 0", got)
@@ -114,8 +114,8 @@ func TestRouterReportsInjectedSimulatedMidStreamFailure(t *testing.T) {
 
 func TestRouterTimeToFirstByteTimeoutIsSeparateFromTotalDeadline(t *testing.T) {
 	srv := newTestServer(t)
-	srv.routerTTFBTimeout = 80 * time.Millisecond
-	srv.routerIdleTimeout = time.Second
+	srv.router.ttfbTimeout = 80 * time.Millisecond
+	srv.router.idleTimeout = time.Second
 	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
@@ -135,16 +135,16 @@ func TestRouterTimeToFirstByteTimeoutIsSeparateFromTotalDeadline(t *testing.T) {
 	if response.Code != http.StatusGatewayTimeout {
 		t.Fatalf("time-to-first-byte timeout status = %d, want 504: %s", response.Code, response.Body.String())
 	}
-	if !routerHasEvent(srv.routerEvents.snapshot(), response.Header().Get("X-Request-ID"),
+	if !routerHasEvent(srv.router.events.snapshot(), response.Header().Get("X-Request-ID"),
 		"attempt_failed", "time_to_first_byte_timeout") {
-		t.Fatalf("first-byte timeout event missing: %+v", srv.routerEvents.snapshot())
+		t.Fatalf("first-byte timeout event missing: %+v", srv.router.events.snapshot())
 	}
 }
 
 func TestRouterReturnsGatewayTimeoutWhenFinalAttemptMissesFirstByteDeadline(t *testing.T) {
 	srv := newTestServer(t)
-	srv.routerTTFBTimeout = 25 * time.Millisecond
-	srv.routerIdleTimeout = time.Second
+	srv.router.ttfbTimeout = 25 * time.Millisecond
+	srv.router.idleTimeout = time.Second
 	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
@@ -165,7 +165,7 @@ func TestRouterReturnsGatewayTimeoutWhenFinalAttemptMissesFirstByteDeadline(t *t
 		t.Fatalf("final first-byte timeout status = %d, want 504: %s", response.Code, response.Body.String())
 	}
 	var timeouts int
-	for _, event := range srv.routerEvents.snapshot() {
+	for _, event := range srv.router.events.snapshot() {
 		if event.Phase == "attempt_failed" && event.FailureClass == "time_to_first_byte_timeout" {
 			timeouts++
 		}
@@ -177,8 +177,8 @@ func TestRouterReturnsGatewayTimeoutWhenFinalAttemptMissesFirstByteDeadline(t *t
 
 func TestRouterIdleStreamTimeoutCancelsUpstreamAfterFirstByte(t *testing.T) {
 	srv := newTestServer(t)
-	srv.routerTTFBTimeout = time.Second
-	srv.routerIdleTimeout = 80 * time.Millisecond
+	srv.router.ttfbTimeout = time.Second
+	srv.router.idleTimeout = 80 * time.Millisecond
 	upstreamCancelled := make(chan struct{})
 	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -203,9 +203,9 @@ func TestRouterIdleStreamTimeoutCancelsUpstreamAfterFirstByte(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("idle timeout did not cancel the upstream stream")
 	}
-	if !routerHasEvent(srv.routerEvents.snapshot(), response.Header().Get("X-Request-ID"),
+	if !routerHasEvent(srv.router.events.snapshot(), response.Header().Get("X-Request-ID"),
 		"attempt_failed", "idle_stream_timeout") {
-		t.Fatalf("idle timeout event missing: %+v", srv.routerEvents.snapshot())
+		t.Fatalf("idle timeout event missing: %+v", srv.router.events.snapshot())
 	}
 	if got := srv.metrics.routerActiveStreams.Load(); got != 0 {
 		t.Fatalf("active stream gauge = %d after timeout, want 0", got)
@@ -216,7 +216,7 @@ func TestRouterCircuitBreakerIsExposedInRequestsAndSSE(t *testing.T) {
 	srv := newTestServer(t)
 	srv.registry.Upsert(simulatedRouterTestNode("breaker-node", "http://node", 1))
 	for range routerBreakerFailureThreshold {
-		srv.routerBreakers.recordFailure("breaker-node", "demo")
+		srv.router.breakers.recordFailure("breaker-node", "demo")
 	}
 
 	var response struct {
@@ -243,7 +243,7 @@ func TestRouterCircuitBreakerIsExposedInRequestsAndSSE(t *testing.T) {
 
 func TestRouterClientRateLimitIsAppliedBeforeDispatch(t *testing.T) {
 	srv := newTestServer(t)
-	srv.routerClients = newRouterClientLimiter(1, 0)
+	srv.router.clients = newRouterClientLimiter(1, 0)
 	makeRequest := func() *http.Request {
 		request := httptest.NewRequest(http.MethodPost, "/router/v1/completions",
 			strings.NewReader(`{"model":"demo","prompt":"private"}`))

@@ -197,7 +197,7 @@ func (s *Server) routerCircuitBreakerSnapshots() []routerCircuitBreakerSnapshot 
 	if s.registry != nil {
 		nodes = s.registry.All()
 	}
-	return s.routerBreakers.snapshot(nodes)
+	return s.routerPort().breakerSnapshots(nodes)
 }
 
 func isTransientRouterFailure(class string) bool {

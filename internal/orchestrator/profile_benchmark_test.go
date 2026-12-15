@@ -198,7 +198,7 @@ func BenchmarkRouterCandidateSelection(b *testing.B) {
 		log.SetFlags(previousFlags)
 	})
 	server := newPerformanceOrchestrator(b, nil, 16)
-	server.routerBreakers = newRouterCircuitBreakers()
+	server.router.breakers = newRouterCircuitBreakers()
 	for nodeIndex := range 32 {
 		models := make([]engine.Model, 8)
 		for modelIndex := range models {

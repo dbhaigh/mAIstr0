@@ -77,7 +77,7 @@ func TestRouterRetriesTransientFailureBeforeForwardingContent(t *testing.T) {
 	if requestID == "" {
 		t.Fatal("response omitted request ID")
 	}
-	events := srv.routerEvents.snapshot()
+	events := srv.router.events.snapshot()
 	var sawRetry, sawSuccess bool
 	for _, event := range events {
 		if event.RequestID != requestID {
@@ -186,7 +186,7 @@ func TestRouterNeverSwitchesNodesAfterContentIsCommitted(t *testing.T) {
 		t.Fatal("response omitted request ID")
 	}
 	foundFailure := false
-	for _, event := range srv.routerEvents.snapshot() {
+	for _, event := range srv.router.events.snapshot() {
 		if event.RequestID == requestID && event.Phase == "attempt_failed" &&
 			event.FailureClass == "stream_interrupted" && event.Status == http.StatusOK {
 			foundFailure = true
@@ -236,7 +236,7 @@ func TestRouterPropagatesClientCancellation(t *testing.T) {
 
 func TestRouterConcurrentStreamLimitIsHeldUntilStreamCompletes(t *testing.T) {
 	srv := newTestServer(t)
-	srv.routerClients = newRouterClientLimiter(0, 1)
+	srv.router.clients = newRouterClientLimiter(0, 1)
 	srv.registry.Upsert(routerTestNode("node", "http://node-a", 1))
 
 	streamBlocked := make(chan struct{})

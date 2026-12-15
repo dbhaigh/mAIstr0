@@ -107,11 +107,11 @@ func TestNewWithConfigNormalizesAndValidates(t *testing.T) {
 		t.Fatalf("sync config = %d bytes/%s client timeout %s, want %d bytes/37s",
 			srv.maxSyncBytes(), srv.syncTimeout, srv.nodeClient.sync.Timeout, 2<<20)
 	}
-	if srv.routerTTFBTimeout != 17*time.Second || srv.routerIdleTimeout != 8*time.Second ||
-		srv.routerClients.requestsPerMinute != 12 || srv.routerClients.maxConcurrent != 3 {
+	if srv.router.ttfbTimeout != 17*time.Second || srv.router.idleTimeout != 8*time.Second ||
+		srv.router.clients.requestsPerMinute != 12 || srv.router.clients.maxConcurrent != 3 {
 		t.Fatalf("router config = %s TTFB/%s idle/%d requests/min/%d concurrent",
-			srv.routerTTFBTimeout, srv.routerIdleTimeout,
-			srv.routerClients.requestsPerMinute, srv.routerClients.maxConcurrent)
+			srv.router.ttfbTimeout, srv.router.idleTimeout,
+			srv.router.clients.requestsPerMinute, srv.router.clients.maxConcurrent)
 	}
 
 	cfg.DiscoveryEnabled = false

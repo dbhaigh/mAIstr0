@@ -62,12 +62,10 @@ type Server struct {
 	planner           *taskPlanner
 	election          *electionComponent
 	events            *hub.Hub
-	routerEvents      *routerEventLog
+	router            *routerComponent
 	harness           *harnessManager
 	syncer            syncerAPI
 	metrics           *operationalMetrics
-	routerBreakers    *routerCircuitBreakers
-	routerClients     *routerClientLimiter
 	mem               memory.Store
 	shards            *ShardManager
 	shardIntents      *ShardReconciler
@@ -93,8 +91,7 @@ type Server struct {
 	mode                    string
 	syncMaxBytes            int64
 	syncTimeout             time.Duration
-	routerTTFBTimeout       time.Duration
-	routerIdleTimeout       time.Duration
+	// router component owns timeouts, limiters, breakers, and event log
 	// pairingPolicyMu protects the cluster-wide enrollment policy.
 	pairingPolicyMu            sync.RWMutex
 	requirePairingVerification bool
@@ -366,9 +363,7 @@ func NewWithConfigAndBackends(cfg config.OrchestratorConfig, additional ...agent
 }
 
 func (s *Server) configureRouter(cfg config.OrchestratorConfig) {
-	s.routerTTFBTimeout = time.Duration(cfg.RouterTimeToFirstByteTimeoutSeconds) * time.Second
-	s.routerIdleTimeout = time.Duration(cfg.RouterIdleStreamTimeoutSeconds) * time.Second
-	s.routerClients = newRouterClientLimiter(cfg.RouterRequestsPerMinute, cfg.RouterMaxConcurrentPerClient)
+	s.router.configure(cfg)
 	s.election.setDiscoveryHMACKey(cfg.DiscoveryHMACKey())
 	if s.modelProvisioner != nil {
 		s.modelProvisioner.vllmOnDemand = cfg.AutoDeployVLLM
@@ -456,8 +451,7 @@ func newWithMemoryHarnessAndConcurrency(
 		modelProvisioner:  provisioner,
 		election:          election,
 		events:            events,
-		routerEvents:      newRouterEventLog(200),
-		routerBreakers:    newRouterCircuitBreakers(),
+		router:            newRouterComponent(),
 		syncer:            syncer,
 		metrics:           metrics,
 		tasks:             tasks,
@@ -467,10 +461,8 @@ func newWithMemoryHarnessAndConcurrency(
 		mode:              mode,
 		syncMaxBytes:      syncMaxBytes,
 		syncTimeout:       syncTimeout,
-		routerTTFBTimeout: time.Duration(config.DefaultRouterTTFBTimeoutSeconds) * time.Second,
-		routerIdleTimeout: time.Duration(config.DefaultRouterIdleStreamTimeoutSeconds) * time.Second,
+
 	}
-	srv.routerClients = newRouterClientLimiter(0, 0)
 	syncer.runRecovery = srv.background.Go
 	for _, model := range shardedModels {
 		model.Normalize()

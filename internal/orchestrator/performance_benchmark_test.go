@@ -134,10 +134,8 @@ func newPerformanceOrchestrator(b testing.TB, worker *httptest.Server, capacity 
 		registry: registry, tasks: taskStore, nodeClient: node, dispatcher: dispatcher,
 		shardedModels: make(map[string]config.ShardedModelConfig),
 		election:      newElectionComponent(registry, nil, "benchmark-orchestrator", 0, false),
-		events:        hub.New(), routerEvents: newRouterEventLog(200),
+		events:        hub.New(), router: newRouterComponent(),
 		metrics: metrics, mem: memoryStore, mode: config.OrchestratorModeMinimal,
-		routerTTFBTimeout: time.Duration(config.DefaultRouterTTFBTimeoutSeconds) * time.Second,
-		routerIdleTimeout: time.Duration(config.DefaultRouterIdleStreamTimeoutSeconds) * time.Second,
 	}
 	b.Cleanup(func() {
 		server.background.Stop()

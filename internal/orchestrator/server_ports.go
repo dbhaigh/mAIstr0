@@ -7,3 +7,4 @@ func (s *Server) dispatcherPort() dispatcherAPI { return s.dispatcher }
 func (s *Server) plannerPort() taskPlannerAPI   { return s.planner }
 func (s *Server) electionPort() electionAPI     { return s.election }
 func (s *Server) harnessPort() harnessAPI       { return s.harness }
+func (s *Server) routerPort() routerAPI         { return s.router }

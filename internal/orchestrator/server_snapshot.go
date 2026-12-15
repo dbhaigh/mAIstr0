@@ -123,8 +123,8 @@ func (s *Server) snapshot() clusterSnapshot {
 		MemberCount:           activeNodes,
 		Dispatch:              dispatch,
 		ClusterHealth:         s.clusterHealthFor(nodes, dispatch),
-		RouterEvents:          s.routerEvents.snapshot(),
-		RouterCircuitBreakers: s.routerBreakers.snapshot(nodes),
+		RouterEvents:          s.routerPort().eventsSnapshot(),
+		RouterCircuitBreakers: s.routerPort().breakerSnapshots(nodes),
 		ModelInventory:        s.dashboardModelInventory(nodes),
 		PipelinePlans:         s.dashboardPipelinePlans(nodes),
 	}

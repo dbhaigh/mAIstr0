@@ -39,7 +39,7 @@ func TestCopyRouterHeadersRemovesConnectionTokens(t *testing.T) {
 
 func TestRouterCandidateFilteringDoesNotMutateRegistry(t *testing.T) {
 	server := newPerformanceOrchestrator(t, nil, 4)
-	server.routerBreakers = newRouterCircuitBreakers()
+	server.router.breakers = newRouterCircuitBreakers()
 	server.registry.Upsert(cluster.NodeStatus{
 		ID: "router-test-node", Address: "http://worker", Healthy: true,
 		MaxConcurrentTasks: 4, AvailableCapacity: 4,
