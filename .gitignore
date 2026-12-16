@@ -29,3 +29,5 @@ docs/concurrency-census.json
 *.suo
 Thumbs.db
 Desktop.ini
+# Local coverage probes and scratch test binaries
+tmp/
