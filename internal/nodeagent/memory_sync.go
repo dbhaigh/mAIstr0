@@ -1,20 +1,16 @@
 package nodeagent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"github.com/maistr0/maistr0/internal/logging"
-	"io"
 	"net/http"
-	"strings"
 	"time"
 
-	"github.com/maistr0/maistr0/internal/closeutil"
 	"github.com/maistr0/maistr0/internal/config"
+	"github.com/maistr0/maistr0/internal/logging"
 	"github.com/maistr0/maistr0/internal/memory"
+	"github.com/maistr0/maistr0/internal/memorysync"
 	"github.com/maistr0/maistr0/internal/syncio"
 )
 
@@ -167,206 +163,27 @@ func decodeMemorySyncRequest(w http.ResponseWriter, r *http.Request, maxBytes in
 }
 
 func marshalMemorySnapshotWithLimit(snapshot memory.Snapshot, maxBytes int64) ([]byte, error) {
-	body, err := json.Marshal(snapshot)
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(body)) > maxBytes {
-		return nil, fmt.Errorf("memory snapshot exceeds the %d-byte sync limit", maxBytes)
-	}
-	return body, nil
+	return memorysync.MarshalBody(snapshot, maxBytes)
 }
 
-type memorySyncHTTPClient interface {
-	Do(*http.Request) (*http.Response, error)
-}
-
-func fetchMemorySyncSnapshot(client memorySyncHTTPClient, endpoint string, watermarks map[string]uint64, maxBytes int64) (memory.Snapshot, int64, int, error) {
+func fetchMemorySyncSnapshot(client memorysync.Client, endpoint string, watermarks map[string]uint64, maxBytes int64) (memory.Snapshot, int64, int, error) {
 	return fetchMemorySyncSnapshotWithContext(context.Background(), client, endpoint, watermarks, maxBytes)
 }
 
-func fetchMemorySyncSnapshotWithContext(ctx context.Context, client memorySyncHTTPClient, endpoint string, watermarks map[string]uint64, maxBytes int64) (memory.Snapshot, int64, int, error) {
-	result := memory.Snapshot{
-		Experiences:  make([]memory.Experience, 0),
-		Facts:        make([]memory.Fact, 0),
-		Performances: make([]memory.Performance, 0),
-		Dialogues:    make([]memory.DialogueRecord, 0),
-	}
-	var cursor, upper map[string]uint64
-	var totalBytes int64
-	var lastStatus int
-	for {
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return memory.Snapshot{}, totalBytes, lastStatus, err
-		}
-		if err := memory.SetSyncRequestHeaders(request, watermarks); err != nil {
-			return memory.Snapshot{}, totalBytes, lastStatus, err
-		}
-		memory.SetSyncCompressionRequestHeader(request)
-		if cursor != nil {
-			if err := memory.SetSyncPageRequestHeaders(request, cursor, upper); err != nil {
-				return memory.Snapshot{}, totalBytes, lastStatus, err
-			}
-		}
-		response, err := client.Do(request)
-		if err != nil {
-			return memory.Snapshot{}, totalBytes, lastStatus, err
-		}
-		lastStatus = response.StatusCode
-		version, responseWatermarks, err := memory.ReadSyncResponseHeaders(response)
-		if err != nil {
-			_ = response.Body.Close()
-			return memory.Snapshot{}, totalBytes, lastStatus, err
-		}
-		nextCursor, more, err := memory.ReadSyncPageResponseHeader(response)
-		if err != nil {
-			_ = response.Body.Close()
-			return memory.Snapshot{}, totalBytes, lastStatus, err
-		}
-		page, bodyBytes, err := decodeMemorySyncResponse(response, maxBytes, version)
-		totalBytes += bodyBytes
-		if err != nil {
-			return memory.Snapshot{}, totalBytes, lastStatus, err
-		}
-		if version == 0 {
-			version = page.SyncVersion
-		}
-		if more && !memory.SupportsSyncPages(version) {
-			return memory.Snapshot{}, totalBytes, lastStatus, fmt.Errorf("peer paginated a memory snapshot without protocol version 2")
-		}
-		if more && len(nextCursor) == 0 {
-			return memory.Snapshot{}, totalBytes, lastStatus, fmt.Errorf("peer returned an empty memory sync page cursor")
-		}
-		result.Experiences = append(result.Experiences, page.Experiences...)
-		result.Facts = append(result.Facts, page.Facts...)
-		result.Performances = append(result.Performances, page.Performances...)
-		result.Dialogues = append(result.Dialogues, page.Dialogues...)
-		if !more {
-			result.SyncVersion = version
-			result.Watermarks = page.Watermarks
-			if result.Watermarks == nil {
-				result.Watermarks = responseWatermarks
-			}
-			return result, totalBytes, lastStatus, nil
-		}
-		if len(responseWatermarks) == 0 {
-			return memory.Snapshot{}, totalBytes, lastStatus, fmt.Errorf("peer omitted memory sync watermarks during pagination")
-		}
-		cursor = nextCursor
-		upper = responseWatermarks
-	}
+func fetchMemorySyncSnapshotWithContext(ctx context.Context, client memorysync.Client, endpoint string, watermarks map[string]uint64, maxBytes int64) (memory.Snapshot, int64, int, error) {
+	return (memorysync.Transfer{MaxBytes: maxBytes, RemoteName: "peer"}).Fetch(ctx, client, endpoint, watermarks)
 }
 
 func marshalMemorySnapshotPages(snapshot memory.Snapshot, maxBytes int64, wrap func(memory.Snapshot) ([]byte, error)) ([][]byte, error) {
-	base := memory.Snapshot{
-		Experiences:  make([]memory.Experience, 0),
-		Facts:        make([]memory.Fact, 0),
-		Performances: make([]memory.Performance, 0),
-		Dialogues:    make([]memory.DialogueRecord, 0),
-		SyncVersion:  snapshot.SyncVersion,
-		Watermarks:   snapshot.Watermarks,
-	}
-	baseJSON, err := json.Marshal(base)
-	if err != nil {
-		return nil, err
-	}
-	wrappedBase, err := wrap(base)
-	if err != nil {
-		return nil, err
-	}
-	envelopeBytes := len(wrappedBase) - len(baseJSON)
-	if envelopeBytes < 0 {
-		return nil, fmt.Errorf("memory snapshot wrapper is smaller than its payload")
-	}
-	pages, err := memory.SplitSnapshot(snapshot, maxBytes, envelopeBytes)
-	if err != nil {
-		return nil, err
-	}
-	bodies := make([][]byte, 0, len(pages))
-	for _, page := range pages {
-		body, err := wrap(page)
-		if err != nil {
-			return nil, err
-		}
-		if int64(len(body)) > maxBytes {
-			return nil, fmt.Errorf("memory snapshot page exceeds the %d-byte sync limit", maxBytes)
-		}
-		bodies = append(bodies, body)
-	}
-	return bodies, nil
+	return memorysync.MarshalPages(snapshot, maxBytes, wrap)
 }
 
-func postMemorySnapshotPages(client memorySyncHTTPClient, endpoint string, bodies [][]byte, watermarks map[string]uint64, peerVersion int) (int64, error) {
+func postMemorySnapshotPages(client memorysync.Client, endpoint string, bodies [][]byte, watermarks map[string]uint64, peerVersion int) (int64, error) {
 	return postMemorySnapshotPagesWithContext(context.Background(), client, endpoint, bodies, watermarks, peerVersion)
 }
 
-func postMemorySnapshotPagesWithContext(ctx context.Context, client memorySyncHTTPClient, endpoint string, bodies [][]byte, watermarks map[string]uint64, peerVersion int) (int64, error) {
-	var totalBytes int64
-	for _, body := range bodies {
-		body, compressed, err := memory.EncodeSyncBody(body, peerVersion, true)
-		if err != nil {
-			return totalBytes, err
-		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-		if err != nil {
-			return totalBytes, err
-		}
-		request.Header.Set("Content-Type", "application/json")
-		if compressed {
-			request.Header.Set("Content-Encoding", "gzip")
-		}
-		if err := memory.SetSyncRequestHeaders(request, watermarks); err != nil {
-			return totalBytes, err
-		}
-		response, err := client.Do(request)
-		if err != nil {
-			return totalBytes, err
-		}
-		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-			_ = response.Body.Close()
-			return totalBytes, fmt.Errorf("peer returned %s: %s", response.Status, strings.TrimSpace(string(message)))
-		}
-		_, copyErr := io.Copy(io.Discard, response.Body)
-		closeErr := response.Body.Close()
-		totalBytes += int64(len(body))
-		if copyErr != nil {
-			return totalBytes, copyErr
-		}
-		if closeErr != nil {
-			return totalBytes, closeErr
-		}
-	}
-	return totalBytes, nil
-}
-
-func decodeMemorySyncResponse(resp *http.Response, maxBytes int64, version int) (memory.Snapshot, int64, error) {
-	defer closeutil.Discard(resp.Body)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return memory.Snapshot{}, int64(len(body)), fmt.Errorf("peer returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
-	}
-	if resp.StatusCode == http.StatusNoContent {
-		if !memory.SupportsEmptySync(version) {
-			return memory.Snapshot{}, 0, fmt.Errorf("peer returned an empty sync response without protocol version %d", memory.SyncCompressionProtocolVersion)
-		}
-		return memory.Snapshot{
-			Experiences:  []memory.Experience{},
-			Facts:        []memory.Fact{},
-			Performances: []memory.Performance{},
-			Dialogues:    []memory.DialogueRecord{},
-		}, 0, nil
-	}
-	body, err := memory.DecodeSyncBody(resp.Body, resp.Header.Get("Content-Encoding"), version, maxBytes)
-	if err != nil {
-		return memory.Snapshot{}, 0, err
-	}
-	var snapshot memory.Snapshot
-	if err := json.Unmarshal(body, &snapshot); err != nil {
-		return memory.Snapshot{}, int64(len(body)), err
-	}
-	return snapshot, int64(len(body)), nil
+func postMemorySnapshotPagesWithContext(ctx context.Context, client memorysync.Client, endpoint string, bodies [][]byte, watermarks map[string]uint64, peerVersion int) (int64, error) {
+	return (memorysync.Transfer{MaxBytes: maxMemorySyncBodyBytes, RemoteName: "peer"}).Dispatch(ctx, client, endpoint, bodies, watermarks, peerVersion)
 }
 
 func memorySyncRecordCount(snapshot memory.Snapshot) int {

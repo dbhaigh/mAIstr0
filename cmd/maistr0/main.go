@@ -25,6 +25,7 @@ import (
 	"github.com/maistr0/maistr0/internal/logging"
 	"github.com/maistr0/maistr0/internal/nodeagent"
 	"github.com/maistr0/maistr0/internal/orchestrator"
+	"github.com/maistr0/maistr0/internal/selfupdate"
 	buildversion "github.com/maistr0/maistr0/internal/version"
 )
 
@@ -86,6 +87,13 @@ func runStartup(opts *startupOptions) {
 		opts.orchestratorAddr = election.PeerAddr
 	}
 	opts.role = election.role
+
+	// The upgrade-request channel must exist before role startup: the agent
+	// upgrade gate and the central-update queue both send through it, and a
+	// nil channel would silently reject every upgrade request.
+	if opts.upgradeRequests == nil {
+		opts.upgradeRequests = make(chan selfupdate.UpgradeRequest, 1)
+	}
 
 	rc := &runtimeConfig{opts: opts, runCtx: runCtx, stopRuntime: stopRuntime, hostControl: opts.hostControlAddr}
 
