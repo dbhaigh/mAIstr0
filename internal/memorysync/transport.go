@@ -1,26 +1,24 @@
-// Package memorysync owns the wire transport for cluster memory exchange:
+// Package memorysync owns the wire transport for cluster sync exchanges:
 // cursor-paged snapshot pulls, multi-page pushes, and page/body decoding.
 //
 // The node-agent previously hand-rolled its own page loop against the same
 // protocol shapes the task-sync transport already implements (watermark
 // headers, optional gzip bodies, X-mAIstr0-Sync-Cursor pagination, 204 empty
-// responses). This package keeps one implementation so a transport fix lands
-// in every memory-exchange path at once.
+// responses). This package keeps one implementation — Exchange below — so a
+// transport fix lands in every sync path at once. Transfer adapts Exchange
+// to the memory.Snapshot record shape; task-history transports reuse the
+// same Exchange with their own record adapters.
 //
-// The memory.Snapshot record merge (MergeSnapshotFrom) is deliberately not
-// duplicated here: callers keep their own store-merge semantics.
+// Store-merge semantics (memory.Snapshot merging, task merge/replace rules)
+// are deliberately not duplicated here: callers keep them.
 package memorysync
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
-	"strings"
 
-	"github.com/maistr0/maistr0/internal/closeutil"
 	"github.com/maistr0/maistr0/internal/memory"
 )
 
@@ -38,6 +36,10 @@ type Transfer struct {
 	RemoteName string
 }
 
+func (transfer Transfer) exchange() Exchange {
+	return Exchange{MaxBytes: transfer.MaxBytes, RemoteName: transfer.RemoteName, Kind: "memory snapshot"}
+}
+
 // Fetch pulls the peer's full snapshot page by page. It returns the merged
 // snapshot, the total body bytes read across pages, the peer's HTTP status
 // from the first page (or 204 when the peer skipped the sync entirely), and
@@ -48,74 +50,38 @@ func (transfer Transfer) Fetch(
 	endpoint string,
 	watermarks map[string]uint64,
 ) (memory.Snapshot, int64, int, error) {
-	result := emptySnapshot()
-	var cursor, upper map[string]uint64
-	var totalBytes int64
-	var lastStatus int
-	for {
-		if err := ctx.Err(); err != nil {
-			return memory.Snapshot{}, totalBytes, lastStatus, err
-		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return memory.Snapshot{}, totalBytes, lastStatus, err
-		}
-		if err := memory.SetSyncRequestHeaders(request, watermarks); err != nil {
-			return memory.Snapshot{}, totalBytes, lastStatus, err
-		}
-		memory.SetSyncCompressionRequestHeader(request)
-		if cursor != nil {
-			if err := memory.SetSyncPageRequestHeaders(request, cursor, upper); err != nil {
-				return memory.Snapshot{}, totalBytes, lastStatus, err
+	result, err := transfer.exchange().FetchPages(ctx, client, endpoint, watermarks, FetchOptions[memory.Snapshot]{
+		DecodePage: func(body []byte) (memory.Snapshot, error) {
+			var snapshot memory.Snapshot
+			err := json.Unmarshal(body, &snapshot)
+			return snapshot, err
+		},
+		Merge: func(acc, page memory.Snapshot) memory.Snapshot {
+			acc.Experiences = append(acc.Experiences, page.Experiences...)
+			acc.Facts = append(acc.Facts, page.Facts...)
+			acc.Performances = append(acc.Performances, page.Performances...)
+			acc.Dialogues = append(acc.Dialogues, page.Dialogues...)
+			return acc
+		},
+		VersionOf: func(page memory.Snapshot) int { return page.SyncVersion },
+		FinalWatermarks: func(page memory.Snapshot, responseWatermarks map[string]uint64) map[string]uint64 {
+			if page.Watermarks != nil {
+				return page.Watermarks
 			}
-		}
-		response, err := client.Do(request)
-		if err != nil {
-			return memory.Snapshot{}, totalBytes, lastStatus, err
-		}
-		lastStatus = response.StatusCode
-		version, responseWatermarks, err := memory.ReadSyncResponseHeaders(response)
-		if err != nil {
-			_ = response.Body.Close()
-			return memory.Snapshot{}, totalBytes, lastStatus, err
-		}
-		nextCursor, more, err := memory.ReadSyncPageResponseHeader(response)
-		if err != nil {
-			_ = response.Body.Close()
-			return memory.Snapshot{}, totalBytes, lastStatus, err
-		}
-		page, bodyBytes, err := decodeResponse(response, transfer.MaxBytes, version)
-		totalBytes += bodyBytes
-		if err != nil {
-			return memory.Snapshot{}, totalBytes, lastStatus, err
-		}
-		if version == 0 {
-			version = page.SyncVersion
-		}
-		if more && !memory.SupportsSyncPages(version) {
-			return memory.Snapshot{}, totalBytes, lastStatus, fmt.Errorf("%s paginated a memory snapshot without protocol version 2", transfer.remoteName())
-		}
-		if more && len(nextCursor) == 0 {
-			return memory.Snapshot{}, totalBytes, lastStatus, fmt.Errorf("%s returned an empty memory sync page cursor", transfer.remoteName())
-		}
-		result.Experiences = append(result.Experiences, page.Experiences...)
-		result.Facts = append(result.Facts, page.Facts...)
-		result.Performances = append(result.Performances, page.Performances...)
-		result.Dialogues = append(result.Dialogues, page.Dialogues...)
-		if !more {
-			result.SyncVersion = version
-			result.Watermarks = page.Watermarks
-			if result.Watermarks == nil {
-				result.Watermarks = responseWatermarks
-			}
-			return result, totalBytes, lastStatus, nil
-		}
-		if len(responseWatermarks) == 0 {
-			return memory.Snapshot{}, totalBytes, lastStatus, fmt.Errorf("%s omitted memory sync watermarks during pagination", transfer.remoteName())
-		}
-		cursor = nextCursor
-		upper = responseWatermarks
+			return responseWatermarks
+		},
+	})
+	if err != nil {
+		return memory.Snapshot{}, result.TotalBytes, result.LastStatus, err
 	}
+	merged := emptySnapshot()
+	merged.Experiences = append(merged.Experiences, result.Records.Experiences...)
+	merged.Facts = append(merged.Facts, result.Records.Facts...)
+	merged.Performances = append(merged.Performances, result.Records.Performances...)
+	merged.Dialogues = append(merged.Dialogues, result.Records.Dialogues...)
+	merged.SyncVersion = result.Version
+	merged.Watermarks = result.Watermarks
+	return merged, result.TotalBytes, result.LastStatus, nil
 }
 
 // Dispatch pushes pre-encoded snapshot pages one request per body, charging
@@ -129,46 +95,7 @@ func (transfer Transfer) Dispatch(
 	watermarks map[string]uint64,
 	peerVersion int,
 ) (int64, error) {
-	var totalBytes int64
-	for _, body := range bodies {
-		if err := ctx.Err(); err != nil {
-			return totalBytes, err
-		}
-		body, compressed, err := memory.EncodeSyncBody(body, peerVersion, true)
-		if err != nil {
-			return totalBytes, err
-		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-		if err != nil {
-			return totalBytes, err
-		}
-		request.Header.Set("Content-Type", "application/json")
-		if compressed {
-			request.Header.Set("Content-Encoding", "gzip")
-		}
-		if err := memory.SetSyncRequestHeaders(request, watermarks); err != nil {
-			return totalBytes, err
-		}
-		response, err := client.Do(request)
-		if err != nil {
-			return totalBytes, err
-		}
-		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-			_ = response.Body.Close()
-			return totalBytes, fmt.Errorf("%s returned %s: %s", transfer.remoteName(), response.Status, strings.TrimSpace(string(message)))
-		}
-		_, copyErr := io.Copy(io.Discard, response.Body)
-		closeErr := response.Body.Close()
-		totalBytes += int64(len(body))
-		if copyErr != nil {
-			return totalBytes, copyErr
-		}
-		if closeErr != nil {
-			return totalBytes, closeErr
-		}
-	}
-	return totalBytes, nil
+	return transfer.exchange().DispatchBodies(ctx, client, endpoint, bodies, watermarks, peerVersion)
 }
 
 // MarshalPages splits a snapshot into wire bodies no larger than maxBytes,
@@ -228,29 +155,6 @@ func RecordCount(snapshot memory.Snapshot) int {
 	return len(snapshot.Experiences) + len(snapshot.Facts) + len(snapshot.Performances) + len(snapshot.Dialogues)
 }
 
-func decodeResponse(resp *http.Response, maxBytes int64, version int) (memory.Snapshot, int64, error) {
-	defer closeutil.Discard(resp.Body)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return memory.Snapshot{}, int64(len(body)), fmt.Errorf("peer returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
-	}
-	if resp.StatusCode == http.StatusNoContent {
-		if !memory.SupportsEmptySync(version) {
-			return memory.Snapshot{}, 0, fmt.Errorf("peer returned an empty sync response without protocol version %d", memory.SyncCompressionProtocolVersion)
-		}
-		return emptySnapshot(), 0, nil
-	}
-	body, err := memory.DecodeSyncBody(resp.Body, resp.Header.Get("Content-Encoding"), version, maxBytes)
-	if err != nil {
-		return memory.Snapshot{}, 0, err
-	}
-	var snapshot memory.Snapshot
-	if err := json.Unmarshal(body, &snapshot); err != nil {
-		return memory.Snapshot{}, int64(len(body)), err
-	}
-	return snapshot, int64(len(body)), nil
-}
-
 func emptySnapshot() memory.Snapshot {
 	return memory.Snapshot{
 		Experiences:  make([]memory.Experience, 0),
@@ -258,11 +162,4 @@ func emptySnapshot() memory.Snapshot {
 		Performances: make([]memory.Performance, 0),
 		Dialogues:    make([]memory.DialogueRecord, 0),
 	}
-}
-
-func (transfer Transfer) remoteName() string {
-	if transfer.RemoteName == "" {
-		return "remote"
-	}
-	return transfer.RemoteName
 }

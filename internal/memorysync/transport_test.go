@@ -175,8 +175,11 @@ func TestFetchEmptyCursorIsRejected(t *testing.T) {
 	client := &fakeClient{responses: []*http.Response{response}}
 	transfer := Transfer{MaxBytes: 1 << 20, RemoteName: "peer"}
 	_, _, _, err := transfer.Fetch(context.Background(), client, "https://peer.example/memory/sync", nil)
-	if err == nil || !strings.Contains(err.Error(), "empty memory sync page cursor") {
+	if !strings.Contains(err.Error(), "empty memory snapshot page cursor") {
 		t.Fatalf("expected empty-cursor error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "peer returned") {
+		t.Fatalf("expected peer attribution in error, got %v", err)
 	}
 }
 
