@@ -1,24 +1,21 @@
 package tasksync
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"strings"
 	"time"
 
-	"github.com/maistr0/maistr0/internal/closeutil"
 	"github.com/maistr0/maistr0/internal/memory"
+	"github.com/maistr0/maistr0/internal/memorysync"
 	"github.com/maistr0/maistr0/internal/taskmgr"
 )
 
-type Client interface {
-	Do(*http.Request) (*http.Response, error)
-}
+// Client is the HTTP surface the task transport needs; it is an alias of
+// memorysync.Client so callers share one HTTP client abstraction.
+type Client = memorysync.Client
 
 type Snapshot struct {
 	Version    int
@@ -48,6 +45,15 @@ type Transfer struct {
 	RemoteName string
 }
 
+// exchange adapts the shared record-agnostic sync protocol to task history.
+func (transfer Transfer) exchange() memorysync.Exchange {
+	return memorysync.Exchange{
+		MaxBytes:   transfer.MaxBytes,
+		RemoteName: transfer.RemoteName,
+		Kind:       "task history",
+	}
+}
+
 func ParseSnapshotRequest(r *http.Request) (SnapshotRequest, error) {
 	request := SnapshotRequest{HadCursor: r.Header.Get(memory.SyncPageCursorHeader) != ""}
 	version, watermarks, err := memory.ReadSyncRequestHeaders(r)
@@ -68,56 +74,33 @@ func ParseSnapshotRequest(r *http.Request) (SnapshotRequest, error) {
 	return request, nil
 }
 
+// Fetch pulls the peer's task history page by page through the shared sync
+// Exchange. It returns the accumulated tasks, the negotiated protocol
+// version and watermarks, and any transport error.
 func (transfer Transfer) Fetch(
 	ctx context.Context,
 	client Client,
 	endpoint string,
 	requestWatermarks map[string]uint64,
 ) ([]*taskmgr.Task, Snapshot, error) {
-	tasks := make([]*taskmgr.Task, 0)
-	var cursor, upper map[string]uint64
-	var snapshot Snapshot
-	for {
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return nil, Snapshot{}, err
-		}
-		if err := memory.SetSyncRequestHeaders(request, requestWatermarks); err != nil {
-			return nil, Snapshot{}, err
-		}
-		memory.SetSyncCompressionRequestHeader(request)
-		if cursor != nil {
-			if err := memory.SetSyncPageRequestHeaders(request, cursor, upper); err != nil {
-				return nil, Snapshot{}, err
-			}
-		}
-		response, err := client.Do(request)
-		if err != nil {
-			return nil, Snapshot{}, err
-		}
-		page, version, watermarks, nextCursor, more, err := transfer.decodeResponse(response)
-		if err != nil {
-			return nil, Snapshot{}, err
-		}
-		if more && !memory.SupportsSyncPages(version) {
-			return nil, Snapshot{}, fmt.Errorf("%s paginated task history without protocol version 2", transfer.remoteName())
-		}
-		if more && len(nextCursor) == 0 {
-			return nil, Snapshot{}, fmt.Errorf("%s returned an empty task sync page cursor", transfer.remoteName())
-		}
-		if more && len(watermarks) == 0 {
-			return nil, Snapshot{}, fmt.Errorf("%s omitted task sync watermarks during pagination", transfer.remoteName())
-		}
-		tasks = append(tasks, page...)
-		snapshot = Snapshot{Version: version, Watermarks: watermarks}
-		if !more {
-			return tasks, snapshot, nil
-		}
-		cursor = nextCursor
-		upper = watermarks
+	result, err := transfer.exchange().FetchPages(ctx, client, endpoint, requestWatermarks, memorysync.FetchOptions[[]*taskmgr.Task]{
+		DecodePage: func(body []byte) ([]*taskmgr.Task, error) {
+			var tasks []*taskmgr.Task
+			err := json.Unmarshal(body, &tasks)
+			return tasks, err
+		},
+		Merge: func(acc, page []*taskmgr.Task) []*taskmgr.Task {
+			return append(acc, page...)
+		},
+	})
+	if err != nil {
+		return nil, Snapshot{}, err
 	}
+	return result.Records, Snapshot{Version: result.Version, Watermarks: result.Watermarks}, nil
 }
 
+// Dispatch splits tasks into wire-sized pages and pushes them through the
+// shared sync Exchange, one request per body.
 func (transfer Transfer) Dispatch(
 	ctx context.Context,
 	client Client,
@@ -133,6 +116,7 @@ func (transfer Transfer) Dispatch(
 	if err != nil {
 		return err
 	}
+	bodies := make([][]byte, 0, len(pages))
 	for _, page := range pages {
 		body, err := json.Marshal(page)
 		if err != nil {
@@ -141,40 +125,10 @@ func (transfer Transfer) Dispatch(
 		if int64(len(body)) > transfer.MaxBytes {
 			return fmt.Errorf("task history page exceeds the %d-byte sync limit", transfer.MaxBytes)
 		}
-		body, compressed, err := memory.EncodeSyncBody(body, peerVersion, true)
-		if err != nil {
-			return err
-		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-		if err != nil {
-			return err
-		}
-		request.Header.Set("Content-Type", "application/json")
-		if compressed {
-			request.Header.Set("Content-Encoding", "gzip")
-		}
-		if err := memory.SetSyncRequestHeaders(request, watermarks); err != nil {
-			return err
-		}
-		response, err := client.Do(request)
-		if err != nil {
-			return err
-		}
-		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-			_ = response.Body.Close()
-			return fmt.Errorf("%s returned %s: %s", transfer.remoteName(), response.Status, strings.TrimSpace(string(message)))
-		}
-		_, copyErr := io.Copy(io.Discard, response.Body)
-		closeErr := response.Body.Close()
-		if copyErr != nil {
-			return copyErr
-		}
-		if closeErr != nil {
-			return closeErr
-		}
+		bodies = append(bodies, body)
 	}
-	return nil
+	_, err = transfer.exchange().DispatchBodies(ctx, client, endpoint, bodies, watermarks, peerVersion)
+	return err
 }
 
 func (transfer Transfer) ServeSnapshot(
@@ -241,49 +195,4 @@ func (transfer Transfer) ServeSnapshotRequest(
 	}
 	_, err := memory.WriteSyncJSON(w, http.StatusOK, tasks, version, memory.AcceptsSyncCompression(r))
 	return err
-}
-
-func (transfer Transfer) decodeResponse(
-	response *http.Response,
-) ([]*taskmgr.Task, int, map[string]uint64, map[string]uint64, bool, error) {
-	defer closeutil.Discard(response.Body)
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		return nil, 0, nil, nil, false, fmt.Errorf(
-			"%s returned %s: %s", transfer.remoteName(), response.Status, strings.TrimSpace(string(body)),
-		)
-	}
-	version, watermarks, err := memory.ReadSyncResponseHeaders(response)
-	if err != nil {
-		return nil, 0, nil, nil, false, fmt.Errorf("read task sync response headers: %w", err)
-	}
-	cursor, more, err := memory.ReadSyncPageResponseHeader(response)
-	if err != nil {
-		return nil, 0, nil, nil, false, fmt.Errorf("read task sync page header: %w", err)
-	}
-	if response.StatusCode == http.StatusNoContent {
-		if !memory.SupportsEmptySync(version) {
-			return nil, 0, nil, nil, false, fmt.Errorf(
-				"%s returned an empty task response without protocol version %d",
-				transfer.remoteName(), memory.SyncCompressionProtocolVersion,
-			)
-		}
-		return []*taskmgr.Task{}, version, watermarks, cursor, false, nil
-	}
-	body, err := memory.DecodeSyncBody(response.Body, response.Header.Get("Content-Encoding"), version, transfer.MaxBytes)
-	if err != nil {
-		return nil, 0, nil, nil, false, err
-	}
-	var tasks []*taskmgr.Task
-	if err := json.Unmarshal(body, &tasks); err != nil {
-		return nil, 0, nil, nil, false, err
-	}
-	return tasks, version, watermarks, cursor, more, nil
-}
-
-func (transfer Transfer) remoteName() string {
-	if transfer.RemoteName == "" {
-		return "remote"
-	}
-	return transfer.RemoteName
 }
