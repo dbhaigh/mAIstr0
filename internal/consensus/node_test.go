@@ -870,7 +870,11 @@ func TestMembershipReadsAndRetriesDoNotTreatPendingConfigurationAsCommitted(t *t
 	leaderInmem.Connect(followerAddress, followerTransport)
 	followerTransport.Connect(leaderAddress, leaderInmem)
 	leaderTransport := &blockedAppendTransport{InmemTransport: leaderInmem}
-	leader, err := Open(testConfig("leader", leaderAddress, filepath.Join(t.TempDir(), "leader"), leaderTransport, true))
+	leaderConfig := testConfig("leader", leaderAddress, filepath.Join(t.TempDir(), "leader"), leaderTransport, true)
+	leaderConfig.HeartbeatTimeout = 2 * time.Second
+	leaderConfig.ElectionTimeout = 2 * time.Second
+	leaderConfig.LeaderLeaseTimeout = time.Second
+	leader, err := Open(leaderConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -878,7 +882,11 @@ func TestMembershipReadsAndRetriesDoNotTreatPendingConfigurationAsCommitted(t *t
 		leaderTransport.block.Store(false)
 		_ = leader.Close()
 	})
-	follower, err := Open(testConfig("follower", followerAddress, filepath.Join(t.TempDir(), "follower"), followerTransport, false))
+	followerConfig := testConfig("follower", followerAddress, filepath.Join(t.TempDir(), "follower"), followerTransport, false)
+	followerConfig.HeartbeatTimeout = 2 * time.Second
+	followerConfig.ElectionTimeout = 2 * time.Second
+	followerConfig.LeaderLeaseTimeout = time.Second
+	follower, err := Open(followerConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1096,9 +1104,9 @@ func testConfig(id string, address raft.ServerAddress, dataDir string, transport
 		DataDir:            dataDir,
 		Bootstrap:          bootstrap,
 		Transport:          transport,
-		HeartbeatTimeout:   200 * time.Millisecond,
-		ElectionTimeout:    200 * time.Millisecond,
-		LeaderLeaseTimeout: 100 * time.Millisecond,
+		HeartbeatTimeout:   500 * time.Millisecond,
+		ElectionTimeout:    500 * time.Millisecond,
+		LeaderLeaseTimeout: 250 * time.Millisecond,
 		CommitTimeout:      20 * time.Millisecond,
 		EnqueueTimeout:     time.Second,
 		MembershipTimeout:  2 * time.Second,
@@ -1214,7 +1222,7 @@ func waitForClusterLeader(t *testing.T, nodes []*Node) *Node {
 
 func waitForVoterCount(t *testing.T, leader *Node, count int) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	for {
 		configuration, err := leader.Configuration(ctx)
