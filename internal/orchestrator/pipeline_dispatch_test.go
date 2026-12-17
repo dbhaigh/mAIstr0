@@ -169,7 +169,7 @@ func TestPipelineReshardEndpointRecomputesAndLoadsStages(t *testing.T) {
 	if initialResponse.Code != http.StatusOK {
 		t.Fatalf("initial pipeline request returned %d: %s", initialResponse.Code, initialResponse.Body.String())
 	}
-	oldPlan, exists := srv.pipelinePlans.get(model.LogicalID)
+	oldPlan, exists := srv.pipeline.plans.get(model.LogicalID)
 	if !exists {
 		t.Fatal("initial pipeline request did not persist a plan")
 	}
@@ -223,7 +223,7 @@ func TestPipelineAutomaticReplanUnloadsOldStagesBeforeReload(t *testing.T) {
 	if initialResponse.Code != http.StatusOK {
 		t.Fatalf("initial pipeline request returned %d: %s", initialResponse.Code, initialResponse.Body.String())
 	}
-	oldPlan, exists := srv.pipelinePlans.get(model.LogicalID)
+	oldPlan, exists := srv.pipeline.plans.get(model.LogicalID)
 	if !exists || oldPlan.Stages[1].NodeID != "stage-1" {
 		t.Fatalf("initial plan = %+v, want stage-1 as final stage", oldPlan)
 	}
@@ -240,7 +240,7 @@ func TestPipelineAutomaticReplanUnloadsOldStagesBeforeReload(t *testing.T) {
 	if replannedResponse.Code != http.StatusOK {
 		t.Fatalf("automatically replanned request returned %d: %s", replannedResponse.Code, replannedResponse.Body.String())
 	}
-	newPlan, exists := srv.pipelinePlans.get(model.LogicalID)
+	newPlan, exists := srv.pipeline.plans.get(model.LogicalID)
 	if !exists || newPlan.PlanVersion != oldPlan.PlanVersion+1 ||
 		newPlan.Stages[0].NodeID != "stage-0" || newPlan.Stages[1].NodeID != "stage-2" {
 		t.Fatalf("automatic replacement plan = %+v, want stage-0/stage-2 with incremented version", newPlan)
@@ -298,7 +298,7 @@ func TestShardedOpenAIStageFailureReturnsGatewayErrorAndReleasesCapacity(t *test
 			t.Fatalf("failed pipeline leaked capacity on %s: %d", nodeID, active)
 		}
 	}
-	if _, exists := srv.pipelinePlans.get(model.LogicalID); exists {
+	if _, exists := srv.pipeline.plans.get(model.LogicalID); exists {
 		t.Fatal("failed pipeline plan remained cached")
 	}
 }

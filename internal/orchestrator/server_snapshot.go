@@ -216,7 +216,7 @@ func (s *Server) dashboardPipelinePlans(nodes []cluster.NodeStatus) []dashboardP
 			Status:  "not_placed",
 			Stages:  []dashboardPipelineStage{},
 		}
-		plan, exists := s.pipelinePlans.get(logicalID)
+		plan, exists := s.pipeline.plans.get(logicalID)
 		if !exists {
 			pipelines = append(pipelines, pipeline)
 			continue
@@ -251,8 +251,8 @@ func (s *Server) dashboardPipelinePlans(nodes []cluster.NodeStatus) []dashboardP
 				logicalID: logicalID, stageIndex: i, nodeID: spec.NodeID,
 				startLayer: spec.StartLayer, endLayer: spec.EndLayer,
 			}
-			if s.pipelineMetrics != nil {
-				metric := s.pipelineMetrics.snapshot(metricKey)
+			if s.pipeline.metrics != nil {
+				metric := s.pipeline.metrics.snapshot(metricKey)
 				stage.Active = metric.active
 				if stage.Capacity > 0 {
 					utilization := float64(stage.Active) / float64(stage.Capacity) * 100

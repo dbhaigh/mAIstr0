@@ -52,15 +52,15 @@ func (s *Server) pipelineForModel(
 	model config.ShardedModelConfig,
 ) (config.PipelinePlan, []resolvedPipelineStage, error) {
 	for {
-		unlock := s.pipelineLocker.lock(model.LogicalID)
-		cached, hasCached := s.pipelinePlans.get(model.LogicalID)
+		unlock := s.pipeline.locker.lock(model.LogicalID)
+		cached, hasCached := s.pipeline.plans.get(model.LogicalID)
 		previousPlan, hadPreviousPlan := cached, hasCached
 		nodes := s.dispatcher.schedulerNodes()
 		if hasCached && cached.Model == model {
 			if stages, err := resolvePipelineStages(cached, nodes); err == nil {
 				if cached.CoordinatorEpoch != s.orchestratorEpoch {
 					cached.CoordinatorEpoch = s.orchestratorEpoch
-					if err := s.pipelinePlans.set(cached); err != nil {
+					if err := s.pipeline.plans.set(cached); err != nil {
 						unlock()
 						return config.PipelinePlan{}, nil, fmt.Errorf("%w: persist current epoch: %v", errPipelinePlanPersistence, err)
 					}
@@ -74,14 +74,14 @@ func (s *Server) pipelineForModel(
 		var releaseRequests func()
 		if hasCached {
 			var err error
-			releaseRequests, err = s.pipelineRequests.beginReshard(ctx, model.LogicalID)
+			releaseRequests, err = s.pipeline.requests.beginReshard(ctx, model.LogicalID)
 			if err != nil {
 				return config.PipelinePlan{}, nil, err
 			}
 		}
 
-		unlock = s.pipelineLocker.lock(model.LogicalID)
-		cached, hasCached = s.pipelinePlans.get(model.LogicalID)
+		unlock = s.pipeline.locker.lock(model.LogicalID)
+		cached, hasCached = s.pipeline.plans.get(model.LogicalID)
 		if !hasCached && hadPreviousPlan {
 			cached, hasCached = previousPlan, true
 		}
@@ -90,7 +90,7 @@ func (s *Server) pipelineForModel(
 			if stages, err := resolvePipelineStages(cached, nodes); err == nil {
 				if cached.CoordinatorEpoch != s.orchestratorEpoch {
 					cached.CoordinatorEpoch = s.orchestratorEpoch
-					if err := s.pipelinePlans.set(cached); err != nil {
+					if err := s.pipeline.plans.set(cached); err != nil {
 						unlock()
 						if releaseRequests != nil {
 							releaseRequests()
@@ -137,9 +137,9 @@ func (s *Server) pipelineForModel(
 				}
 				return config.PipelinePlan{}, nil, err
 			}
-			unlock = s.pipelineLocker.lock(model.LogicalID)
+			unlock = s.pipeline.locker.lock(model.LogicalID)
 		}
-		if err := s.pipelinePlans.set(plan); err != nil {
+		if err := s.pipeline.plans.set(plan); err != nil {
 			unlock()
 			if releaseRequests != nil {
 				releaseRequests()
@@ -158,15 +158,15 @@ func (s *Server) reshardPipeline(
 	ctx context.Context,
 	model config.ShardedModelConfig,
 ) (config.PipelinePlan, error) {
-	releaseRequests, err := s.pipelineRequests.beginReshard(ctx, model.LogicalID)
+	releaseRequests, err := s.pipeline.requests.beginReshard(ctx, model.LogicalID)
 	if err != nil {
 		return config.PipelinePlan{}, err
 	}
 	defer releaseRequests()
 
-	unlock := s.pipelineLocker.lock(model.LogicalID)
+	unlock := s.pipeline.locker.lock(model.LogicalID)
 	nodes := s.dispatcher.schedulerNodes()
-	previous, hadPrevious := s.pipelinePlans.get(model.LogicalID)
+	previous, hadPrevious := s.pipeline.plans.get(model.LogicalID)
 	plan, err := scheduler.PlacePipeline(model, nodes, s.orchestratorEpoch)
 	if err != nil {
 		unlock()
@@ -218,7 +218,7 @@ func (s *Server) reshardPipeline(
 			return config.PipelinePlan{}, fmt.Errorf("load pipeline stage on node %s: %w", stage.nodeID, err)
 		}
 	}
-	if err := s.pipelinePlans.set(plan); err != nil {
+	if err := s.pipeline.plans.set(plan); err != nil {
 		return config.PipelinePlan{}, fmt.Errorf("%w: %v", errPipelinePlanPersistence, err)
 	}
 	return plan, nil
@@ -337,11 +337,11 @@ func (s *Server) runShardedPipeline(
 		if _, _, err := s.pipelineForModel(ctx, model); err != nil {
 			return "", err
 		}
-		release, err := s.pipelineRequests.begin(ctx, model.LogicalID)
+		release, err := s.pipeline.requests.begin(ctx, model.LogicalID)
 		if err != nil {
 			return "", err
 		}
-		plan, exists := s.pipelinePlans.get(model.LogicalID)
+		plan, exists := s.pipeline.plans.get(model.LogicalID)
 		if exists {
 			stages, err = resolvePipelineStages(plan, s.dispatcher.schedulerNodes())
 		}
@@ -448,7 +448,7 @@ func (s *Server) runShardedPipeline(
 			logicalID: model.LogicalID, stageIndex: i, nodeID: stage.nodeID,
 			startLayer: stage.spec.StartLayer, endLayer: stage.spec.EndLayer,
 		}
-		finishMetrics := s.pipelineMetrics.begin(metricKey)
+		finishMetrics := s.pipeline.metrics.begin(metricKey)
 		stageOutput, activationTransferLatency, err := s.nodeClient.prefillPipelineStage(
 			ctx, stage.nodeID, stage.address, request,
 		)
@@ -513,7 +513,7 @@ func (s *Server) runShardedPipeline(
 				logicalID: model.LogicalID, stageIndex: i, nodeID: stage.nodeID,
 				startLayer: stage.spec.StartLayer, endLayer: stage.spec.EndLayer,
 			}
-			finishMetrics := s.pipelineMetrics.begin(metricKey)
+			finishMetrics := s.pipeline.metrics.begin(metricKey)
 			stageOutput, transferLatency, err := s.nodeClient.decodePipelineStage(
 				ctx, stage.nodeID, stage.address, request,
 			)
@@ -547,7 +547,7 @@ func newPipelineRequestID() (string, error) {
 }
 
 func (s *Server) invalidatePipelinePlan(logicalID string, cause error) {
-	if err := s.pipelinePlans.remove(logicalID); err != nil {
+	if err := s.pipeline.plans.remove(logicalID); err != nil {
 		logging.Errorf("orchestrator", "orchestrator: remove failed pipeline plan %s after %v: %v", logicalID, cause, err)
 	}
 }

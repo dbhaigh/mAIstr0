@@ -55,10 +55,7 @@ type Server struct {
 	nodeClient        *nodeClient
 	dispatcher        *dispatcherComponent
 	shardedModels     map[string]config.ShardedModelConfig
-	pipelinePlans     *pipelinePlanStore
-	pipelineLocker    *pipelinePlanLocker
-	pipelineMetrics   *pipelineStageMetrics
-	pipelineRequests  *pipelineRequestGate
+	pipeline          *pipelineComponent
 	planner           *taskPlanner
 	election          *electionComponent
 	events            *hub.Hub
@@ -443,10 +440,12 @@ func newWithMemoryHarnessAndConcurrency(
 		nodeClient:        nodeClient,
 		dispatcher:        dispatcher,
 		shardedModels:     make(map[string]config.ShardedModelConfig, len(shardedModels)),
-		pipelinePlans:     pipelinePlans,
-		pipelineLocker:    newPipelinePlanLocker(),
-		pipelineMetrics:   newPipelineStageMetrics(),
-		pipelineRequests:  newPipelineRequestGate(),
+		pipeline: newPipelineComponent(
+			pipelinePlans,
+			newPipelinePlanLocker(),
+			newPipelineStageMetrics(),
+			newPipelineRequestGate(),
+		),
 		planner:           planner,
 		modelProvisioner:  provisioner,
 		election:          election,
