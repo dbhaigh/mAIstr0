@@ -4,6 +4,9 @@
 
 - Raised the required Go toolchain to 1.27.5 for standard-library advisories
   GO-2026-7037, GO-2026-7038, GO-2026-7049, GO-2026-7051, and GO-2026-7052.
+- Fixed Claude Code, Codex CLI, Gemini CLI, and OpenCode runs intermittently
+  reporting "external process failed" under load after the process had
+  succeeded, when stdin was closed on exit before the input writer finished.
 
 ## 0.1.1.27 (2026-12-07)
 

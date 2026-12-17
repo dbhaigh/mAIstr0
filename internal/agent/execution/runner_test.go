@@ -373,6 +373,26 @@ func TestRunnerBoundsInputOutputAndRedactsProcessFailures(t *testing.T) {
 	}
 }
 
+// runProcess closes stdin when the child exits, which can precede the input
+// goroutine under load. A completed write must not then report a failure,
+// but a write that could not deliver the request still must.
+func TestWriteProcessInputToleratesStdinClosedAfterExit(t *testing.T) {
+	reader, closed, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close() })
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeProcessInput(closed, nil); err != nil {
+		t.Fatalf("empty request on already-closed stdin = %v, want nil", err)
+	}
+	if err := writeProcessInput(closed, []byte(`{}`)); err == nil {
+		t.Fatal("undelivered request on closed stdin reported success")
+	}
+}
+
 func TestRunnerFailsClosedForMissingExecutable(t *testing.T) {
 	configured := DefaultConfig()
 	configured.Enabled = true

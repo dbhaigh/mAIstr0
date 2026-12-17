@@ -273,6 +273,20 @@ func (r *Runner) Close() error {
 	return r.closeErr
 }
 
+// writeProcessInput writes request to the child's stdin and closes it.
+// runProcess also closes stdin once the child exits, which can happen before
+// this goroutine is scheduled. A completed write followed by a Close that finds
+// stdin already closed has still delivered the whole request and EOF, so only
+// that case is not an error.
+func writeProcessInput(stdin io.WriteCloser, request []byte) error {
+	_, writeErr := io.Copy(stdin, bytes.NewReader(request))
+	closeErr := stdin.Close()
+	if writeErr == nil && errors.Is(closeErr, os.ErrClosed) {
+		closeErr = nil
+	}
+	return errors.Join(writeErr, closeErr)
+}
+
 func terminationError(err error) error {
 	if errors.Is(err, ErrProcessTerminationFailed) {
 		return err
@@ -343,11 +357,7 @@ func (r *Runner) runProcess(ctx context.Context, args []string, request []byte, 
 
 	output := &outputCollector{limit: r.config.MaxOutputBytes, overflow: make(chan struct{})}
 	inputDone := make(chan error, 1)
-	go func() {
-		_, writeErr := io.Copy(stdinWriter, bytes.NewReader(request))
-		closeErr := stdinWriter.Close()
-		inputDone <- errors.Join(writeErr, closeErr)
-	}()
+	go func() { inputDone <- writeProcessInput(stdinWriter, request) }()
 	var readers sync.WaitGroup
 	readers.Add(2)
 	readersDone := make(chan struct{})
