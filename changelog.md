@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Raised the required Go toolchain to 1.27.5 for standard-library advisories
+  GO-2026-7037, GO-2026-7038, GO-2026-7049, GO-2026-7051, and GO-2026-7052.
+
 ## 0.1.1.27 (2026-12-07)
 
 - Bumped the release version to `0.1.1.27`.
