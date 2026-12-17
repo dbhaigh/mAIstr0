@@ -38,6 +38,23 @@ func TestUpgradeRejoinTwoNodeLocalCluster(t *testing.T) {
 	}
 	installedBinary := filepath.Join(installedDir, "maistr0"+extension)
 	sourceBinary := filepath.Join(sourceDir, "maistr0"+extension)
+	t.Cleanup(func() {
+		if runtime.GOOS != "windows" {
+			return
+		}
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			err := os.Remove(installedBinary)
+			if err == nil || os.IsNotExist(err) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Errorf("wait for upgraded executable to exit: %v", err)
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	})
 	// Build with the caller's Go environment. Redirecting HOME first would put
 	// a read-only module cache inside the test directory, which TempDir cleanup
 	// cannot remove on Unix.
