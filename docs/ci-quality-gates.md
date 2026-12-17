@@ -102,9 +102,11 @@ Missing acceptance manifests fail upload rather than becoming proof of success.
 ## Timing and allocation regression policy
 
 The approved [policy](../build/benchmark-gate.json) fixes baseline commit
-`3a8864a2c281340745bd89794ba242785297df45`. Updating that SHA, workloads,
-toolchain or thresholds requires reviewed requalification, not automatic
-replacement by the latest successful or failing run.
+`b82e43e430027572901bdf9bd359b21e5e5f6741`, the Go 1.27.5 toolchain bump.
+This revision reports the snapshot fixture's 100 nodes and 50 tasks after
+resetting the benchmark timer, matching the current workload. Updating the
+SHA, workloads, toolchain or thresholds requires reviewed requalification,
+not automatic replacement by the latest successful or failing run.
 
 The [scheduled workflow](../.github/workflows/benchmarks.yml) uses a single
 Ubuntu 24.04 amd64 runner for each comparison, not cross-run hardware timings.
@@ -134,11 +136,11 @@ synthetic diagnostic, not a real-model latency gate. The policy is deliberately
 insensitive to microsecond-level hosted-runner fluctuations and does not claim
 that within-run pairing eliminates every environmental effect.
 
-Local end-to-end exercise of the actual approved baseline and candidate passed:
-12 benchmark cases, six rounds per side. This validates the runner/gate on one
-Linux host, not future hosted-runner stability. Injected regression, noise,
-missing-case/metric, malformed-output, fixture-drift and below-floor tests
-exercise both failing and inconclusive outcomes.
+The [2026-12-17 Go 1.27.5 qualification](https://github.com/dbhaigh/mAIstr0/actions/runs/50110889140)
+compared the baseline with candidate `dc09c90` on Ubuntu 24.04 amd64. Across
+six rounds per side, all 12 cases passed both allocation checks. Six timings
+passed and six were below the timing floor. The workloads and thresholds were
+unchanged. The separate synthetic routing matrix also completed successfully.
 
 ## Local validation record
 
@@ -200,19 +202,14 @@ nothing blocked the merges. The causes, all now fixed in the working tree:
   link checker existed but was not a CI step; it is now part of **Shared
   quality checks**.
 
-**Still required, by the repository owner:**
+**Follow-up:**
 
 1. Protect `main` and require **Required CI**, as described under
    [Required PR checks](#required-pr-checks). This is the control that would
    have stopped the failures above from merging.
-2. Re-approve the benchmark baseline. The scheduled gate exits `inconclusive` because
-   the baseline commit and current code report the `BenchmarkBuildSnapshot`
-   fixture size differently, and it also refuses to compare across the Go
-   1.27.3 to 1.27.4 change. Commit
-   the toolchain change first, then set `baseline_commit` in
-   [benchmark-gate.json](../build/benchmark-gate.json) to a reviewed commit
-   that already uses Go 1.27.4, in a second commit. The baseline is
-   deliberately not updated automatically.
+2. The old Go 1.27.3 baseline became inconclusive when the snapshot fixture
+   reporting and toolchain changed. See the [Go 1.27.5 baseline](#timing-and-allocation-regression-policy)
+   for its replacement. The baseline is deliberately not updated automatically.
 
 To keep this from recurring, [development](./development.md#build-and-test)
 documents `build/ci-local.ps1` and `build/ci-local.sh`, which run these gates
@@ -248,7 +245,8 @@ Full tests and package checks remain the commands in
 For the paired performance gate on Linux:
 
 ```sh
-git worktree add --detach /tmp/maistr0-baseline 3a8864a2c281340745bd89794ba242785297df45
+baseline="$(node -p 'require("./build/benchmark-gate.json").baseline_commit')"
+git worktree add --detach /tmp/maistr0-baseline "$baseline"
 node build/benchmark-gate.mjs build/benchmark-gate.json /tmp/maistr0-baseline "$PWD" /tmp/maistr0-new-comparison
 git worktree remove /tmp/maistr0-baseline
 ```

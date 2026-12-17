@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "baseline_commit": "3a8864a2c281340745bd89794ba242785297df45",
+  "baseline_commit": "b82e43e430027572901bdf9bd359b21e5e5f6741",
   "gomaxprocs": 2,
   "rounds": 6,
   "benchtime": "200ms",
