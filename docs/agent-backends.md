@@ -528,8 +528,10 @@ during server shutdown.
 
 On Unix-like supported systems, the runner starts a process group and kills
 that group with `SIGKILL`; descendants that deliberately leave the group may
-survive. On Windows, it assigns the process to a Job Object configured to kill
-members when the job closes; startup fails if assignment is unavailable.
+survive. On macOS, a group containing only exited processes awaiting reaping
+does not count as a failed shutdown. On Windows, it assigns the process to a
+Job Object configured to kill members when the job closes; startup fails if
+assignment is unavailable.
 Other platforms reject enabled execution rather than claim descendant
 termination. These mechanisms manage ordinary child trees; they are not
 security isolation and cannot guarantee control over deliberately detached

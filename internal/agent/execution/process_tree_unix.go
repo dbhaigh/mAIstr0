@@ -24,7 +24,7 @@ func startProcessTree(command *exec.Cmd) (processTree, error) {
 }
 
 func (tree *unixProcessTree) Kill() error {
-	err := syscall.Kill(-tree.pid, syscall.SIGKILL)
+	err := signalProcessGroup(tree.pid, syscall.SIGKILL)
 	if errors.Is(err, syscall.ESRCH) {
 		return nil
 	}
@@ -37,7 +37,7 @@ func (tree *unixProcessTree) Close() error {
 	}
 	deadline := time.Now().Add(processTreeTerminationWait)
 	for {
-		err := syscall.Kill(-tree.pid, 0)
+		err := signalProcessGroup(tree.pid, 0)
 		if errors.Is(err, syscall.ESRCH) {
 			return nil
 		}

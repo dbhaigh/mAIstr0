@@ -79,9 +79,10 @@ To uninstall the LaunchAgent and executable while retaining configuration and
 data, run `bash packaging/launchd/uninstall.sh` from the extracted archive.
 The menu-bar `.app` ZIP is separate; move it into a user-writable `~/Applications`
 folder if you want executable updates to replace its image. Packages are
-unsigned and not notarized, so macOS Gatekeeper may require explicit approval
-the first time the app is opened. Control-click the app in Finder, choose
-**Open**, and confirm the warning to launch it.
+unsigned and not notarized, so Gatekeeper may block the first launch. If you
+trust the download, try opening the app in Finder, then go to **System
+Settings > Privacy & Security**, choose **Open Anyway**, and confirm.
+See [Apple's Gatekeeper guidance](https://support.apple.com/en-us/102445).
 
 ## Windows Service
 

@@ -21,11 +21,10 @@ Download and extract the matching archive from
 Linux releases include amd64 and arm64 archives. Windows amd64 releases include
 a ZIP and a self-extracting `.exe` package. macOS releases include Apple
 Silicon and Intel builds, a menu-bar app ZIP, and a command-line archive. The
-app is currently unsigned and unnotarized; macOS will show a Gatekeeper warning
-on first launch. Control-click the app, choose **Open**, and confirm if you
-trust this download. See the
+app is currently unsigned and unnotarized; Gatekeeper may block the first
+launch. Only approve the app if you trust the download. See the
 [macOS installation guide](./docs/node-service-controller.md#macos-launchagent)
-for the optional background service.
+for first-launch approval and the optional background service.
 
 On the first machine, start automatic election. If no active orchestrator is
 visible on the LAN, this instance becomes the orchestrator and starts its

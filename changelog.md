@@ -7,6 +7,11 @@
 - Fixed Claude Code, Codex CLI, Gemini CLI, and OpenCode runs intermittently
   reporting "external process failed" under load after the process had
   succeeded, when stdin was closed on exit before the input writer finished.
+- Fixed false process-tree termination errors on macOS when cancelled agent
+  runs or stopped agent services left only processes that were already exiting
+  or awaiting reaping.
+- Updated macOS first-launch instructions for the current Gatekeeper approval
+  flow.
 - Raised the per-package `go test` timeout in CI and `build/ci-local.*` from
   120 to 300 seconds; hosted Windows runners take up to about 105 seconds for
   the bbolt-heavy packages.
