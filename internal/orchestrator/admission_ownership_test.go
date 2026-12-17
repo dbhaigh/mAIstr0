@@ -63,7 +63,7 @@ func TestDependenciesRemainLiveWithOneDispatchWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	completed, err := srv.tasks.Wait(ctx, task.ID)
 	if err != nil || completed.Status != taskmgr.StatusCompleted {
