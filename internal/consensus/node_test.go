@@ -1174,9 +1174,13 @@ func TestPeerIDForAddressResolvesPendingPeersBeforeCommit(t *testing.T) {
 	}
 }
 
+// Leader waits allow about 30 rounds at the 500 ms test election timeout;
+// hosted Windows runners need several rounds after membership changes.
+const testLeaderWait = 15 * time.Second
+
 func waitForNodeLeader(t *testing.T, node *Node) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testLeaderWait)
 	defer cancel()
 	for {
 		if node.IsLeader() {
@@ -1198,7 +1202,7 @@ func waitForNodeLeader(t *testing.T, node *Node) {
 
 func waitForClusterLeader(t *testing.T, nodes []*Node) *Node {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testLeaderWait)
 	defer cancel()
 	for {
 		for _, node := range nodes {
