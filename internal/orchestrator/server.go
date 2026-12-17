@@ -436,10 +436,10 @@ func newWithMemoryHarnessAndConcurrency(
 	syncer := newSyncerComponent(reg, tasks, nodeClient.sync, store, election.isElectedOrchestrator)
 	syncer.maxBytes = syncMaxBytes
 	srv := &Server{
-		registry:          reg,
-		nodeClient:        nodeClient,
-		dispatcher:        dispatcher,
-		shardedModels:     make(map[string]config.ShardedModelConfig, len(shardedModels)),
+		registry:      reg,
+		nodeClient:    nodeClient,
+		dispatcher:    dispatcher,
+		shardedModels: make(map[string]config.ShardedModelConfig, len(shardedModels)),
 		pipeline: newPipelineComponent(
 			pipelinePlans,
 			newPipelinePlanLocker(),
@@ -460,7 +460,6 @@ func newWithMemoryHarnessAndConcurrency(
 		mode:              mode,
 		syncMaxBytes:      syncMaxBytes,
 		syncTimeout:       syncTimeout,
-
 	}
 	syncer.runRecovery = srv.background.Go
 	for _, model := range shardedModels {

@@ -59,9 +59,9 @@ type routerAPI interface {
 
 func newRouterComponent() *routerComponent {
 	return &routerComponent{
-		events: newRouterEventLog(200),
-		breakers: newRouterCircuitBreakers(),
-		clients: newRouterClientLimiter(0, 0),
+		events:      newRouterEventLog(200),
+		breakers:    newRouterCircuitBreakers(),
+		clients:     newRouterClientLimiter(0, 0),
 		ttfbTimeout: time.Duration(config.DefaultRouterTTFBTimeoutSeconds) * time.Second,
 		idleTimeout: time.Duration(config.DefaultRouterIdleStreamTimeoutSeconds) * time.Second,
 	}
