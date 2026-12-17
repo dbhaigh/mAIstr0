@@ -24,6 +24,13 @@ func TestExecutionProcessHelper(t *testing.T) {
 	processHelperOutput = os.Stdout
 	os.Stdout = os.Stderr
 	switch action {
+	case "echo", "barrier":
+	default:
+		// Read the request like a real CLI so the runner's input write cannot
+		// race this helper's exit and mask the result under test.
+		_, _ = io.Copy(io.Discard, os.Stdin)
+	}
+	switch action {
 	case "echo":
 		_, _ = io.Copy(processHelperOutput, os.Stdin)
 	case "args":
