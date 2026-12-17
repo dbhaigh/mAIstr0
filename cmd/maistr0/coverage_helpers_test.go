@@ -34,7 +34,11 @@ func TestApplicationLogPathUsesConfiguredConfigDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("applicationLogPath: %v", err)
 	}
-	want := filepath.Join(dir, "maistr0", "maistr0.log")
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatalf("os.UserConfigDir: %v", err)
+	}
+	want := filepath.Join(configDir, "maistr0", "maistr0.log")
 	if path != want {
 		t.Fatalf("applicationLogPath = %q, want %q", path, want)
 	}
@@ -56,7 +60,11 @@ func TestConfigureLoggingCreatesAndUsesDailyFile(t *testing.T) {
 		logging.ConfigureSlog(os.Stderr, io.Discard)
 	})
 
-	want := filepath.Join(dir, "maistr0", "maistr0.log")
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatalf("os.UserConfigDir: %v", err)
+	}
+	want := filepath.Join(configDir, "maistr0", "maistr0.log")
 	if path != want {
 		t.Fatalf("configureLogging path = %q, want %q", path, want)
 	}
