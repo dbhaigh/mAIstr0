@@ -7,6 +7,9 @@
 - Fixed Claude Code, Codex CLI, Gemini CLI, and OpenCode runs intermittently
   reporting "external process failed" under load after the process had
   succeeded, when stdin was closed on exit before the input writer finished.
+- Raised the per-package `go test` timeout in CI and `build/ci-local.*` from
+  120 to 300 seconds; hosted Windows runners take up to about 105 seconds for
+  the bbolt-heavy packages.
 
 ## 0.1.1.27 (2026-12-07)
 

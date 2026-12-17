@@ -104,8 +104,8 @@ try {
 }
 
 Step "Fast tests (windows)"
-Invoke-Native go @("test", "-short", "-count=1", "-timeout=120s", "./...")
-Invoke-Native go @("test", "-short", "-shuffle=on", "-count=1", "-timeout=120s", "./...")
+Invoke-Native go @("test", "-short", "-count=1", "-timeout=300s", "./...")
+Invoke-Native go @("test", "-short", "-shuffle=on", "-count=1", "-timeout=300s", "./...")
 
 if ($Wsl) {
 	Step "Build, vet, and fast tests (linux, WSL)"
@@ -118,7 +118,7 @@ if ($Wsl) {
 	$linux = 'go_path="${2#path=}"; case "$go_path" in "~/"*) go_path="$HOME/${go_path#"~/"}" ;; esac; ' +
 		'if [ -n "$go_path" ]; then PATH="$go_path:$PATH"; fi; ' +
 		'cd "$(wslpath -a "$1")" && go version && go build ./... && go vet ./... && ' +
-		'go test -short -count=1 -timeout=120s ./...'
+		'go test -short -count=1 -timeout=300s ./...'
 	Invoke-Native wsl.exe @("-e", "bash", "-lc", $linux, "ci-local", $root, "path=$WslGoPath")
 }
 

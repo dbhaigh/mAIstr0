@@ -49,8 +49,11 @@ and reusable release call:
   require explicit human review in the [PR checklist](../.github/PULL_REQUEST_TEMPLATE.md).
   There is no approved legal SPDX allowlist, so CI does not claim legal approval.
 - **Test and build (ubuntu-latest/windows-latest/macos-latest)**: `go build ./...`,
-  `go vet ./...`, `go test -short -count=1 -timeout=120s ./...`, and
-  `go test -short -shuffle=on -count=1 -timeout=120s ./...`.
+  `go vet ./...`, `go test -short -count=1 -timeout=300s ./...`, and
+  `go test -short -shuffle=on -count=1 -timeout=300s ./...`. The per-package
+  timeout was 120 seconds until hosted Windows runners, where bbolt disk syncs
+  are slow, took 75–105 seconds for `internal/memory`, `internal/orchestrator`,
+  and `internal/consensus` and occasionally exceeded it.
 - **Fuzz smoke (one job per target)**: each Go fuzz target covering the
   untrusted sync, compatibility-stream, and fingerprint parsing surfaces runs
   for 30 seconds with `-fuzztime`, seeded from committed contract fixtures and
@@ -224,8 +227,8 @@ repository root:
 ```sh
 go build ./...
 go vet ./...
-go test -short -count=1 -timeout=120s ./...
-go test -short -shuffle=on -count=1 -timeout=120s ./...
+go test -short -count=1 -timeout=300s ./...
+go test -short -shuffle=on -count=1 -timeout=300s ./...
 go generate ./contracts ./internal/scheduler
 node --test web/app_test.js build/benchmark-gate.test.mjs build/workflow-policy.test.mjs
 go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run --timeout=5m
