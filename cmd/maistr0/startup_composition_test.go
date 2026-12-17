@@ -70,7 +70,7 @@ func TestQueueCentralSelfUpdateRejectsWhenQueueFull(t *testing.T) {
 func TestQueueCentralSelfUpdateForwardsAndWaitsForCompletion(t *testing.T) {
 	opts := startupOptions{upgradeRequests: make(chan selfupdate.UpgradeRequest, 1)}
 	queue := queueCentralSelfUpdate(&opts)
-	done := make(chan error, 1)
+	done := make(chan struct{})
 	go func() {
 		request := <-opts.upgradeRequests
 		request.Completion <- nil

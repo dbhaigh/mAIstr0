@@ -26,7 +26,7 @@ import (
 func TestMain(m *testing.M) {
 	for _, arg := range os.Args[1:] {
 		if arg == "-version" {
-			fmt.Fprintln(os.Stdout, "maistr0 "+version.String())
+			_, _ = fmt.Fprintln(os.Stdout, "maistr0 "+version.String())
 			os.Exit(0)
 		}
 	}
@@ -183,7 +183,7 @@ func TestRunNodeFailingAgentExitsOne(t *testing.T) {
 	if err != nil {
 		fatal("reserve failing listen address: ", err)
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	agent, err := nodeagent.New(nodeFixtureConfig(t, listener.Addr().String()))
 	if err != nil {
 		fatal("build failing node fixture: ", err)
@@ -216,7 +216,7 @@ func TestRunOrchestratorFailingServerExitsOne(t *testing.T) {
 	if err != nil {
 		fatal("reserve failing listen address: ", err)
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	cfg := config.DefaultOrchestratorConfig()
 	cfg.Mode = config.OrchestratorModeMinimal
 	cfg.ListenAddr = listener.Addr().String()
