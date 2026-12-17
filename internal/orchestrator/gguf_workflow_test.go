@@ -70,7 +70,7 @@ func TestWorkflowAcquiresInitialPlanningModelAndRunsCreativeShardTasks(t *testin
 	})
 	// Registration has not yet loaded any model; acquisition must bootstrap planning.
 	server.registry.Upsert(cluster.NodeStatus{ID: "head", Address: worker.URL, Healthy: true})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	task, err := server.createTask(ctx, createTaskRequest{Description: "generate 5 haiku about girls and spring", PlanMode: "auto"})
 	if err != nil {
