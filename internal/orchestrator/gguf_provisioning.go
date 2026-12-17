@@ -288,11 +288,11 @@ func (p *autoModelProvisioner) planGGUF(
 	request := CreateShardGroupRequest{
 		Mode: shard.ModeLlamaCPPRPC, PinnedNodes: pinnedNodes, allowHeadlessPlanning: true,
 	}
-	candidates, _, err := p.shards.candidates(ctx, request)
+	candidates, _, err := p.shards.Candidates(ctx, request)
 	if err != nil {
 		return shard.ShardPlan{}, fmt.Errorf("collect compatible managed workers: %w", err)
 	}
-	plan, err := p.shards.planner(model, candidates, shard.Policy{
+	plan, err := p.shards.Plan(model, candidates, shard.Policy{
 		Mode: shard.ModeLlamaCPPRPC, SafetyMarginMB: managedShardSafetyMarginMB,
 	})
 	if err != nil {

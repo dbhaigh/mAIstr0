@@ -130,6 +130,32 @@ func (m *ShardManager) candidates(
 	return candidates, engineByNode, nil
 }
 
+// Candidates returns the eligible nodes and their managed engine statuses for
+// a shard-group request.
+func (m *ShardManager) Candidates(
+	ctx context.Context,
+	request CreateShardGroupRequest,
+) ([]shard.CandidateNode, map[string]map[string]supervisor.Status, error) {
+	return m.candidates(ctx, request)
+}
+
+// Plan runs the planner configured for this manager.
+func (m *ShardManager) Plan(
+	model shard.ModelProfile,
+	candidates []shard.CandidateNode,
+	policy shard.Policy,
+) (shard.ShardPlan, error) {
+	return m.planner(model, candidates, policy)
+}
+
+// ManagedEngineStatuses lists the managed engine statuses reported by one node.
+func (m *ShardManager) ManagedEngineStatuses(
+	ctx context.Context,
+	address string,
+) ([]supervisor.Status, error) {
+	return m.engines.List(ctx, address)
+}
+
 // reportedVLLMEngines reads a node's managed vLLM model report for model. It
 // returns the engine that reports model, if any, and the engines that report
 // a different one.

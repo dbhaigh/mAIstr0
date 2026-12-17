@@ -45,19 +45,8 @@ func (s *Server) UpdateIdle() bool {
 	if s.tasks.ActiveCount() != 0 {
 		return false
 	}
-	if s.shards != nil {
-		s.shards.mu.RLock()
-		defer s.shards.mu.RUnlock()
-		for id, group := range s.shards.groups {
-			if s.shards.operations[id] || (group.State != ShardGroupStopped && group.State != ShardGroupFailed) {
-				return false
-			}
-			for _, member := range group.Members {
-				if member.Started {
-					return false
-				}
-			}
-		}
+	if s.shards != nil && !s.shards.IsIdle() {
+		return false
 	}
 	return true
 }

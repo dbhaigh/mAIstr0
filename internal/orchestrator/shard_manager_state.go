@@ -13,6 +13,24 @@ import (
 	"github.com/maistr0/maistr0/internal/shard"
 )
 
+// IsIdle reports whether no shard group or shard operation prevents an
+// executable update.
+func (m *ShardManager) IsIdle() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for id, group := range m.groups {
+		if m.operations[id] || (group.State != ShardGroupStopped && group.State != ShardGroupFailed) {
+			return false
+		}
+		for _, member := range group.Members {
+			if member.Started {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // AcquireRequest reserves the single in-flight request slot for a ready group.
 // The returned release function is safe to call more than once.
 //

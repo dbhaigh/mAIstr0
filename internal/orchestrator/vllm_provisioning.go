@@ -104,7 +104,7 @@ func (p *autoModelProvisioner) provisionLocalVLLM(ctx context.Context, model str
 		if holder.node.ActiveTasks > 0 || inGroup[holder.node.ID] {
 			continue
 		}
-		statuses, err := p.shards.engines.List(ctx, holder.node.Address)
+		statuses, err := p.shards.ManagedEngineStatuses(ctx, holder.node.Address)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", holder.node.ID, err))
 			continue
@@ -201,13 +201,13 @@ func (p *autoModelProvisioner) provisionLocalVLLM(ctx context.Context, model str
 // planVLLM plans model across nodeIDs only, with the shard manager's own
 // candidate rules and planner, without creating a group.
 func (p *autoModelProvisioner) planVLLM(ctx context.Context, model shard.ModelProfile, nodeIDs []string) (shard.ShardPlan, error) {
-	candidates, _, err := p.shards.candidates(ctx, CreateShardGroupRequest{
+	candidates, _, err := p.shards.Candidates(ctx, CreateShardGroupRequest{
 		Model: model, Mode: shard.ModeVLLMMP, candidateNodeIDs: nodeIDs,
 	})
 	if err != nil {
 		return shard.ShardPlan{}, err
 	}
-	plan, err := p.shards.planner(model, candidates, shard.Policy{
+	plan, err := p.shards.Plan(model, candidates, shard.Policy{
 		Mode: shard.ModeVLLMMP, SafetyMarginMB: managedShardSafetyMarginMB,
 	})
 	if err != nil {
