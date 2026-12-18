@@ -3,6 +3,8 @@ package orchestrator
 import (
 	"errors"
 	"net/http"
+
+	"github.com/maistr0/maistr0/internal/pipeline"
 )
 
 func (s *Server) handlePipelineReshard(w http.ResponseWriter, r *http.Request) {
@@ -11,10 +13,10 @@ func (s *Server) handlePipelineReshard(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	plan, err := s.reshardPipeline(r.Context(), model)
+	plan, err := s.pipeline.Reshard(r.Context(), model)
 	if err != nil {
-		status := pipelineHTTPStatus(err)
-		if errors.Is(err, errPipelinePlanPersistence) {
+		status := pipeline.HTTPStatus(err)
+		if errors.Is(err, pipeline.ErrPlanPersistence) {
 			status = http.StatusInternalServerError
 		}
 		http.Error(w, err.Error(), status)

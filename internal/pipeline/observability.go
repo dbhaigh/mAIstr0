@@ -1,4 +1,4 @@
-package orchestrator
+package pipeline
 
 import (
 	"context"
@@ -6,62 +6,70 @@ import (
 	"time"
 )
 
-type pipelineStageMetricKey struct {
-	logicalID  string
-	stageIndex int
-	nodeID     string
-	startLayer int
-	endLayer   int
+// StageMetricKey identifies one stage of one pipeline plan for transfer
+// metrics.
+type StageMetricKey struct {
+	LogicalID  string
+	StageIndex int
+	NodeID     string
+	StartLayer int
+	EndLayer   int
 }
 
-type pipelineStageMetric struct {
-	active            int
-	hasActivation     bool
-	activationBytes   int
-	activationLatency time.Duration
-	lastForwardAt     time.Time
+// StageMetric is a point-in-time sample of one pipeline stage's in-flight
+// requests and most recent successful activation transfer.
+type StageMetric struct {
+	Active            int
+	HasActivation     bool
+	ActivationBytes   int
+	ActivationLatency time.Duration
+	LastForwardAt     time.Time
 }
 
+// pipelineStageMetrics owns the per-stage samples; mu protects metrics and is
+// a leaf lock.
 type pipelineStageMetrics struct {
 	mu      sync.RWMutex
-	metrics map[pipelineStageMetricKey]pipelineStageMetric
+	metrics map[StageMetricKey]StageMetric
 }
 
 func newPipelineStageMetrics() *pipelineStageMetrics {
-	return &pipelineStageMetrics{metrics: make(map[pipelineStageMetricKey]pipelineStageMetric)}
+	return &pipelineStageMetrics{metrics: make(map[StageMetricKey]StageMetric)}
 }
 
-func (metrics *pipelineStageMetrics) begin(key pipelineStageMetricKey) func(int, time.Duration, bool) {
+func (metrics *pipelineStageMetrics) begin(key StageMetricKey) func(int, time.Duration, bool) {
 	metrics.mu.Lock()
 	sample := metrics.metrics[key]
-	sample.active++
+	sample.Active++
 	metrics.metrics[key] = sample
 	metrics.mu.Unlock()
 
 	return func(activationBytes int, activationLatency time.Duration, succeeded bool) {
 		metrics.mu.Lock()
 		sample := metrics.metrics[key]
-		if sample.active > 0 {
-			sample.active--
+		if sample.Active > 0 {
+			sample.Active--
 		}
 		if succeeded && activationBytes > 0 {
-			sample.hasActivation = true
-			sample.activationBytes = activationBytes
-			sample.activationLatency = activationLatency
+			sample.HasActivation = true
+			sample.ActivationBytes = activationBytes
+			sample.ActivationLatency = activationLatency
 		}
-		sample.lastForwardAt = time.Now()
+		sample.LastForwardAt = time.Now()
 		metrics.metrics[key] = sample
 		metrics.mu.Unlock()
 	}
 }
 
-func (metrics *pipelineStageMetrics) snapshot(key pipelineStageMetricKey) pipelineStageMetric {
+func (metrics *pipelineStageMetrics) snapshot(key StageMetricKey) StageMetric {
 	metrics.mu.RLock()
 	sample := metrics.metrics[key]
 	metrics.mu.RUnlock()
 	return sample
 }
 
+// pipelinePlanLocker serializes plan changes per logical model. mu protects
+// only the locks map and is released before a per-model lock is taken.
 type pipelinePlanLocker struct {
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -90,6 +98,9 @@ type pipelineRequestState struct {
 	changed    chan struct{}
 }
 
+// pipelineRequestGate admits inference requests and resharding exclusively
+// per logical model. Gate mu protects only the states map and is released
+// before a state's mu, which protects active, resharding, and changed.
 type pipelineRequestGate struct {
 	mu     sync.Mutex
 	states map[string]*pipelineRequestState

@@ -1,13 +1,23 @@
-package orchestrator
+// Package pipeline coordinates sharded-model pipeline inference for the
+// orchestrator: it places and persists per-model stage plans, admits requests
+// exclusively against resharding, reserves cross-node capacity through a host
+// port, drives the node-agent stage load/open/prefill/decode protocol, and
+// records per-stage transfer metrics. HTTP routing, request validation, and
+// response shaping stay in the orchestrator.
+//
+// Lock order: request admission (the per-model request gate) may be held
+// while taking a per-model plan lock, never the reverse. A plan lock is
+// released before capacity waits and stage-node calls but is held across plan
+// persistence. Within the plan store, persistMu precedes mu; the metrics,
+// locker-map, gate-map, and request-state mutexes are leaves.
+package pipeline
 
 import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/maistr0/maistr0/internal/logging"
 	"net/http"
 	"strings"
 	"time"
@@ -15,6 +25,7 @@ import (
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/config"
 	"github.com/maistr0/maistr0/internal/engine"
+	"github.com/maistr0/maistr0/internal/logging"
 	"github.com/maistr0/maistr0/internal/scheduler"
 	"github.com/maistr0/maistr0/internal/workpool"
 )
@@ -31,38 +42,89 @@ const (
 	maxPipelinePlanStartAttempts = 3
 )
 
-var errPipelinePlanPersistence = errors.New("pipeline plan persistence failed")
+var (
+	// ErrPlanPersistence reports that a pipeline plan could not be saved.
+	ErrPlanPersistence = errors.New("pipeline plan persistence failed")
+	// ErrNodeUnavailable reports that a planned stage node is no longer
+	// healthy or reachable at its planned address.
+	ErrNodeUnavailable = errors.New("pipeline node is no longer available")
+)
 
-func (s *Server) shardedModel(logicalID string) (config.ShardedModelConfig, bool) {
-	model, ok := s.shardedModels[strings.TrimSpace(logicalID)]
-	return model, ok
+// Host is the narrow port the coordinator uses to reach orchestrator state.
+type Host interface {
+	// SchedulerNodes returns the current node snapshot used for placement.
+	SchedulerNodes() []cluster.NodeStatus
+	// PipelineCapacity returns the cross-node capacity reserver, or false
+	// when the dispatcher's capacity gate cannot reserve pipelines.
+	PipelineCapacity() (CapacityReserver, bool)
 }
 
-func (s *Server) shardedSourceModel(sourceModelID string) (config.ShardedModelConfig, bool) {
-	for _, model := range s.shardedModels {
-		if strings.EqualFold(sourceModelID, model.SourceModelID) {
-			return model, true
-		}
+// CapacityReserver atomically reserves dispatch capacity on every stage node.
+type CapacityReserver interface {
+	// ReservePipeline blocks until every target has capacity, ctx ends, or a
+	// target becomes unavailable.
+	ReservePipeline(ctx context.Context, targets []workpool.CapacityTarget) (Reservation, error)
+}
+
+// Reservation is held capacity for one pipeline request or reshard.
+type Reservation interface {
+	// Release returns the held capacity; repeated calls are safe.
+	Release()
+}
+
+// Coordinator owns pipeline plan storage, per-model plan locking, request
+// admission, and per-stage transfer metrics, and executes pipeline requests
+// and reshards against stage nodes.
+type Coordinator struct {
+	host     Host
+	stages   *stageClient
+	epoch    string
+	plans    *PlanStore
+	locker   *pipelinePlanLocker
+	metrics  *pipelineStageMetrics
+	requests *pipelineRequestGate
+}
+
+// New returns a coordinator that persists plans in plans, stamps them with
+// the coordinator epoch, and sends stage requests through dispatcher.
+func New(host Host, dispatcher Dispatcher, plans *PlanStore, epoch string) *Coordinator {
+	return &Coordinator{
+		host:     host,
+		stages:   &stageClient{Dispatcher: dispatcher},
+		epoch:    epoch,
+		plans:    plans,
+		locker:   newPipelinePlanLocker(),
+		metrics:  newPipelineStageMetrics(),
+		requests: newPipelineRequestGate(),
 	}
-	return config.ShardedModelConfig{}, false
 }
 
-func (s *Server) pipelineForModel(
+// Plan returns a copy of the current plan for logicalID, if one is placed.
+func (c *Coordinator) Plan(logicalID string) (config.PipelinePlan, bool) {
+	return c.plans.Get(logicalID)
+}
+
+// StageMetric returns the current transfer sample for one plan stage.
+func (c *Coordinator) StageMetric(key StageMetricKey) StageMetric {
+	return c.metrics.snapshot(key)
+}
+
+func (c *Coordinator) pipelineForModel(
 	ctx context.Context,
 	model config.ShardedModelConfig,
 ) (config.PipelinePlan, []resolvedPipelineStage, error) {
 	for {
-		unlock := s.pipeline.locker.lock(model.LogicalID)
-		cached, hasCached := s.pipeline.plans.get(model.LogicalID)
+		unlock := c.locker.lock(model.LogicalID)
+		cached, hasCached := c.plans.Get(model.LogicalID)
 		previousPlan, hadPreviousPlan := cached, hasCached
-		nodes := s.dispatcher.schedulerNodes()
+		nodes := c.host.SchedulerNodes()
 		if hasCached && cached.Model == model {
 			if stages, err := resolvePipelineStages(cached, nodes); err == nil {
-				if cached.CoordinatorEpoch != s.orchestratorEpoch {
-					cached.CoordinatorEpoch = s.orchestratorEpoch
-					if err := s.pipeline.plans.set(cached); err != nil {
+				if cached.CoordinatorEpoch != c.epoch {
+					cached.CoordinatorEpoch = c.epoch
+					if err := c.plans.set(cached); err != nil {
 						unlock()
-						return config.PipelinePlan{}, nil, fmt.Errorf("%w: persist current epoch: %v", errPipelinePlanPersistence, err)
+						return config.PipelinePlan{}, nil, fmt.Errorf("%w: persist current epoch: %v", ErrPlanPersistence, err)
 					}
 				}
 				unlock()
@@ -74,28 +136,28 @@ func (s *Server) pipelineForModel(
 		var releaseRequests func()
 		if hasCached {
 			var err error
-			releaseRequests, err = s.pipeline.requests.beginReshard(ctx, model.LogicalID)
+			releaseRequests, err = c.requests.beginReshard(ctx, model.LogicalID)
 			if err != nil {
 				return config.PipelinePlan{}, nil, err
 			}
 		}
 
-		unlock = s.pipeline.locker.lock(model.LogicalID)
-		cached, hasCached = s.pipeline.plans.get(model.LogicalID)
+		unlock = c.locker.lock(model.LogicalID)
+		cached, hasCached = c.plans.Get(model.LogicalID)
 		if !hasCached && hadPreviousPlan {
 			cached, hasCached = previousPlan, true
 		}
-		nodes = s.dispatcher.schedulerNodes()
+		nodes = c.host.SchedulerNodes()
 		if hasCached && cached.Model == model {
 			if stages, err := resolvePipelineStages(cached, nodes); err == nil {
-				if cached.CoordinatorEpoch != s.orchestratorEpoch {
-					cached.CoordinatorEpoch = s.orchestratorEpoch
-					if err := s.pipeline.plans.set(cached); err != nil {
+				if cached.CoordinatorEpoch != c.epoch {
+					cached.CoordinatorEpoch = c.epoch
+					if err := c.plans.set(cached); err != nil {
 						unlock()
 						if releaseRequests != nil {
 							releaseRequests()
 						}
-						return config.PipelinePlan{}, nil, fmt.Errorf("%w: persist current epoch: %v", errPipelinePlanPersistence, err)
+						return config.PipelinePlan{}, nil, fmt.Errorf("%w: persist current epoch: %v", ErrPlanPersistence, err)
 					}
 				}
 				unlock()
@@ -110,7 +172,7 @@ func (s *Server) pipelineForModel(
 			continue
 		}
 
-		plan, err := scheduler.PlacePipeline(model, nodes, s.orchestratorEpoch)
+		plan, err := scheduler.PlacePipeline(model, nodes, c.epoch)
 		if err != nil {
 			unlock()
 			if releaseRequests != nil {
@@ -127,24 +189,24 @@ func (s *Server) pipelineForModel(
 			if releaseRequests != nil {
 				releaseRequests()
 			}
-			return config.PipelinePlan{}, nil, fmt.Errorf("%w: %v", errPipelineNodeUnavailable, err)
+			return config.PipelinePlan{}, nil, fmt.Errorf("%w: %v", ErrNodeUnavailable, err)
 		}
 		if hasCached {
 			unlock()
-			if err := s.unloadPipelinePlanStages(ctx, cached, nodes); err != nil {
+			if err := c.unloadPipelinePlanStages(ctx, cached, nodes); err != nil {
 				if releaseRequests != nil {
 					releaseRequests()
 				}
 				return config.PipelinePlan{}, nil, err
 			}
-			unlock = s.pipeline.locker.lock(model.LogicalID)
+			unlock = c.locker.lock(model.LogicalID)
 		}
-		if err := s.pipeline.plans.set(plan); err != nil {
+		if err := c.plans.set(plan); err != nil {
 			unlock()
 			if releaseRequests != nil {
 				releaseRequests()
 			}
-			return config.PipelinePlan{}, nil, fmt.Errorf("%w: %v", errPipelinePlanPersistence, err)
+			return config.PipelinePlan{}, nil, fmt.Errorf("%w: %v", ErrPlanPersistence, err)
 		}
 		unlock()
 		if releaseRequests != nil {
@@ -154,20 +216,22 @@ func (s *Server) pipelineForModel(
 	}
 }
 
-func (s *Server) reshardPipeline(
+// Reshard recomputes the plan for model while new requests are held off,
+// unloads the previous stages, loads the new ones, and persists the plan.
+func (c *Coordinator) Reshard(
 	ctx context.Context,
 	model config.ShardedModelConfig,
 ) (config.PipelinePlan, error) {
-	releaseRequests, err := s.pipeline.requests.beginReshard(ctx, model.LogicalID)
+	releaseRequests, err := c.requests.beginReshard(ctx, model.LogicalID)
 	if err != nil {
 		return config.PipelinePlan{}, err
 	}
 	defer releaseRequests()
 
-	unlock := s.pipeline.locker.lock(model.LogicalID)
-	nodes := s.dispatcher.schedulerNodes()
-	previous, hadPrevious := s.pipeline.plans.get(model.LogicalID)
-	plan, err := scheduler.PlacePipeline(model, nodes, s.orchestratorEpoch)
+	unlock := c.locker.lock(model.LogicalID)
+	nodes := c.host.SchedulerNodes()
+	previous, hadPrevious := c.plans.Get(model.LogicalID)
+	plan, err := scheduler.PlacePipeline(model, nodes, c.epoch)
 	if err != nil {
 		unlock()
 		return config.PipelinePlan{}, err
@@ -178,11 +242,11 @@ func (s *Server) reshardPipeline(
 	stages, err := resolvePipelineStages(plan, nodes)
 	if err != nil {
 		unlock()
-		return config.PipelinePlan{}, fmt.Errorf("%w: %v", errPipelineNodeUnavailable, err)
+		return config.PipelinePlan{}, fmt.Errorf("%w: %v", ErrNodeUnavailable, err)
 	}
 	unlock()
 
-	gate, ok := s.dispatcher.capacityGate.(*dispatchCapacityGate)
+	gate, ok := c.host.PipelineCapacity()
 	if !ok {
 		return config.PipelinePlan{}, errors.New("pipeline capacity gate is unavailable")
 	}
@@ -209,17 +273,17 @@ func (s *Server) reshardPipeline(
 	defer reservation.Release()
 
 	if hadPrevious {
-		if err := s.unloadPipelinePlanStages(ctx, previous, nodes); err != nil {
+		if err := c.unloadPipelinePlanStages(ctx, previous, nodes); err != nil {
 			return config.PipelinePlan{}, err
 		}
 	}
 	for _, stage := range stages {
-		if err := s.nodeClient.loadPipelineStage(ctx, stage.nodeID, stage.address, stage.assignment); err != nil {
+		if err := c.stages.loadPipelineStage(ctx, stage.nodeID, stage.address, stage.assignment); err != nil {
 			return config.PipelinePlan{}, fmt.Errorf("load pipeline stage on node %s: %w", stage.nodeID, err)
 		}
 	}
-	if err := s.pipeline.plans.set(plan); err != nil {
-		return config.PipelinePlan{}, fmt.Errorf("%w: %v", errPipelinePlanPersistence, err)
+	if err := c.plans.set(plan); err != nil {
+		return config.PipelinePlan{}, fmt.Errorf("%w: %v", ErrPlanPersistence, err)
 	}
 	return plan, nil
 }
@@ -233,7 +297,7 @@ func findNodeStatus(nodes []cluster.NodeStatus, nodeID string) (cluster.NodeStat
 	return cluster.NodeStatus{}, false
 }
 
-func (s *Server) unloadPipelinePlanStages(
+func (c *Coordinator) unloadPipelinePlanStages(
 	ctx context.Context,
 	plan config.PipelinePlan,
 	nodes []cluster.NodeStatus,
@@ -247,7 +311,7 @@ func (s *Server) unloadPipelinePlanStages(
 			ModelID: plan.Model.SourceModelID, StartLayer: stage.StartLayer,
 			EndLayer: stage.EndLayer, Engine: stage.Engine, IsFinal: i == len(plan.Stages)-1,
 		}
-		if err := s.nodeClient.unloadPipelineStage(ctx, node.ID, node.Address, assignment); err != nil {
+		if err := c.stages.unloadPipelineStage(ctx, node.ID, node.Address, assignment); err != nil {
 			var stageErr *pipelineStageHTTPError
 			if errors.As(err, &stageErr) && strings.HasPrefix(stageErr.status, "404 ") {
 				continue
@@ -274,8 +338,8 @@ func resolvePipelineStages(
 		node, exists := byID[spec.NodeID]
 		if !exists || !node.Healthy || node.Address == "" ||
 			node.MaxLayersItCanHost < spec.EndLayer-spec.StartLayer ||
-			!nodeSupportsShardedModel(node, plan.Model) ||
-			!nodeHasReadyStageEngine(node, spec.Engine, plan.Model.SourceModelID, spec.EndLayer-spec.StartLayer) {
+			!NodeSupportsShardedModel(node, plan.Model) ||
+			!NodeHasReadyStageEngine(node, spec.Engine, plan.Model.SourceModelID, spec.EndLayer-spec.StartLayer) {
 			return nil, fmt.Errorf("pipeline stage node %q is no longer ready", spec.NodeID)
 		}
 		nextAddress := ""
@@ -299,7 +363,9 @@ func resolvePipelineStages(
 	return stages, nil
 }
 
-func nodeSupportsShardedModel(node cluster.NodeStatus, model config.ShardedModelConfig) bool {
+// NodeSupportsShardedModel reports whether node advertises model by source or
+// logical ID.
+func NodeSupportsShardedModel(node cluster.NodeStatus, model config.ShardedModelConfig) bool {
 	for _, candidate := range node.SupportedShardModels {
 		if strings.EqualFold(candidate, model.SourceModelID) ||
 			strings.EqualFold(candidate, model.LogicalID) {
@@ -309,7 +375,9 @@ func nodeSupportsShardedModel(node cluster.NodeStatus, model config.ShardedModel
 	return false
 }
 
-func nodeHasReadyStageEngine(node cluster.NodeStatus, engineName, modelID string, layers int) bool {
+// NodeHasReadyStageEngine reports whether node has a ready engine named
+// engineName that speaks the current stage protocol for modelID and layers.
+func NodeHasReadyStageEngine(node cluster.NodeStatus, engineName, modelID string, layers int) bool {
 	for _, status := range node.Engines {
 		if status.Ready && strings.EqualFold(status.Name, engineName) &&
 			status.PipelineStage != nil &&
@@ -321,7 +389,10 @@ func nodeHasReadyStageEngine(node cluster.NodeStatus, engineName, modelID string
 	return false
 }
 
-func (s *Server) runShardedPipeline(
+// Run executes one prompt through the pipeline for model, placing or
+// replacing the plan as needed, and returns the generated text. onToken, when
+// set, receives each token as it is decoded; its error aborts the request.
+func (c *Coordinator) Run(
 	requestCtx context.Context,
 	model config.ShardedModelConfig,
 	prompt string,
@@ -334,16 +405,16 @@ func (s *Server) runShardedPipeline(
 	var releasePipelineRequest func()
 	var stages []resolvedPipelineStage
 	for attempt := 0; attempt < maxPipelinePlanStartAttempts; attempt++ {
-		if _, _, err := s.pipelineForModel(ctx, model); err != nil {
+		if _, _, err := c.pipelineForModel(ctx, model); err != nil {
 			return "", err
 		}
-		release, err := s.pipeline.requests.begin(ctx, model.LogicalID)
+		release, err := c.requests.begin(ctx, model.LogicalID)
 		if err != nil {
 			return "", err
 		}
-		plan, exists := s.pipeline.plans.get(model.LogicalID)
+		plan, exists := c.plans.Get(model.LogicalID)
 		if exists {
-			stages, err = resolvePipelineStages(plan, s.dispatcher.schedulerNodes())
+			stages, err = resolvePipelineStages(plan, c.host.SchedulerNodes())
 		}
 		if exists && err == nil {
 			releasePipelineRequest = release
@@ -359,7 +430,7 @@ func (s *Server) runShardedPipeline(
 	}
 	defer releasePipelineRequest()
 
-	gate, ok := s.dispatcher.capacityGate.(*dispatchCapacityGate)
+	gate, ok := c.host.PipelineCapacity()
 	if !ok {
 		return "", errors.New("pipeline capacity gate is unavailable")
 	}
@@ -374,9 +445,9 @@ func (s *Server) runShardedPipeline(
 	defer reservation.Release()
 
 	for _, stage := range stages {
-		if err := s.nodeClient.loadPipelineStage(ctx, stage.nodeID, stage.address, stage.assignment); err != nil {
+		if err := c.stages.loadPipelineStage(ctx, stage.nodeID, stage.address, stage.assignment); err != nil {
 			if ctx.Err() == nil {
-				s.invalidatePipelinePlan(model.LogicalID, err)
+				c.invalidatePipelinePlan(model.LogicalID, err)
 			}
 			return "", fmt.Errorf("load pipeline stage on node %s: %w", stage.nodeID, err)
 		}
@@ -392,7 +463,7 @@ func (s *Server) runShardedPipeline(
 		defer cancel()
 		for i := len(opened) - 1; i >= 0; i-- {
 			stage := opened[i]
-			if err := s.nodeClient.closePipelineStageRequest(
+			if err := c.stages.closePipelineStageRequest(
 				closeCtx, stage.nodeID, stage.address, stage.assignment, requestID,
 			); err != nil {
 				logging.Errorf("orchestrator", "orchestrator: close pipeline request %s on node %s failed: %v", requestID, stage.nodeID, err)
@@ -400,11 +471,11 @@ func (s *Server) runShardedPipeline(
 		}
 	}()
 	for _, stage := range stages {
-		if err := s.nodeClient.openPipelineStageRequest(
+		if err := c.stages.openPipelineStageRequest(
 			ctx, stage.nodeID, stage.address, stage.assignment, requestID,
 		); err != nil {
 			closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
-			closeErr := s.nodeClient.closePipelineStageRequest(
+			closeErr := c.stages.closePipelineStageRequest(
 				closeCtx, stage.nodeID, stage.address, stage.assignment, requestID,
 			)
 			closeCancel()
@@ -415,7 +486,7 @@ func (s *Server) runShardedPipeline(
 				}
 			}
 			if ctx.Err() == nil {
-				s.invalidatePipelinePlan(model.LogicalID, err)
+				c.invalidatePipelinePlan(model.LogicalID, err)
 			}
 			return "", fmt.Errorf("open pipeline request on node %s: %w", stage.nodeID, err)
 		}
@@ -444,18 +515,18 @@ func (s *Server) runShardedPipeline(
 				activationBytes = len(activation.Data)
 			}
 		}
-		metricKey := pipelineStageMetricKey{
-			logicalID: model.LogicalID, stageIndex: i, nodeID: stage.nodeID,
-			startLayer: stage.spec.StartLayer, endLayer: stage.spec.EndLayer,
+		metricKey := StageMetricKey{
+			LogicalID: model.LogicalID, StageIndex: i, NodeID: stage.nodeID,
+			StartLayer: stage.spec.StartLayer, EndLayer: stage.spec.EndLayer,
 		}
-		finishMetrics := s.pipeline.metrics.begin(metricKey)
-		stageOutput, activationTransferLatency, err := s.nodeClient.prefillPipelineStage(
+		finishMetrics := c.metrics.begin(metricKey)
+		stageOutput, activationTransferLatency, err := c.stages.prefillPipelineStage(
 			ctx, stage.nodeID, stage.address, request,
 		)
 		finishMetrics(activationBytes, activationTransferLatency, err == nil)
 		if err != nil {
 			if ctx.Err() == nil {
-				s.invalidatePipelinePlan(model.LogicalID, err)
+				c.invalidatePipelinePlan(model.LogicalID, err)
 			}
 			return "", fmt.Errorf("prefill pipeline stage on node %s: %w", stage.nodeID, err)
 		}
@@ -509,18 +580,18 @@ func (s *Server) runShardedPipeline(
 					activationBytes = len(activation.Data)
 				}
 			}
-			metricKey := pipelineStageMetricKey{
-				logicalID: model.LogicalID, stageIndex: i, nodeID: stage.nodeID,
-				startLayer: stage.spec.StartLayer, endLayer: stage.spec.EndLayer,
+			metricKey := StageMetricKey{
+				LogicalID: model.LogicalID, StageIndex: i, NodeID: stage.nodeID,
+				StartLayer: stage.spec.StartLayer, EndLayer: stage.spec.EndLayer,
 			}
-			finishMetrics := s.pipeline.metrics.begin(metricKey)
-			stageOutput, transferLatency, err := s.nodeClient.decodePipelineStage(
+			finishMetrics := c.metrics.begin(metricKey)
+			stageOutput, transferLatency, err := c.stages.decodePipelineStage(
 				ctx, stage.nodeID, stage.address, request,
 			)
 			finishMetrics(activationBytes, transferLatency, err == nil)
 			if err != nil {
 				if ctx.Err() == nil {
-					s.invalidatePipelinePlan(model.LogicalID, err)
+					c.invalidatePipelinePlan(model.LogicalID, err)
 				}
 				return "", fmt.Errorf("decode pipeline stage on node %s: %w", stage.nodeID, err)
 			}
@@ -546,128 +617,28 @@ func newPipelineRequestID() (string, error) {
 	return hex.EncodeToString(value[:]), nil
 }
 
-func (s *Server) invalidatePipelinePlan(logicalID string, cause error) {
-	if err := s.pipeline.plans.remove(logicalID); err != nil {
+func (c *Coordinator) invalidatePipelinePlan(logicalID string, cause error) {
+	if err := c.plans.remove(logicalID); err != nil {
 		logging.Errorf("orchestrator", "orchestrator: remove failed pipeline plan %s after %v: %v", logicalID, cause, err)
 	}
 }
 
-func pipelineHTTPStatus(err error) int {
+// HTTPStatus maps a pipeline execution error to the orchestrator's HTTP
+// status: 502 for stage failures, 500 for persistence, and 503 when no
+// placement or node is available or the request was canceled or timed out.
+func HTTPStatus(err error) int {
 	var stageErr *pipelineStageHTTPError
 	if errors.As(err, &stageErr) {
 		return http.StatusBadGateway
 	}
-	if errors.Is(err, errPipelinePlanPersistence) {
+	if errors.Is(err, ErrPlanPersistence) {
 		return http.StatusInternalServerError
 	}
 	if errors.Is(err, scheduler.ErrNoPipelinePlacement) ||
-		errors.Is(err, errPipelineNodeUnavailable) ||
+		errors.Is(err, ErrNodeUnavailable) ||
 		errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, context.Canceled) {
 		return http.StatusServiceUnavailable
 	}
 	return http.StatusBadGateway
-}
-
-func openAIChatCompletionResponse(model, output, prompt, identity string) map[string]any {
-	return map[string]any{
-		"id":                 "chatcmpl-" + identity,
-		"object":             "chat.completion",
-		"created":            time.Now().Unix(),
-		"model":              model,
-		"system_fingerprint": "maistr0-" + identity,
-		"choices": []map[string]any{
-			{
-				"index": 0,
-				"message": map[string]string{
-					"role": "assistant", "content": output,
-				},
-				"finish_reason": "stop",
-			},
-		},
-		"usage": map[string]int{
-			"prompt_tokens": len(prompt) / 4, "completion_tokens": len(output) / 4,
-			"total_tokens": (len(prompt) + len(output)) / 4,
-		},
-	}
-}
-
-func (s *Server) handleShardedOpenAIChatCompletion(
-	w http.ResponseWriter,
-	r *http.Request,
-	model config.ShardedModelConfig,
-	prompt string,
-	options engine.GenerationOptions,
-	streaming bool,
-) {
-	if !streaming {
-		output, err := s.runShardedPipelineWithTimeout(r.Context(), model, prompt, options, nil)
-		if err != nil {
-			if r.Context().Err() != nil {
-				return
-			}
-			writeOpenAIPipelineError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, openAIChatCompletionResponse(
-			model.LogicalID, output, prompt, "pipeline",
-		))
-		return
-	}
-
-	stream := newOpenAIStreamWriter(w, model.LogicalID)
-	_, err := s.runShardedPipelineWithTimeout(r.Context(), model, prompt, options, func(token string) error {
-		payload, err := json.Marshal(map[string]string{"output": token})
-		if err != nil {
-			return err
-		}
-		frame := append(append([]byte("data: "), payload...), '\n', '\n')
-		_, err = stream.Write(frame)
-		return err
-	})
-	if err != nil {
-		if r.Context().Err() != nil {
-			return
-		}
-		if stream.status == 0 {
-			writeOpenAIPipelineError(w, err)
-			return
-		}
-		payload, marshalErr := json.Marshal(map[string]string{"error": err.Error()})
-		if marshalErr != nil {
-			logging.Errorf("orchestrator", "orchestrator: encode pipeline stream error: %v", marshalErr)
-			return
-		}
-		_, writeErr := stream.Write(append(append([]byte("data: "), payload...), '\n', '\n'))
-		if writeErr != nil {
-			logging.Errorf("orchestrator", "orchestrator: write pipeline stream error: %v", writeErr)
-		}
-		return
-	}
-	if stream.status == 0 {
-		stream.WriteHeader(http.StatusOK)
-	}
-	stream.finish()
-}
-
-func writeOpenAIPipelineError(w http.ResponseWriter, err error) {
-	writeJSON(w, pipelineHTTPStatus(err), map[string]any{
-		"error": map[string]string{"message": err.Error(), "type": "server_error"},
-	})
-}
-
-func (s *Server) runShardedPipelineWithTimeout(
-	requestCtx context.Context,
-	model config.ShardedModelConfig,
-	prompt string,
-	options engine.GenerationOptions,
-	onToken func(string) error,
-) (string, error) {
-	timeout := s.dispatcher.dispatchTimeout
-	if timeout <= 0 {
-		return s.runShardedPipeline(requestCtx, model, prompt, options, onToken)
-	}
-	ctx, cancel := context.WithTimeout(requestCtx, timeout)
-	defer cancel()
-	return s.runShardedPipeline(ctx, model, prompt, options, onToken)
 }

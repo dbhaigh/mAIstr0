@@ -8,10 +8,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/maistr0/maistr0/internal/pipeline"
 	"github.com/maistr0/maistr0/internal/workpool"
 )
-
-var errPipelineNodeUnavailable = errors.New("pipeline node is no longer available")
 
 type pipelineCapacityReservation struct {
 	targets []workpool.CapacityTarget
@@ -81,7 +80,7 @@ func (g *dispatchCapacityGate) ReservePipeline(
 		}
 		if !healthy {
 			g.logCapacityTargets("pipeline_reservation", "member_unavailable", targets)
-			return nil, errPipelineNodeUnavailable
+			return nil, pipeline.ErrNodeUnavailable
 		}
 
 		select {
@@ -101,7 +100,7 @@ func (g *dispatchCapacityGate) ReservePipeline(
 		}
 		if !healthy {
 			<-g.slots
-			return nil, errPipelineNodeUnavailable
+			return nil, pipeline.ErrNodeUnavailable
 		}
 
 		for _, gate := range gates {

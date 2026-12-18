@@ -173,7 +173,7 @@ internal job channel. This does **not** impose an aggregate HTTP connection
 or waiter limit; deployments still need ingress connection/request limits.
 
 Evidence: [node admission tests](../internal/nodeagent/execution_ownership_test.go),
-[pipeline tests](../internal/orchestrator/pipeline_ownership_test.go),
+[pipeline tests](../internal/pipeline/ownership_test.go),
 existing reservation/retry/cancellation suites, and
 [distributed guarantees](./distributed-guarantees.md).
 

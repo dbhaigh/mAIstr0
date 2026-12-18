@@ -1,4 +1,4 @@
-package orchestrator
+package pipeline
 
 import (
 	"bytes"
@@ -18,6 +18,17 @@ import (
 
 const maxPipelineStageBytes = 64 << 20
 
+// Dispatcher sends stage requests over the orchestrator's dispatch transport.
+type Dispatcher interface {
+	// DoDispatch sends request using the dispatch client and timeout.
+	DoDispatch(request *http.Request) (*http.Response, error)
+}
+
+// stageClient drives the node-agent pipeline stage protocol.
+type stageClient struct {
+	Dispatcher
+}
+
 type pipelineStageHTTPError struct {
 	nodeID string
 	status string
@@ -34,7 +45,7 @@ type pipelineStageWriteResult struct {
 // Returns: the node ID, status, and response body when present.
 //
 // References: [request paths](../../docs/architecture.md#request-paths),
-// [pipeline_dispatch_test.go](pipeline_dispatch_test.go).
+// [pipeline_dispatch_test.go](../orchestrator/pipeline_dispatch_test.go).
 func (err *pipelineStageHTTPError) Error() string {
 	if err.body == "" {
 		return fmt.Sprintf("pipeline stage on node %s returned %s", err.nodeID, err.status)
@@ -42,7 +53,7 @@ func (err *pipelineStageHTTPError) Error() string {
 	return fmt.Sprintf("pipeline stage on node %s returned %s: %s", err.nodeID, err.status, err.body)
 }
 
-func (c *nodeClient) loadPipelineStage(
+func (c *stageClient) loadPipelineStage(
 	ctx context.Context,
 	nodeID string,
 	address string,
@@ -51,7 +62,7 @@ func (c *nodeClient) loadPipelineStage(
 	return c.pipelineStageControl(ctx, nodeID, address, engine.StageLoadPath, assignment)
 }
 
-func (c *nodeClient) unloadPipelineStage(
+func (c *stageClient) unloadPipelineStage(
 	ctx context.Context,
 	nodeID string,
 	address string,
@@ -60,7 +71,7 @@ func (c *nodeClient) unloadPipelineStage(
 	return c.pipelineStageControl(ctx, nodeID, address, engine.StageUnloadPath, assignment)
 }
 
-func (c *nodeClient) openPipelineStageRequest(
+func (c *stageClient) openPipelineStageRequest(
 	ctx context.Context,
 	nodeID, address string,
 	assignment engine.StageAssignment,
@@ -73,7 +84,7 @@ func (c *nodeClient) openPipelineStageRequest(
 		})
 }
 
-func (c *nodeClient) closePipelineStageRequest(
+func (c *stageClient) closePipelineStageRequest(
 	ctx context.Context,
 	nodeID, address string,
 	assignment engine.StageAssignment,
@@ -86,7 +97,7 @@ func (c *nodeClient) closePipelineStageRequest(
 		})
 }
 
-func (c *nodeClient) pipelineStageRequestControl(
+func (c *stageClient) pipelineStageRequestControl(
 	ctx context.Context,
 	nodeID, address, path string,
 	payload engine.PipelineStageControlRequest,
@@ -123,7 +134,7 @@ func (c *nodeClient) pipelineStageRequestControl(
 	return nil
 }
 
-func (c *nodeClient) prefillPipelineStage(
+func (c *stageClient) prefillPipelineStage(
 	ctx context.Context,
 	nodeID, address string,
 	request engine.PipelineStageRequest,
@@ -131,7 +142,7 @@ func (c *nodeClient) prefillPipelineStage(
 	return c.pipelineStageStep(ctx, nodeID, address, engine.StagePrefillPath, request, true)
 }
 
-func (c *nodeClient) decodePipelineStage(
+func (c *stageClient) decodePipelineStage(
 	ctx context.Context,
 	nodeID, address string,
 	request engine.PipelineStageRequest,
@@ -139,7 +150,7 @@ func (c *nodeClient) decodePipelineStage(
 	return c.pipelineStageStep(ctx, nodeID, address, engine.StageDecodePath, request, false)
 }
 
-func (c *nodeClient) pipelineStageStep(
+func (c *stageClient) pipelineStageStep(
 	ctx context.Context,
 	nodeID, address, path string,
 	stageRequest engine.PipelineStageRequest,
@@ -224,7 +235,7 @@ func samePipelineStageAssignment(left, right engine.StageAssignment) bool {
 	return left == right
 }
 
-func (c *nodeClient) pipelineStageControl(
+func (c *stageClient) pipelineStageControl(
 	ctx context.Context,
 	nodeID, address, path string,
 	assignment engine.StageAssignment,

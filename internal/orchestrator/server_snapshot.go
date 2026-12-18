@@ -16,6 +16,7 @@ import (
 	"github.com/maistr0/maistr0/internal/discovery"
 	"github.com/maistr0/maistr0/internal/hub"
 	"github.com/maistr0/maistr0/internal/memory"
+	"github.com/maistr0/maistr0/internal/pipeline"
 	"github.com/maistr0/maistr0/internal/taskmgr"
 	"github.com/maistr0/maistr0/internal/version"
 )
@@ -211,19 +212,19 @@ func (s *Server) dashboardPipelinePlans(nodes []cluster.NodeStatus) []dashboardP
 
 	pipelines := make([]dashboardPipelinePlan, 0, len(logicalIDs))
 	for _, logicalID := range logicalIDs {
-		pipeline := dashboardPipelinePlan{
+		entry := dashboardPipelinePlan{
 			ModelID: logicalID,
 			Status:  "not_placed",
 			Stages:  []dashboardPipelineStage{},
 		}
-		plan, exists := s.pipeline.plans.get(logicalID)
+		plan, exists := s.pipeline.Plan(logicalID)
 		if !exists {
-			pipelines = append(pipelines, pipeline)
+			pipelines = append(pipelines, entry)
 			continue
 		}
 		planCopy := plan
-		pipeline.Plan = &planCopy
-		pipeline.Status = "ready"
+		entry.Plan = &planCopy
+		entry.Status = "ready"
 		for i, spec := range plan.Stages {
 			stage := dashboardPipelineStage{
 				Stage: i, NodeID: spec.NodeID, StartLayer: spec.StartLayer,
@@ -233,12 +234,12 @@ func (s *Server) dashboardPipelinePlans(nodes []cluster.NodeStatus) []dashboardP
 			if !found || !node.Healthy {
 				stage.Status = "offline"
 			} else if node.MaxLayersItCanHost >= spec.EndLayer-spec.StartLayer &&
-				nodeSupportsShardedModel(node, plan.Model) &&
-				nodeHasReadyStageEngine(node, spec.Engine, plan.Model.SourceModelID, spec.EndLayer-spec.StartLayer) {
+				pipeline.NodeSupportsShardedModel(node, plan.Model) &&
+				pipeline.NodeHasReadyStageEngine(node, spec.Engine, plan.Model.SourceModelID, spec.EndLayer-spec.StartLayer) {
 				stage.Status = "ready"
 			}
 			if stage.Status != "ready" {
-				pipeline.Status = "degraded"
+				entry.Status = "degraded"
 			}
 			if found {
 				stage.Capacity = node.MaxConcurrentTasks
@@ -247,26 +248,23 @@ func (s *Server) dashboardPipelinePlans(nodes []cluster.NodeStatus) []dashboardP
 					stage.UtilizationPercent = &utilization
 				}
 			}
-			metricKey := pipelineStageMetricKey{
-				logicalID: logicalID, stageIndex: i, nodeID: spec.NodeID,
-				startLayer: spec.StartLayer, endLayer: spec.EndLayer,
+			metric := s.pipeline.StageMetric(pipeline.StageMetricKey{
+				LogicalID: logicalID, StageIndex: i, NodeID: spec.NodeID,
+				StartLayer: spec.StartLayer, EndLayer: spec.EndLayer,
+			})
+			stage.Active = metric.Active
+			if stage.Capacity > 0 {
+				utilization := float64(stage.Active) / float64(stage.Capacity) * 100
+				stage.UtilizationPercent = &utilization
 			}
-			if s.pipeline.metrics != nil {
-				metric := s.pipeline.metrics.snapshot(metricKey)
-				stage.Active = metric.active
-				if stage.Capacity > 0 {
-					utilization := float64(stage.Active) / float64(stage.Capacity) * 100
-					stage.UtilizationPercent = &utilization
-				}
-				if metric.hasActivation {
-					latency := float64(metric.activationLatency) / float64(time.Millisecond)
-					stage.ActivationTransferMS = &latency
-					stage.ActivationBytes = metric.activationBytes
-				}
+			if metric.HasActivation {
+				latency := float64(metric.ActivationLatency) / float64(time.Millisecond)
+				stage.ActivationTransferMS = &latency
+				stage.ActivationBytes = metric.ActivationBytes
 			}
-			pipeline.Stages = append(pipeline.Stages, stage)
+			entry.Stages = append(entry.Stages, stage)
 		}
-		pipelines = append(pipelines, pipeline)
+		pipelines = append(pipelines, entry)
 	}
 	return pipelines
 }

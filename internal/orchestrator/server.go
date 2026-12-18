@@ -33,6 +33,7 @@ import (
 	"github.com/maistr0/maistr0/internal/memory"
 	"github.com/maistr0/maistr0/internal/peeridentity"
 	"github.com/maistr0/maistr0/internal/piagent"
+	"github.com/maistr0/maistr0/internal/pipeline"
 	"github.com/maistr0/maistr0/internal/quorum"
 	"github.com/maistr0/maistr0/internal/selfupdate"
 	"github.com/maistr0/maistr0/internal/shard"
@@ -56,7 +57,7 @@ type Server struct {
 	nodeClient        *nodeClient
 	dispatcher        *dispatcherComponent
 	shardedModels     map[string]config.ShardedModelConfig
-	pipeline          *pipelineComponent
+	pipeline          *pipeline.Coordinator
 	planner           *taskPlanner
 	election          *electionComponent
 	events            *hub.Hub
@@ -397,7 +398,7 @@ func newWithMemoryHarnessAndConcurrency(
 	if pipelineDataPath == "" {
 		pipelineDataPath = memory.DefaultPath(selfID)
 	}
-	pipelinePlans, err := openPipelinePlanStore(pipelineDataPath + ".pipelines.json")
+	pipelinePlans, err := pipeline.OpenPlanStore(pipelineDataPath + ".pipelines.json")
 	if err != nil {
 		return nil, err
 	}
@@ -436,17 +437,13 @@ func newWithMemoryHarnessAndConcurrency(
 	election := newElectionComponent(reg, nodeClient, selfID, cluster.SelfScore(hardware.Detect()), true)
 	syncer := newSyncerComponent(reg, tasks, nodeClient.sync, store, election.isElectedOrchestrator)
 	syncer.maxBytes = syncMaxBytes
+	orchestratorEpoch := strconv.FormatInt(time.Now().UnixNano(), 10)
 	srv := &Server{
-		registry:      reg,
-		nodeClient:    nodeClient,
-		dispatcher:    dispatcher,
-		shardedModels: make(map[string]config.ShardedModelConfig, len(shardedModels)),
-		pipeline: newPipelineComponent(
-			pipelinePlans,
-			newPipelinePlanLocker(),
-			newPipelineStageMetrics(),
-			newPipelineRequestGate(),
-		),
+		registry:          reg,
+		nodeClient:        nodeClient,
+		dispatcher:        dispatcher,
+		shardedModels:     make(map[string]config.ShardedModelConfig, len(shardedModels)),
+		pipeline:          pipeline.New(pipelineHost{dispatcher: dispatcher}, nodeClient, pipelinePlans, orchestratorEpoch),
 		planner:           planner,
 		modelProvisioner:  provisioner,
 		election:          election,
@@ -457,7 +454,7 @@ func newWithMemoryHarnessAndConcurrency(
 		tasks:             tasks,
 		mem:               store,
 		identityPath:      peeridentity.DefaultPath(selfID),
-		orchestratorEpoch: strconv.FormatInt(time.Now().UnixNano(), 10),
+		orchestratorEpoch: orchestratorEpoch,
 		mode:              mode,
 		syncMaxBytes:      syncMaxBytes,
 		syncTimeout:       syncTimeout,

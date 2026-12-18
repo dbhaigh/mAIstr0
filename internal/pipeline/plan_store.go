@@ -1,4 +1,4 @@
-package orchestrator
+package pipeline
 
 import (
 	"encoding/json"
@@ -11,15 +11,23 @@ import (
 	"github.com/maistr0/maistr0/internal/config"
 )
 
-type pipelinePlanStore struct {
+// PlanStore persists pipeline plans by logical model ID in one JSON file.
+// persistMu serializes writers and is taken before mu, which protects plans;
+// mu is released before the file is written.
+type PlanStore struct {
 	mu        sync.RWMutex
 	persistMu sync.Mutex
 	path      string
 	plans     map[string]config.PipelinePlan
 }
 
-func openPipelinePlanStore(path string) (*pipelinePlanStore, error) {
-	store := &pipelinePlanStore{path: path, plans: make(map[string]config.PipelinePlan)}
+// OpenPlanStore loads the persisted pipeline plans at path, returning an empty
+// store when the file does not exist yet.
+//
+// Returns: the store, or an error when the file cannot be read, decoded, or
+// contains an invalid plan.
+func OpenPlanStore(path string) (*PlanStore, error) {
+	store := &PlanStore{path: path, plans: make(map[string]config.PipelinePlan)}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return store, nil
@@ -46,14 +54,15 @@ func openPipelinePlanStore(path string) (*pipelinePlanStore, error) {
 	return store, nil
 }
 
-func (store *pipelinePlanStore) get(logicalID string) (config.PipelinePlan, bool) {
+// Get returns a copy of the plan stored for logicalID.
+func (store *PlanStore) Get(logicalID string) (config.PipelinePlan, bool) {
 	store.mu.RLock()
 	plan, ok := store.plans[logicalID]
 	store.mu.RUnlock()
 	return clonePipelinePlan(plan), ok
 }
 
-func (store *pipelinePlanStore) set(plan config.PipelinePlan) error {
+func (store *PlanStore) set(plan config.PipelinePlan) error {
 	plan.Normalize()
 	if err := plan.Validate(); err != nil {
 		return err
@@ -78,7 +87,7 @@ func (store *pipelinePlanStore) set(plan config.PipelinePlan) error {
 	return nil
 }
 
-func (store *pipelinePlanStore) remove(logicalID string) error {
+func (store *PlanStore) remove(logicalID string) error {
 	store.persistMu.Lock()
 	defer store.persistMu.Unlock()
 	store.mu.Lock()
@@ -99,7 +108,7 @@ func (store *pipelinePlanStore) remove(logicalID string) error {
 	return nil
 }
 
-func (store *pipelinePlanStore) persist(plans map[string]config.PipelinePlan) error {
+func (store *PlanStore) persist(plans map[string]config.PipelinePlan) error {
 	if err := os.MkdirAll(filepath.Dir(store.path), 0o750); err != nil {
 		return fmt.Errorf("create pipeline-plan directory: %w", err)
 	}
