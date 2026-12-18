@@ -104,7 +104,10 @@ func BenchmarkProfileRouting(b *testing.B) {
 			worker := profileWorker(b, "simulated-node", fixture.delay, false, &calls)
 			server := newPerformanceOrchestrator(b, worker, 16)
 			mux := server.Mux()
-			body := []byte(fmt.Sprintf(`{"model":"simulated-general","stream":%t,"prompt":"synthetic","messages":[{"role":"user","content":"synthetic"}]}`, fixture.stream))
+			body := []byte(fmt.Sprintf(`{"model":"simulated-general","stream":%t,"messages":[{"role":"user","content":"synthetic"}]}`, fixture.stream))
+			if fixture.path == "/api/generate" {
+				body = []byte(`{"model":"simulated-general","prompt":"synthetic"}`)
+			}
 			latencies := &testutil.Latencies{}
 			b.ReportAllocs()
 			b.ResetTimer()
