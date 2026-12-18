@@ -695,3 +695,44 @@ go test ./internal/memory -run '^$' \
   -bench '^(BenchmarkMemoryHistoryPageTransfer|BenchmarkMemorySnapshotSplit|BenchmarkSnapshotSince|BenchmarkProfileSyncPage)$' \
   -benchmem -count=1 -benchtime=200ms -cpu=2
 ```
+
+## Shard reconciler and streaming gate (2026-12-18)
+
+P10 adds benchmark coverage without changing production behavior or the gate's
+regression thresholds:
+
+- `BenchmarkShardReconcilerIntentDeduplication` releases eight concurrent
+  identical `EnsureRequirement` calls against a controlled 1 ms provisioner
+  attempt and asserts one provisioner call per batch. Six WSL2 Ubuntu 24.04
+  linux/amd64 samples with Go 1.27.5 and `-cpu=2` measured 1.134–1.154 ms/op,
+  1,530–1,593 B/op, and 41 allocs/op.
+- `BenchmarkPlanMinimumNodeSet` covers both Llama.cpp RPC and vLLM placement,
+  8/16/20 candidate nodes, and both fitting-subset and refused workloads.
+  This measures the smallest-fitting-node-set planner path already present in
+  `internal/shard`.
+- `BenchmarkProfileRouting` covers direct, transparent, and slow SSE streaming
+  through the synthetic router; the direct case uses the Ollama prompt payload
+  rather than the chat payload. `BenchmarkTransparentRouterStreamingConcurrent100`
+  measures batches of 100 simultaneous streams on one synthetic node with
+  orchestrator and node capacity both set to 100. It has no configured
+  per-client limit, checks that every response succeeds, and reports throughput.
+
+The 100-stream case was re-run on the same WSL2 Linux host with
+`-benchmem -count=10 -benchtime=200ms -cpu=1`: all ten samples completed with
+HTTP 200 responses and no 502. Median batch time was 8.043 ms (about 12,434
+streams/s). A separate ten-run `-benchtime=1x` smoke also passed all batches.
+This does not erase the earlier shared Windows-host run at `2f77419`, where
+two of ten sustained samples returned router 502 and the compatibility-stream
+benchmark failed with a local connection-refused error. The Windows result
+was not reproduced on Linux, and the synthetic one-node benchmark is not
+evidence of a universal 100-stream product limit.
+
+There is no fixed router concurrency promise of 100: real dispatch capacity
+depends on configured global concurrency and current node-advertised capacity.
+The optional `router_max_concurrent_per_client` is a separate, explicit
+per-client cap; when enabled it rejects over-limit requests with 429 for the
+duration of an SSE stream. A router 502 means a failed attempt exhausted
+compatible candidates, not that a documented 100-stream limit was reached.
+See [router controls](./configuration.md#router-controls) for the distinction.
+These results characterize the benchmark fixture and retain the historical
+Windows failures as a host-sensitive diagnostic rather than a capacity claim.

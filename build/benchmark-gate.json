@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "baseline_commit": "cbb42b937d7f37b27b652865de66ccca669dc8a7",
+  "baseline_commit": "1eff3ee77566b72b5caf0ea82c4207143cd809b6",
   "gomaxprocs": 2,
   "rounds": 6,
   "benchtime": "200ms",
@@ -13,7 +13,12 @@
   "benchmarks": [
     {
       "package": "./internal/orchestrator",
-      "names": ["BenchmarkBuildSnapshot", "BenchmarkPublishSnapshotRequests"]
+      "names": [
+        "BenchmarkBuildSnapshot",
+        "BenchmarkPublishSnapshotRequests",
+        "BenchmarkProfileRouting",
+        "BenchmarkTransparentRouterStreamingConcurrent100"
+      ]
     },
     {
       "package": "./internal/hub",
@@ -26,6 +31,14 @@
     {
       "package": "./internal/memory",
       "names": ["BenchmarkMemoryHistoryPageTransfer", "BenchmarkMemorySnapshotSplit"]
+    },
+    {
+      "package": "./internal/shard",
+      "names": ["BenchmarkPlanMinimumNodeSet"]
+    },
+    {
+      "package": "./internal/shardgroup",
+      "names": ["BenchmarkShardReconcilerIntentDeduplication"]
     }
   ]
 }

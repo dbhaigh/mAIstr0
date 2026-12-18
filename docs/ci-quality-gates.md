@@ -102,8 +102,8 @@ Missing acceptance manifests fail upload rather than becoming proof of success.
 ## Timing and allocation regression policy
 
 The approved [policy](../build/benchmark-gate.json) fixes baseline commit
-`cbb42b937d7f37b27b652865de66ccca669dc8a7`, the memory-sync paging improvement
-on the Go 1.27.5 toolchain.
+`1eff3ee77566b72b5caf0ea82c4207143cd809b6`, which adds the intent-dedup
+benchmark to the memory-sync paging baseline on the Go 1.27.5 toolchain.
 This revision reports the snapshot fixture's 100 nodes and 50 tasks after
 resetting the benchmark timer, matching the current workload. Updating the
 SHA, workloads, toolchain or thresholds requires reviewed requalification,
@@ -162,6 +162,20 @@ linux/amd64 with Go 1.27.5 and Node 22:
 Thresholds and the existing workloads did not change. These are local paired
 runs; the scheduled hosted workflow re-checks the baseline on GitHub's
 Ubuntu 24.04 runners.
+
+The 2026-12-18 P10 requalification moves the baseline to `1eff3ee` so the
+new intent-dedup benchmark exists in both checkouts. It adds
+`BenchmarkShardReconcilerIntentDeduplication`,
+`BenchmarkPlanMinimumNodeSet`, the router/slow-stream cases from
+`BenchmarkProfileRouting`, and `BenchmarkTransparentRouterStreamingConcurrent100`.
+The 100-stream case is a synthetic capacity-boundary diagnostic; its configured
+worker and orchestrator capacity are both 100. Benchmark source and policy
+thresholds otherwise remain unchanged. On WSL2 Ubuntu 24.04 linux/amd64 with
+Go 1.27.5 and Node 22, the six-round self-baseline qualification passed all 31
+cases: all 31 passed both allocation checks, 12 timings passed, and 19 were
+below the timing floor. Both sides were `1eff3ee`; this verifies the workload
+and policy rather than claiming a before/after performance gain. The scheduled
+hosted workflow will compare future changes with this pinned baseline.
 
 ## Local validation record
 
