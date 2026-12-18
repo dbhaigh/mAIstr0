@@ -102,7 +102,8 @@ Missing acceptance manifests fail upload rather than becoming proof of success.
 ## Timing and allocation regression policy
 
 The approved [policy](../build/benchmark-gate.json) fixes baseline commit
-`b82e43e430027572901bdf9bd359b21e5e5f6741`, the Go 1.27.5 toolchain bump.
+`cbb42b937d7f37b27b652865de66ccca669dc8a7`, the memory-sync paging improvement
+on the Go 1.27.5 toolchain.
 This revision reports the snapshot fixture's 100 nodes and 50 tasks after
 resetting the benchmark timer, matching the current workload. Updating the
 SHA, workloads, toolchain or thresholds requires reviewed requalification,
@@ -141,6 +142,26 @@ compared the baseline with candidate `dc09c90` on Ubuntu 24.04 amd64. Across
 six rounds per side, all 12 cases passed both allocation checks. Six timings
 passed and six were below the timing floor. The workloads and thresholds were
 unchanged. The separate synthetic routing matrix also completed successfully.
+
+The 2026-12-18 requalification moved the baseline from `b82e43e` to `cbb42b9`
+after [memory-sync paging round two](./performance-evaluation.md#memory-sync-hot-path-round-two-2026-12-18)
+improved `BenchmarkMemoryHistoryPageTransfer`. It also added
+`BenchmarkMemorySnapshotSplit`, which covers the `SplitSnapshot` push path, to
+the memory group. Both runs used the unchanged runner on WSL2 Ubuntu 24.04
+linux/amd64 with Go 1.27.5 and Node 22:
+
+- **Old policy, `b82e43e` against `cbb42b9`:** passed. All 12 cases passed
+  both allocation checks; five timings passed and seven were below the timing
+  floor. The 100K page-transfer median fell from 162.0 to 133.8 ms/op and from
+  371.9 to 249.6 MB/op, with non-overlapping ranges. An earlier attempt on the
+  same host was inconclusive because the baseline's `BuildSnapshot` timings
+  spanned 50.3% of their median, just over the noise limit.
+- **New policy, `cbb42b9` against itself:** passed. All 14 cases passed both
+  allocation checks; seven timings passed and seven were below the floor.
+
+Thresholds and the existing workloads did not change. These are local paired
+runs; the scheduled hosted workflow re-checks the baseline on GitHub's
+Ubuntu 24.04 runners.
 
 ## Local validation record
 

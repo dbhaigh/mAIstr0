@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "baseline_commit": "b82e43e430027572901bdf9bd359b21e5e5f6741",
+  "baseline_commit": "cbb42b937d7f37b27b652865de66ccca669dc8a7",
   "gomaxprocs": 2,
   "rounds": 6,
   "benchtime": "200ms",
@@ -25,7 +25,7 @@
     },
     {
       "package": "./internal/memory",
-      "names": ["BenchmarkMemoryHistoryPageTransfer"]
+      "names": ["BenchmarkMemoryHistoryPageTransfer", "BenchmarkMemorySnapshotSplit"]
     }
   ]
 }
