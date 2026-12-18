@@ -28,6 +28,7 @@ import (
 	"github.com/maistr0/maistr0/internal/inferroute"
 	"github.com/maistr0/maistr0/internal/peeridentity"
 	"github.com/maistr0/maistr0/internal/piagent"
+	"github.com/maistr0/maistr0/internal/router"
 	"github.com/maistr0/maistr0/internal/scheduler"
 	"github.com/maistr0/maistr0/internal/taskmgr"
 	"sync"
@@ -107,11 +108,12 @@ func TestNewWithConfigNormalizesAndValidates(t *testing.T) {
 		t.Fatalf("sync config = %d bytes/%s client timeout %s, want %d bytes/37s",
 			srv.maxSyncBytes(), srv.syncTimeout, srv.nodeClient.sync.Timeout, 2<<20)
 	}
-	if srv.router.ttfbTimeout != 17*time.Second || srv.router.idleTimeout != 8*time.Second ||
-		srv.router.clients.requestsPerMinute != 12 || srv.router.clients.maxConcurrent != 3 {
-		t.Fatalf("router config = %s TTFB/%s idle/%d requests/min/%d concurrent",
-			srv.router.ttfbTimeout, srv.router.idleTimeout,
-			srv.router.clients.requestsPerMinute, srv.router.clients.maxConcurrent)
+	wantRouter := router.Settings{
+		TimeToFirstByteTimeout: 17 * time.Second, IdleStreamTimeout: 8 * time.Second,
+		RequestsPerMinute: 12, MaxConcurrentPerClient: 3,
+	}
+	if got := srv.router.Settings(); got != wantRouter {
+		t.Fatalf("router config = %+v, want %+v", got, wantRouter)
 	}
 
 	cfg.DiscoveryEnabled = false

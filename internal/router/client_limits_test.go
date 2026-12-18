@@ -1,4 +1,4 @@
-package orchestrator
+package router
 
 import (
 	"net/http/httptest"
@@ -9,13 +9,13 @@ import (
 
 func TestRouterClientLimiterSeparatesHashedAPIKeysAndAppliesRateLimit(t *testing.T) {
 	now := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
-	limiter := newRouterClientLimiter(2, 0)
+	limiter := newClientLimiter(2, 0)
 	limiter.now = func() time.Time { return now }
 
 	request := httptest.NewRequest("POST", "/router/v1/chat/completions", nil)
 	request.RemoteAddr = "192.0.2.10:1234"
 	request.Header.Set("Authorization", "Bearer secret-a")
-	if strings.Contains(routerClientKey(request), "secret-a") {
+	if strings.Contains(clientKey(request), "secret-a") {
 		t.Fatal("client key contains the API credential")
 	}
 	for i := 0; i < 2; i++ {
@@ -39,7 +39,7 @@ func TestRouterClientLimiterSeparatesHashedAPIKeysAndAppliesRateLimit(t *testing
 }
 
 func TestRouterClientLimiterEnforcesConcurrencyAndIgnoresForwardedAddress(t *testing.T) {
-	limiter := newRouterClientLimiter(0, 1)
+	limiter := newClientLimiter(0, 1)
 	request := httptest.NewRequest("POST", "/router/v1/chat/completions", nil)
 	request.RemoteAddr = "192.0.2.20:1234"
 	request.Header.Set("X-Forwarded-For", "198.51.100.10")
@@ -61,7 +61,7 @@ func TestRouterClientLimiterEnforcesConcurrencyAndIgnoresForwardedAddress(t *tes
 
 	otherForwarded := request.Clone(request.Context())
 	otherForwarded.Header.Set("X-Forwarded-For", "203.0.113.99")
-	if routerClientKey(request) != routerClientKey(otherForwarded) {
+	if clientKey(request) != clientKey(otherForwarded) {
 		t.Fatal("untrusted forwarded address changed the limiter identity")
 	}
 }

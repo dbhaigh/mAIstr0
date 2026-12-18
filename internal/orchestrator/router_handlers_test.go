@@ -16,6 +16,7 @@ import (
 	"github.com/maistr0/maistr0/internal/engine"
 	"github.com/maistr0/maistr0/internal/hardware"
 	"github.com/maistr0/maistr0/internal/inferroute"
+	"github.com/maistr0/maistr0/internal/router"
 )
 
 func TestRouterRetriesTransientFailureBeforeForwardingContent(t *testing.T) {
@@ -77,7 +78,7 @@ func TestRouterRetriesTransientFailureBeforeForwardingContent(t *testing.T) {
 	if requestID == "" {
 		t.Fatal("response omitted request ID")
 	}
-	events := srv.router.events.snapshot()
+	events := srv.router.Events()
 	var sawRetry, sawSuccess bool
 	for _, event := range events {
 		if event.RequestID != requestID {
@@ -186,7 +187,7 @@ func TestRouterNeverSwitchesNodesAfterContentIsCommitted(t *testing.T) {
 		t.Fatal("response omitted request ID")
 	}
 	foundFailure := false
-	for _, event := range srv.router.events.snapshot() {
+	for _, event := range srv.router.Events() {
 		if event.RequestID == requestID && event.Phase == "attempt_failed" &&
 			event.FailureClass == "stream_interrupted" && event.Status == http.StatusOK {
 			foundFailure = true
@@ -236,7 +237,9 @@ func TestRouterPropagatesClientCancellation(t *testing.T) {
 
 func TestRouterConcurrentStreamLimitIsHeldUntilStreamCompletes(t *testing.T) {
 	srv := newTestServer(t)
-	srv.router.clients = newRouterClientLimiter(0, 1)
+	reconfigureRouter(srv, func(settings *router.Settings) {
+		settings.RequestsPerMinute, settings.MaxConcurrentPerClient = 0, 1
+	})
 	srv.registry.Upsert(routerTestNode("node", "http://node-a", 1))
 
 	streamBlocked := make(chan struct{})

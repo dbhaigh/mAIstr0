@@ -1,11 +1,13 @@
-package orchestrator
+package router
 
 import (
 	"sync"
 	"time"
 )
 
-type routerRequestEvent struct {
+// Event is one router request lifecycle event. Its JSON form is part of the
+// router events and dashboard snapshot responses.
+type Event struct {
 	RequestID         string    `json:"request_id"`
 	AttemptID         string    `json:"attempt_id,omitempty"`
 	Phase             string    `json:"phase"`
@@ -20,18 +22,18 @@ type routerRequestEvent struct {
 	FailureClass      string    `json:"failure_class,omitempty"`
 }
 
-type routerEventLog struct {
+type eventLog struct {
 	// mu protects the bounded event slice; callers must not hold it while doing I/O.
 	mu       sync.RWMutex
 	capacity int
-	events   []routerRequestEvent
+	events   []Event
 }
 
-func newRouterEventLog(capacity int) *routerEventLog {
-	return &routerEventLog{capacity: capacity}
+func newEventLog(capacity int) *eventLog {
+	return &eventLog{capacity: capacity}
 }
 
-func (l *routerEventLog) append(event routerRequestEvent) {
+func (l *eventLog) append(event Event) {
 	if l == nil || l.capacity <= 0 {
 		return
 	}
@@ -44,11 +46,11 @@ func (l *routerEventLog) append(event routerRequestEvent) {
 	}
 }
 
-func (l *routerEventLog) snapshot() []routerRequestEvent {
+func (l *eventLog) snapshot() []Event {
 	if l == nil {
 		return nil
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	return append([]routerRequestEvent(nil), l.events...)
+	return append([]Event(nil), l.events...)
 }

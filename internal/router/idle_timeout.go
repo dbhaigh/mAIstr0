@@ -1,4 +1,4 @@
-package orchestrator
+package router
 
 import (
 	"context"
@@ -8,38 +8,42 @@ import (
 	"time"
 )
 
-var errRouterIdleStreamTimeout = errors.New("router idle-stream timeout")
+// ErrIdleStreamTimeout is returned by a stream reader from
+// [Component.IdleTimeoutReader] once the upstream has been idle too long.
+var ErrIdleStreamTimeout = errors.New("router idle-stream timeout")
 
-type routerIdleTimeoutReader struct {
+type idleTimeoutReader struct {
 	body    io.ReadCloser
 	cancel  context.CancelFunc
 	timeout time.Duration
 	timer   *time.Timer
+	// mu protects expired, closed, and timer resets. It is a leaf lock: body
+	// reads, cancel, and body close happen outside it.
 	mu      sync.Mutex
 	expired bool
 	closed  bool
 }
 
-func newRouterIdleTimeoutReader(
+func newIdleTimeoutReader(
 	body io.ReadCloser,
 	timeout time.Duration,
 	cancel context.CancelFunc,
-) *routerIdleTimeoutReader {
-	reader := &routerIdleTimeoutReader{body: body, cancel: cancel, timeout: timeout}
+) *idleTimeoutReader {
+	reader := &idleTimeoutReader{body: body, cancel: cancel, timeout: timeout}
 	reader.timer = time.AfterFunc(timeout, reader.expire)
 	return reader
 }
 
 // Read reads from the response body and resets the idle timer after progress.
-// Once the idle timeout expires, it returns errRouterIdleStreamTimeout.
+// Once the idle timeout expires, it returns ErrIdleStreamTimeout.
 //
 // Parameters: buffer ([]byte) receives the next response bytes.
 // Returns: the bytes read and the underlying read error, or the idle-timeout
 // error after expiry.
 //
 // References: [request paths](../../docs/architecture.md#request-paths),
-// [router_resilience_test.go](router_resilience_test.go).
-func (r *routerIdleTimeoutReader) Read(buffer []byte) (int, error) {
+// [router_resilience_test.go](../orchestrator/router_resilience_test.go).
+func (r *idleTimeoutReader) Read(buffer []byte) (int, error) {
 	n, err := r.body.Read(buffer)
 	r.mu.Lock()
 	expired := r.expired
@@ -53,7 +57,7 @@ func (r *routerIdleTimeoutReader) Read(buffer []byte) (int, error) {
 	}
 	r.mu.Unlock()
 	if expired {
-		return n, errRouterIdleStreamTimeout
+		return n, ErrIdleStreamTimeout
 	}
 	return n, err
 }
@@ -63,8 +67,8 @@ func (r *routerIdleTimeoutReader) Read(buffer []byte) (int, error) {
 // Returns: the error from closing the response body.
 //
 // References: [request paths](../../docs/architecture.md#request-paths),
-// [router_resilience_test.go](router_resilience_test.go).
-func (r *routerIdleTimeoutReader) Close() error {
+// [router_resilience_test.go](../orchestrator/router_resilience_test.go).
+func (r *idleTimeoutReader) Close() error {
 	r.mu.Lock()
 	r.closed = true
 	r.timer.Stop()
@@ -72,7 +76,7 @@ func (r *routerIdleTimeoutReader) Close() error {
 	return r.body.Close()
 }
 
-func (r *routerIdleTimeoutReader) expire() {
+func (r *idleTimeoutReader) expire() {
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()

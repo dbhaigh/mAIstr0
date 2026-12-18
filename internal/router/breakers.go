@@ -1,4 +1,4 @@
-package orchestrator
+package router
 
 import (
 	"math/rand"
@@ -10,15 +10,19 @@ import (
 	"github.com/maistr0/maistr0/internal/cluster"
 )
 
+// BreakerFailureThreshold is the number of transient failures within the
+// failure window that opens a node/model circuit.
+const BreakerFailureThreshold = 3
+
 const (
-	routerBreakerFailureThreshold = 3
-	routerBreakerFailureWindow    = 30 * time.Second
-	routerBreakerBaseBackoff      = time.Second
-	routerBreakerMaxBackoff       = time.Minute
-	routerBreakerMaxEntries       = 4096
+	breakerFailureWindow = 30 * time.Second
+	breakerBaseBackoff   = time.Second
+	breakerMaxBackoff    = time.Minute
+	breakerMaxEntries    = 4096
 )
 
-type routerCircuitBreakerSnapshot struct {
+// BreakerSnapshot is the dashboard view of one node/model circuit breaker.
+type BreakerSnapshot struct {
 	NodeID         string     `json:"node_id"`
 	Model          string     `json:"model"`
 	State          string     `json:"state"`
@@ -27,7 +31,7 @@ type routerCircuitBreakerSnapshot struct {
 	ProbeInFlight  bool       `json:"probe_in_flight,omitempty"`
 }
 
-type routerCircuitBreaker struct {
+type circuitBreaker struct {
 	state          string
 	recentFailures []time.Time
 	openCount      int
@@ -36,31 +40,32 @@ type routerCircuitBreaker struct {
 	lastFailure    time.Time
 }
 
-type routerCircuitBreakers struct {
+type circuitBreakers struct {
+	// mu protects entries and every circuitBreaker in it. It is a leaf lock.
 	mu      sync.Mutex
-	entries map[string]*routerCircuitBreaker
+	entries map[string]*circuitBreaker
 	now     func() time.Time
 	jitter  func(time.Duration) time.Duration
 }
 
-func newRouterCircuitBreakers() *routerCircuitBreakers {
-	return &routerCircuitBreakers{
-		entries: make(map[string]*routerCircuitBreaker),
+func newCircuitBreakers() *circuitBreakers {
+	return &circuitBreakers{
+		entries: make(map[string]*circuitBreaker),
 		now:     time.Now,
 		jitter: func(delay time.Duration) time.Duration {
 			jittered := time.Duration(float64(delay) * (0.8 + rand.Float64()*0.4))
-			return min(jittered, routerBreakerMaxBackoff)
+			return min(jittered, breakerMaxBackoff)
 		},
 	}
 }
 
-func (b *routerCircuitBreakers) eligible(nodeID, model string) bool {
+func (b *circuitBreakers) eligible(nodeID, model string) bool {
 	if b == nil {
 		return true
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	entry := b.entries[routerPairKey(nodeID, strings.ToLower(strings.TrimSpace(model)))]
+	entry := b.entries[PairKey(nodeID, strings.ToLower(strings.TrimSpace(model)))]
 	if entry == nil {
 		return true
 	}
@@ -68,13 +73,13 @@ func (b *routerCircuitBreakers) eligible(nodeID, model string) bool {
 	return entry.state != "open" && (entry.state != "half_open" || !entry.probeInFlight)
 }
 
-func (b *routerCircuitBreakers) acquire(nodeID, model string) bool {
+func (b *circuitBreakers) acquire(nodeID, model string) bool {
 	if b == nil {
 		return true
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	entry := b.entries[routerPairKey(nodeID, strings.ToLower(strings.TrimSpace(model)))]
+	entry := b.entries[PairKey(nodeID, strings.ToLower(strings.TrimSpace(model)))]
 	if entry == nil {
 		return true
 	}
@@ -89,23 +94,23 @@ func (b *routerCircuitBreakers) acquire(nodeID, model string) bool {
 	return true
 }
 
-func (b *routerCircuitBreakers) releaseProbe(nodeID, model string) {
+func (b *circuitBreakers) releaseProbe(nodeID, model string) {
 	if b == nil {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	entry := b.entries[routerPairKey(nodeID, strings.ToLower(strings.TrimSpace(model)))]
+	entry := b.entries[PairKey(nodeID, strings.ToLower(strings.TrimSpace(model)))]
 	if entry != nil && entry.state == "half_open" {
 		entry.probeInFlight = false
 	}
 }
 
-func (b *routerCircuitBreakers) recordFailure(nodeID, model string) {
+func (b *circuitBreakers) recordFailure(nodeID, model string) {
 	if b == nil {
 		return
 	}
-	key := routerPairKey(nodeID, strings.ToLower(strings.TrimSpace(model)))
+	key := PairKey(nodeID, strings.ToLower(strings.TrimSpace(model)))
 	now := b.now()
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -121,26 +126,26 @@ func (b *routerCircuitBreakers) recordFailure(nodeID, model string) {
 		return
 	}
 	entry.recentFailures = append(entry.recentFailures, now)
-	if entry.state != "open" && len(entry.recentFailures) >= routerBreakerFailureThreshold {
+	if entry.state != "open" && len(entry.recentFailures) >= BreakerFailureThreshold {
 		entry.openCount = 1
 		b.open(entry, now)
 	}
 }
 
-func (b *routerCircuitBreakers) recordSuccess(nodeID, model string) {
+func (b *circuitBreakers) recordSuccess(nodeID, model string) {
 	if b == nil {
 		return
 	}
 	b.mu.Lock()
-	delete(b.entries, routerPairKey(nodeID, strings.ToLower(strings.TrimSpace(model))))
+	delete(b.entries, PairKey(nodeID, strings.ToLower(strings.TrimSpace(model))))
 	b.mu.Unlock()
 }
 
-func (b *routerCircuitBreakers) recordHealthyResponse(nodeID, model string) {
+func (b *circuitBreakers) recordHealthyResponse(nodeID, model string) {
 	if b == nil {
 		return
 	}
-	key := routerPairKey(nodeID, strings.ToLower(strings.TrimSpace(model)))
+	key := PairKey(nodeID, strings.ToLower(strings.TrimSpace(model)))
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if entry := b.entries[key]; entry != nil && entry.state == "half_open" {
@@ -148,14 +153,14 @@ func (b *routerCircuitBreakers) recordHealthyResponse(nodeID, model string) {
 	}
 }
 
-func (b *routerCircuitBreakers) snapshot(nodes []cluster.NodeStatus) []routerCircuitBreakerSnapshot {
+func (b *circuitBreakers) snapshot(nodes []cluster.NodeStatus) []BreakerSnapshot {
 	if b == nil {
-		return []routerCircuitBreakerSnapshot{}
+		return []BreakerSnapshot{}
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
-	result := make([]routerCircuitBreakerSnapshot, 0)
+	result := make([]BreakerSnapshot, 0)
 	seen := make(map[string]bool)
 	for _, node := range nodes {
 		for _, model := range node.Models {
@@ -163,12 +168,12 @@ func (b *routerCircuitBreakers) snapshot(nodes []cluster.NodeStatus) []routerCir
 			if modelName == "" {
 				continue
 			}
-			key := routerPairKey(node.ID, strings.ToLower(modelName))
+			key := PairKey(node.ID, strings.ToLower(modelName))
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
-			item := routerCircuitBreakerSnapshot{NodeID: node.ID, Model: modelName, State: "closed"}
+			item := BreakerSnapshot{NodeID: node.ID, Model: modelName, State: "closed"}
 			if entry := b.entries[key]; entry != nil {
 				b.transitionExpired(entry, now)
 				b.pruneFailures(entry, now)
@@ -192,15 +197,14 @@ func (b *routerCircuitBreakers) snapshot(nodes []cluster.NodeStatus) []routerCir
 	return result
 }
 
-func (s *Server) routerCircuitBreakerSnapshots() []routerCircuitBreakerSnapshot {
-	var nodes []cluster.NodeStatus
-	if s.registry != nil {
-		nodes = s.registry.All()
-	}
-	return s.routerPort().breakerSnapshots(nodes)
-}
+// PairKey returns the key that identifies one node/model dispatch pair. The
+// router's breakers key on it, and dispatch retries use it to track which
+// pairs a request has already tried.
+func PairKey(nodeID, model string) string { return nodeID + "\x00" + model }
 
-func isTransientRouterFailure(class string) bool {
+// IsTransientFailure reports whether a router failure class counts toward
+// opening the node/model circuit breaker.
+func IsTransientFailure(class string) bool {
 	switch class {
 	case "node_unavailable", "transport", "timeout", "time_to_first_byte_timeout",
 		"idle_stream_timeout", "upstream_5xx", "rate_limit", "stale_model",
@@ -211,7 +215,7 @@ func isTransientRouterFailure(class string) bool {
 	}
 }
 
-func (b *routerCircuitBreakers) entryForUpdate(key string, now time.Time) *routerCircuitBreaker {
+func (b *circuitBreakers) entryForUpdate(key string, now time.Time) *circuitBreaker {
 	if entry := b.entries[key]; entry != nil {
 		return entry
 	}
@@ -221,48 +225,48 @@ func (b *routerCircuitBreakers) entryForUpdate(key string, now time.Time) *route
 			delete(b.entries, oldKey)
 		}
 	}
-	if len(b.entries) >= routerBreakerMaxEntries {
+	if len(b.entries) >= breakerMaxEntries {
 		return nil
 	}
-	entry := &routerCircuitBreaker{state: "closed"}
+	entry := &circuitBreaker{state: "closed"}
 	b.entries[key] = entry
 	return entry
 }
 
-func (b *routerCircuitBreakers) transitionExpired(entry *routerCircuitBreaker, now time.Time) {
+func (b *circuitBreakers) transitionExpired(entry *circuitBreaker, now time.Time) {
 	if entry.state == "open" && !now.Before(entry.openUntil) {
 		entry.state = "half_open"
 		entry.probeInFlight = false
 	}
 }
 
-func (b *routerCircuitBreakers) pruneFailures(entry *routerCircuitBreaker, now time.Time) {
+func (b *circuitBreakers) pruneFailures(entry *circuitBreaker, now time.Time) {
 	first := 0
-	for first < len(entry.recentFailures) && now.Sub(entry.recentFailures[first]) > routerBreakerFailureWindow {
+	for first < len(entry.recentFailures) && now.Sub(entry.recentFailures[first]) > breakerFailureWindow {
 		first++
 	}
 	if first > 0 {
 		entry.recentFailures = append([]time.Time(nil), entry.recentFailures[first:]...)
 	}
-	if entry.state == "closed" && len(entry.recentFailures) < routerBreakerFailureThreshold {
+	if entry.state == "closed" && len(entry.recentFailures) < BreakerFailureThreshold {
 		entry.openCount = 0
 	}
 }
 
-func (b *routerCircuitBreakers) open(entry *routerCircuitBreaker, now time.Time) {
+func (b *circuitBreakers) open(entry *circuitBreaker, now time.Time) {
 	entry.state = "open"
 	entry.probeInFlight = false
 	if entry.openCount < 1 {
 		entry.openCount = 1
 	}
-	delay := routerBreakerBaseBackoff
-	for i := 1; i < entry.openCount && delay < routerBreakerMaxBackoff; i++ {
-		delay = min(delay*2, routerBreakerMaxBackoff)
+	delay := breakerBaseBackoff
+	for i := 1; i < entry.openCount && delay < breakerMaxBackoff; i++ {
+		delay = min(delay*2, breakerMaxBackoff)
 	}
 	if b.jitter != nil {
 		delay = b.jitter(delay)
 	}
-	delay = min(delay, routerBreakerMaxBackoff)
+	delay = min(delay, breakerMaxBackoff)
 	entry.openUntil = now.Add(delay)
 	entry.openCount++
 }

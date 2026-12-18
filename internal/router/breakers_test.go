@@ -1,4 +1,4 @@
-package orchestrator
+package router
 
 import (
 	"testing"
@@ -10,11 +10,11 @@ import (
 
 func TestRouterCircuitBreakerOpensAndAllowsOneHalfOpenProbe(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	breakers := newRouterCircuitBreakers()
+	breakers := newCircuitBreakers()
 	breakers.now = func() time.Time { return now }
 	breakers.jitter = func(delay time.Duration) time.Duration { return delay }
 
-	for range routerBreakerFailureThreshold {
+	for range BreakerFailureThreshold {
 		breakers.recordFailure("node-a", "Demo")
 	}
 	if breakers.eligible("node-a", "demo") {
@@ -22,7 +22,7 @@ func TestRouterCircuitBreakerOpensAndAllowsOneHalfOpenProbe(t *testing.T) {
 	}
 	assertRouterBreakerState(t, breakers, "open", 3)
 
-	now = now.Add(routerBreakerBaseBackoff)
+	now = now.Add(breakerBaseBackoff)
 	if !breakers.eligible("node-a", "demo") {
 		t.Fatal("expired open circuit did not become eligible for a probe")
 	}
@@ -46,42 +46,42 @@ func TestRouterCircuitBreakerOpensAndAllowsOneHalfOpenProbe(t *testing.T) {
 
 func TestRouterCircuitBreakerExponentiallyBacksOffAfterFailedProbe(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	breakers := newRouterCircuitBreakers()
+	breakers := newCircuitBreakers()
 	breakers.now = func() time.Time { return now }
 	breakers.jitter = func(delay time.Duration) time.Duration { return delay }
 
-	for range routerBreakerFailureThreshold {
+	for range BreakerFailureThreshold {
 		breakers.recordFailure("node-a", "demo")
 	}
-	now = now.Add(routerBreakerBaseBackoff)
+	now = now.Add(breakerBaseBackoff)
 	if !breakers.acquire("node-a", "demo") {
 		t.Fatal("expired circuit did not permit a probe")
 	}
 	breakers.recordFailure("node-a", "demo")
-	assertRouterBreakerState(t, breakers, "open", routerBreakerFailureThreshold+1)
-	if got := breakerOpenUntil(t, breakers, "node-a", "demo").Sub(now); got != 2*routerBreakerBaseBackoff {
-		t.Fatalf("second backoff = %s, want %s", got, 2*routerBreakerBaseBackoff)
+	assertRouterBreakerState(t, breakers, "open", BreakerFailureThreshold+1)
+	if got := breakerOpenUntil(t, breakers, "node-a", "demo").Sub(now); got != 2*breakerBaseBackoff {
+		t.Fatalf("second backoff = %s, want %s", got, 2*breakerBaseBackoff)
 	}
 }
 
 func TestRouterCircuitBreakerUsesOnlyRecentTransientFailures(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	breakers := newRouterCircuitBreakers()
+	breakers := newCircuitBreakers()
 	breakers.now = func() time.Time { return now }
 	breakers.jitter = func(delay time.Duration) time.Duration { return delay }
 
 	breakers.recordFailure("node-a", "demo")
 	breakers.recordFailure("node-a", "demo")
-	now = now.Add(routerBreakerFailureWindow + time.Second)
+	now = now.Add(breakerFailureWindow + time.Second)
 	breakers.recordFailure("node-a", "demo")
 	assertRouterBreakerState(t, breakers, "closed", 1)
 
-	if isTransientRouterFailure("client_error") || !isTransientRouterFailure("upstream_5xx") {
+	if IsTransientFailure("client_error") || !IsTransientFailure("upstream_5xx") {
 		t.Fatal("router failure classes do not distinguish transient upstream failures")
 	}
 }
 
-func assertRouterBreakerState(t *testing.T, breakers *routerCircuitBreakers, wantState string, wantFailures int) {
+func assertRouterBreakerState(t *testing.T, breakers *circuitBreakers, wantState string, wantFailures int) {
 	t.Helper()
 	snapshot := breakers.snapshot([]cluster.NodeStatus{{
 		ID: "node-a", Models: []engine.Model{{Name: "demo"}},
@@ -94,7 +94,7 @@ func assertRouterBreakerState(t *testing.T, breakers *routerCircuitBreakers, wan
 	}
 }
 
-func breakerOpenUntil(t *testing.T, breakers *routerCircuitBreakers, nodeID, model string) time.Time {
+func breakerOpenUntil(t *testing.T, breakers *circuitBreakers, nodeID, model string) time.Time {
 	t.Helper()
 	for _, state := range breakers.snapshot([]cluster.NodeStatus{{
 		ID: nodeID, Models: []engine.Model{{Name: model}},

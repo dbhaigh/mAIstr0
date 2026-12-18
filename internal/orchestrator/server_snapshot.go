@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/maistr0/maistr0/internal/logging"
+	"github.com/maistr0/maistr0/internal/router"
 	"net/http"
 	"sort"
 	"strings"
@@ -59,20 +60,20 @@ func (s *Server) shardReconcileLoop(ctx context.Context) {
 // clusterSnapshot is the payload pushed over /api/events; the GUI applies
 // it directly instead of polling the individual REST endpoints.
 type clusterSnapshot struct {
-	Nodes                 []cluster.NodeStatus           `json:"nodes"`
-	Tasks                 []*taskmgr.Task                `json:"tasks"`
-	Discovery             []discovery.Peer               `json:"discovery"`
-	BuildVersion          string                         `json:"build_version"`
-	LeaderID              string                         `json:"leader_id,omitempty"`
-	MemberCount           int                            `json:"member_count"`
-	AgentStats            *agent.AgentStats              `json:"agent_stats,omitempty"`
-	Memory                *memory.Insights               `json:"memory,omitempty"`
-	Dispatch              *dispatchSnapshot              `json:"dispatch"`
-	ClusterHealth         ClusterHealth                  `json:"cluster_health"`
-	RouterEvents          []routerRequestEvent           `json:"router_events,omitempty"`
-	RouterCircuitBreakers []routerCircuitBreakerSnapshot `json:"router_circuit_breakers,omitempty"`
-	ModelInventory        []dashboardModelEntry          `json:"model_inventory"`
-	PipelinePlans         []dashboardPipelinePlan        `json:"pipeline_plans"`
+	Nodes                 []cluster.NodeStatus     `json:"nodes"`
+	Tasks                 []*taskmgr.Task          `json:"tasks"`
+	Discovery             []discovery.Peer         `json:"discovery"`
+	BuildVersion          string                   `json:"build_version"`
+	LeaderID              string                   `json:"leader_id,omitempty"`
+	MemberCount           int                      `json:"member_count"`
+	AgentStats            *agent.AgentStats        `json:"agent_stats,omitempty"`
+	Memory                *memory.Insights         `json:"memory,omitempty"`
+	Dispatch              *dispatchSnapshot        `json:"dispatch"`
+	ClusterHealth         ClusterHealth            `json:"cluster_health"`
+	RouterEvents          []router.Event           `json:"router_events,omitempty"`
+	RouterCircuitBreakers []router.BreakerSnapshot `json:"router_circuit_breakers,omitempty"`
+	ModelInventory        []dashboardModelEntry    `json:"model_inventory"`
+	PipelinePlans         []dashboardPipelinePlan  `json:"pipeline_plans"`
 }
 
 type dashboardModelEntry struct {
@@ -124,8 +125,8 @@ func (s *Server) snapshot() clusterSnapshot {
 		MemberCount:           activeNodes,
 		Dispatch:              dispatch,
 		ClusterHealth:         s.clusterHealthFor(nodes, dispatch),
-		RouterEvents:          s.routerPort().eventsSnapshot(),
-		RouterCircuitBreakers: s.routerPort().breakerSnapshots(nodes),
+		RouterEvents:          s.routerPort().Events(),
+		RouterCircuitBreakers: s.routerPort().BreakerSnapshots(nodes),
 		ModelInventory:        s.dashboardModelInventory(nodes),
 		PipelinePlans:         s.dashboardPipelinePlans(nodes),
 	}

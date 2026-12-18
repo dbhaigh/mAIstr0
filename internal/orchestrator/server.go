@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/maistr0/maistr0/internal/logging"
+	"github.com/maistr0/maistr0/internal/router"
 	"io/fs"
 	"net/http"
 	"strconv"
@@ -61,7 +62,7 @@ type Server struct {
 	planner           *taskPlanner
 	election          *electionComponent
 	events            *hub.Hub
-	router            *routerComponent
+	router            *router.Component
 	harness           *harnessManager
 	syncer            syncerAPI
 	metrics           *operationalMetrics
@@ -362,7 +363,7 @@ func NewWithConfigAndBackends(cfg config.OrchestratorConfig, additional ...agent
 }
 
 func (s *Server) configureRouter(cfg config.OrchestratorConfig) {
-	s.router.configure(cfg)
+	s.router.Configure(router.SettingsFromConfig(cfg))
 	s.election.setDiscoveryHMACKey(cfg.DiscoveryHMACKey())
 	if s.modelProvisioner != nil {
 		s.modelProvisioner.vllmOnDemand = cfg.AutoDeployVLLM
@@ -448,7 +449,7 @@ func newWithMemoryHarnessAndConcurrency(
 		modelProvisioner:  provisioner,
 		election:          election,
 		events:            events,
-		router:            newRouterComponent(),
+		router:            router.New(router.DefaultEventCapacity),
 		syncer:            syncer,
 		metrics:           metrics,
 		tasks:             tasks,

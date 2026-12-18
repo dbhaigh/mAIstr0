@@ -44,7 +44,7 @@ func TestRouterLifecycleAndPrivateLogs(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer secret-token")
 			server.Mux().ServeHTTP(recorder, req)
 			requestID := recorder.Header().Get("X-Request-ID")
-			events := server.router.events.snapshot()
+			events := server.router.Events()
 			if len(events) < 2 || events[0].Phase != "accepted" || events[len(events)-1].Phase != test.terminal {
 				t.Fatalf("lifecycle terminal = %+v", events)
 			}
@@ -88,7 +88,7 @@ func TestRouterLifecycleCancellationHasTerminalEvent(t *testing.T) {
 	cancel()
 	req := httptest.NewRequest(http.MethodPost, "/router/v1/chat/completions", strings.NewReader(`{"model":"demo"}`)).WithContext(ctx)
 	server.Mux().ServeHTTP(httptest.NewRecorder(), req)
-	events := server.router.events.snapshot()
+	events := server.router.Events()
 	if len(events) < 2 || events[len(events)-1].Phase != "failed" || events[len(events)-1].FailureClass != "cancelled" {
 		t.Fatalf("cancellation lifecycle = %+v", events)
 	}

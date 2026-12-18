@@ -18,6 +18,7 @@ import (
 	"github.com/maistr0/maistr0/internal/inferroute"
 	"github.com/maistr0/maistr0/internal/logging"
 	"github.com/maistr0/maistr0/internal/memory"
+	"github.com/maistr0/maistr0/internal/router"
 	"github.com/maistr0/maistr0/internal/scheduler"
 	"github.com/maistr0/maistr0/internal/taskmgr"
 )
@@ -180,7 +181,7 @@ func (d *dispatcherComponent) prepareDispatchPlan(
 				if prior.Status == taskmgr.DispatchAttemptRunning {
 					plan.blocked = true
 				}
-				plan.alreadyTried[routerPairKey(prior.NodeID, prior.Model)] = true
+				plan.alreadyTried[router.PairKey(prior.NodeID, prior.Model)] = true
 				if prior.FailureClass == taskmgr.DispatchFailureClassOutcomeUnknown {
 					plan.failure = newDispatchFailure(dispatchPhaseExecution, taskmgr.ErrOutcomeUnknown)
 					plan.failure.failureClass = taskmgr.DispatchFailureClassOutcomeUnknown
@@ -198,7 +199,7 @@ func (d *dispatcherComponent) prepareDispatchPlan(
 		plan.failure.failureClass = "attempt_limit"
 	}
 	if !plan.blocked && plan.failure == nil &&
-		plan.alreadyTried[routerPairKey(plan.assignment.NodeID, plan.assignment.Model)] {
+		plan.alreadyTried[router.PairKey(plan.assignment.NodeID, plan.assignment.Model)] {
 		retry, retryErr := d.retryAssignment(ctx, plan.assignment.Subtask, plan.alreadyTried)
 		if retryErr != nil {
 			cause := dispatchContextFailure(ctx)
@@ -333,7 +334,7 @@ func (d *dispatcherComponent) retryBeforeDispatch(
 	attempt int,
 ) dispatchAttemptResult {
 	result := dispatchAttemptResult{assignment: current}
-	alreadyTried[routerPairKey(current.NodeID, current.Model)] = true
+	alreadyTried[router.PairKey(current.NodeID, current.Model)] = true
 	retry, retryErr := d.retryAssignment(ctx, current.Subtask, alreadyTried)
 	retryAllowed := retryErr == nil && (!requireActiveContext || ctx.Err() == nil)
 	if retryAllowed {
@@ -396,7 +397,7 @@ func (d *dispatcherComponent) executeReservedDispatch(
 		candidateResult := d.runCandidateSeries(ctx, taskID, current, prompt, nil)
 		reservation.Release()
 		for _, attempted := range candidateResult.attempted {
-			alreadyTried[routerPairKey(attempted.NodeID, attempted.Model)] = true
+			alreadyTried[router.PairKey(attempted.NodeID, attempted.Model)] = true
 		}
 
 		attemptErr, retryable := candidateResult.err, candidateResult.retryable
@@ -416,7 +417,7 @@ func (d *dispatcherComponent) executeReservedDispatch(
 			result.failure.httpStatus = candidateResult.httpStatus
 			result.failure.policyAttempt = attempt + 1
 		} else {
-			alreadyTried[routerPairKey(current.NodeID, current.Model)] = true
+			alreadyTried[router.PairKey(current.NodeID, current.Model)] = true
 			if !sleepWithContext(ctx, d.retryPolicy.delay(attempt)) {
 				result.failure = contextDispatchFailure(ctx, dispatchPhaseRetryBackoff, context.Canceled)
 				result.failure.policyAttempt = attempt + 1

@@ -9,6 +9,7 @@ import (
 
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/engine"
+	"github.com/maistr0/maistr0/internal/router"
 	"github.com/maistr0/maistr0/internal/scheduler"
 )
 
@@ -79,7 +80,7 @@ func (d *dispatcherComponent) retryAssignment(
 	for _, node := range nodes {
 		models := make([]engine.Model, 0, len(node.Models))
 		for _, model := range node.Models {
-			if !excluded[routerPairKey(node.ID, model.Name)] {
+			if !excluded[router.PairKey(node.ID, model.Name)] {
 				models = append(models, model)
 			} else {
 				scheduler.LogDecision("retry_filter", "already_tried", node, model.Name, 0, scheduler.ScoreFactors{})

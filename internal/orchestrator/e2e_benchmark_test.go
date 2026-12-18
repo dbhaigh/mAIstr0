@@ -19,6 +19,7 @@ import (
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/engine"
 	"github.com/maistr0/maistr0/internal/hardware"
+	"github.com/maistr0/maistr0/internal/router"
 )
 
 type e2eWorker struct {
@@ -235,7 +236,7 @@ func TestEndToEndInferenceBenchmarks(t *testing.T) {
 				for i, worker := range workers[:target.Nodes] {
 					server.registry.Upsert(e2eNode(worker, i))
 				}
-				server.router.events = newRouterEventLog(20000)
+				server.router.ResetEvents(20000)
 				before = server.metrics.snapshot()
 			}
 			result, err := benchrun.RunWorkload(context.Background(), client, target, workload, 5*time.Second)
@@ -252,9 +253,9 @@ func TestEndToEndInferenceBenchmarks(t *testing.T) {
 				wantErrors = 1
 			}
 			if result.Errors != wantErrors {
-				var events []routerRequestEvent
+				var events []router.Event
 				if server != nil {
-					events = server.router.events.snapshot()
+					events = server.router.Events()
 					events = events[max(0, len(events)-6):]
 				}
 				t.Fatalf("%s/%s errors = %d, want %d; first=%+v; terminal events=%+v", target.Name, workload.Name, result.Errors, wantErrors, result.Samples[0], events)
@@ -287,7 +288,7 @@ func TestEndToEndInferenceBenchmarks(t *testing.T) {
 				}
 				var waits, setup []float64
 				queued, admitted := make(map[string]time.Time), make(map[string]time.Time)
-				for _, event := range server.router.events.snapshot() {
+				for _, event := range server.router.Events() {
 					switch event.Phase {
 					case "queued":
 						queued[event.AttemptID] = event.Timestamp
