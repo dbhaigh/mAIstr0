@@ -75,7 +75,9 @@ func TestPageSnapshotEncodingFailureParity(t *testing.T) {
 	}
 }
 
-func TestPageSnapshotBoxedReferenceParity(t *testing.T) {
+// paritySnapshot returns shuffled records with legacy, duplicate, and
+// unknown-origin cases.
+func paritySnapshot() Snapshot {
 	snapshot := benchmarkHistorySnapshot(80)
 	snapshot.Experiences = append(snapshot.Experiences,
 		Experience{ID: 81, Description: "legacy empty origin"},
@@ -102,6 +104,11 @@ func TestPageSnapshotBoxedReferenceParity(t *testing.T) {
 	rng.Shuffle(len(snapshot.Experiences), func(i, j int) {
 		snapshot.Experiences[i], snapshot.Experiences[j] = snapshot.Experiences[j], snapshot.Experiences[i]
 	})
+	return snapshot
+}
+
+func TestPageSnapshotBoxedReferenceParity(t *testing.T) {
+	snapshot := paritySnapshot()
 	for _, test := range []struct {
 		name          string
 		cursor, upper map[string]uint64
@@ -146,6 +153,52 @@ func TestPageSnapshotBoxedReferenceParity(t *testing.T) {
 				cursor = gotCursor
 			}
 			t.Fatal("pagination did not terminate")
+		})
+	}
+}
+
+func TestSplitSnapshotMatchesPageSnapshotLoop(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		watermarks map[string]uint64
+		limit      int64
+		envelope   int
+	}{
+		{"one-page", map[string]uint64{"benchmark": 80, "other": 4}, 1 << 20, 0},
+		{"many-pages", map[string]uint64{"benchmark": 80, "other": 4}, 1024, 128},
+		{"bounded", map[string]uint64{"benchmark": 75, "other": 3, "legacy": 1}, 1024, 0},
+		{"derived-watermarks", nil, 1024, 0},
+		{"oversized", map[string]uint64{"benchmark": 80}, 128, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			snapshot := paritySnapshot()
+			snapshot.Watermarks = test.watermarks
+			upper := cloneWatermarks(snapshot.Watermarks)
+			if len(upper) == 0 {
+				upper = snapshotWatermarks(snapshot)
+			}
+			var want []Snapshot
+			var wantErr error
+			cursor := map[string]uint64{}
+			for range 100 {
+				page, next, more, err := PageSnapshot(snapshot, cursor, upper, test.limit, test.envelope)
+				if err != nil {
+					wantErr = err
+					break
+				}
+				want = append(want, page)
+				if !more {
+					break
+				}
+				cursor = next
+			}
+			got, gotErr := SplitSnapshot(snapshot, test.limit, test.envelope)
+			if fmt.Sprint(gotErr) != fmt.Sprint(wantErr) || (gotErr == nil && !reflect.DeepEqual(got, want)) {
+				t.Fatalf("SplitSnapshot = %d pages, %v; PageSnapshot loop = %d pages, %v", len(got), gotErr, len(want), wantErr)
+			}
+			if test.name == "many-pages" && len(got) < 3 {
+				t.Fatalf("pages = %d, want several", len(got))
+			}
 		})
 	}
 }

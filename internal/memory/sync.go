@@ -398,40 +398,45 @@ func snapshotSince(snapshot Snapshot, watermarks map[string]uint64) Snapshot {
 	totalRecords := len(snapshot.Experiences) + len(snapshot.Facts) +
 		len(snapshot.Performances) + len(snapshot.Dialogues)
 	estimatedRecords := estimateSnapshotDelta(snapshot.Watermarks, watermarks, totalRecords)
+	filter := watermarkFilter{watermarks: watermarks}
 	experienceCapacity := estimateSliceCapacity(len(snapshot.Experiences), totalRecords, estimatedRecords)
-	for _, experience := range snapshot.Experiences {
-		if recordIsNewer(experience.Origin, experience.Sequence, watermarks) {
+	for i := range snapshot.Experiences {
+		experience := &snapshot.Experiences[i]
+		if filter.includes(experience.Origin, experience.Sequence) {
 			if filtered.Experiences == nil && experienceCapacity != 0 {
 				filtered.Experiences = make([]Experience, 0, experienceCapacity)
 			}
-			filtered.Experiences = append(filtered.Experiences, experience)
+			filtered.Experiences = append(filtered.Experiences, *experience)
 		}
 	}
 	factCapacity := estimateSliceCapacity(len(snapshot.Facts), totalRecords, estimatedRecords)
-	for _, fact := range snapshot.Facts {
-		if recordIsNewer(fact.Origin, fact.Sequence, watermarks) {
+	for i := range snapshot.Facts {
+		fact := &snapshot.Facts[i]
+		if filter.includes(fact.Origin, fact.Sequence) {
 			if filtered.Facts == nil && factCapacity != 0 {
 				filtered.Facts = make([]Fact, 0, factCapacity)
 			}
-			filtered.Facts = append(filtered.Facts, fact)
+			filtered.Facts = append(filtered.Facts, *fact)
 		}
 	}
 	performanceCapacity := estimateSliceCapacity(len(snapshot.Performances), totalRecords, estimatedRecords)
-	for _, performance := range snapshot.Performances {
-		if recordIsNewer(performance.Origin, performance.Sequence, watermarks) {
+	for i := range snapshot.Performances {
+		performance := &snapshot.Performances[i]
+		if filter.includes(performance.Origin, performance.Sequence) {
 			if filtered.Performances == nil && performanceCapacity != 0 {
 				filtered.Performances = make([]Performance, 0, performanceCapacity)
 			}
-			filtered.Performances = append(filtered.Performances, performance)
+			filtered.Performances = append(filtered.Performances, *performance)
 		}
 	}
 	dialogueCapacity := estimateSliceCapacity(len(snapshot.Dialogues), totalRecords, estimatedRecords)
-	for _, dialogue := range snapshot.Dialogues {
-		if recordIsNewer(dialogue.Origin, dialogue.Sequence, watermarks) {
+	for i := range snapshot.Dialogues {
+		dialogue := &snapshot.Dialogues[i]
+		if filter.includes(dialogue.Origin, dialogue.Sequence) {
 			if filtered.Dialogues == nil && dialogueCapacity != 0 {
 				filtered.Dialogues = make([]DialogueRecord, 0, dialogueCapacity)
 			}
-			filtered.Dialogues = append(filtered.Dialogues, dialogue)
+			filtered.Dialogues = append(filtered.Dialogues, *dialogue)
 		}
 	}
 	return filtered
@@ -446,7 +451,7 @@ func allWatermarksZero(watermarks map[string]uint64) bool {
 	return true
 }
 
-// Sequence deltas guide capacity only; recordIsNewer remains the filtering authority.
+// Sequence deltas guide capacity only; watermarkFilter remains the filtering authority.
 func estimateSnapshotDelta(snapshotWatermarks, watermarks map[string]uint64, totalRecords int) int {
 	remaining := 0
 	for origin, snapshotSequence := range snapshotWatermarks {
@@ -484,8 +489,23 @@ func estimateSliceCapacity(recordCount, totalRecords, estimatedRecords int) int 
 	return capacity
 }
 
-func recordIsNewer(origin string, sequence uint64, watermarks map[string]uint64) bool {
-	return origin == "" || sequence == 0 || sequence > watermarks[origin]
+// watermarkFilter selects records newer than a peer's watermarks. Legacy
+// records always qualify. It caches the last origin's watermark because
+// snapshot records cluster by origin.
+type watermarkFilter struct {
+	watermarks map[string]uint64
+	origin     string
+	watermark  uint64
+}
+
+func (f *watermarkFilter) includes(origin string, sequence uint64) bool {
+	if origin == "" || sequence == 0 {
+		return true
+	}
+	if origin != f.origin {
+		f.origin, f.watermark = origin, f.watermarks[origin]
+	}
+	return sequence > f.watermark
 }
 
 func cloneWatermarks(watermarks map[string]uint64) map[string]uint64 {

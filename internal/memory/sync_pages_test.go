@@ -203,6 +203,9 @@ func TestSnapshotSincePreservesFilteringAndWatermarkSemantics(t *testing.T) {
 			{ID: 2, Origin: "node-a", Sequence: 3},
 			{ID: 3, Sequence: 10},
 			{ID: 4, Origin: "node-b", Sequence: 4},
+			// Alternating origins must not reuse the previous origin's watermark.
+			{ID: 5, Origin: "node-a", Sequence: 2},
+			{ID: 6, Origin: "node-b", Sequence: 2},
 		},
 		Facts: []Fact{
 			{Key: "equal", Origin: "node-a", Sequence: 2},
@@ -229,6 +232,7 @@ func TestSnapshotSincePreservesFilteringAndWatermarkSemantics(t *testing.T) {
 			{ID: 2, Origin: "node-a", Sequence: 3},
 			{ID: 3, Sequence: 10},
 			{ID: 4, Origin: "node-b", Sequence: 4},
+			{ID: 6, Origin: "node-b", Sequence: 2},
 		},
 		Facts: []Fact{
 			{Key: "new", Origin: "node-a", Sequence: 4},

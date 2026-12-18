@@ -471,7 +471,9 @@ no Go executable, and no toolchain was installed for this task.
 The page-transfer path now reuses its local record slice as pager scratch and
 counts each record's JSON size with a reusable encoder instead of retaining a
 fresh `json.Marshal` byte slice. `snapshotSince` uses watermark deltas only as
-bounded capacity hints; record filtering still follows `recordIsNewer`. An
+bounded capacity hints; record filtering still follows `recordIsNewer` (since
+replaced by the equivalent `watermarkFilter`; see
+[round two](#memory-sync-hot-path-round-two-2026-12-18)). An
 all-zero request watermark takes an equivalent full-copy path because every
 record qualifies. Unsupported peer versions still use the existing full
 snapshot fallback.
@@ -502,9 +504,20 @@ unchanged-path control also had high variance. For 100K `snapshotSince`, the
 latest comparison measured **19.384 -> 8.963 ms/op (-53.76%)** at 0% consumed,
 **2.241 -> 3.350 ms/op (+49.51%)** at 90%, **951.1 us -> 2.715 ms/op
 (+185.46%)** at 99%, and **849.9 us -> 2.685 ms/op (+215.90%)** at 100%.
-Treat these timings as a potential regression and re-run on a controlled host
-before drawing a latency conclusion; the stable allocation/byte reductions
-above are the measured gains.
+These timings were flagged as a potential regression pending a controlled
+re-run; the stable allocation/byte reductions above were the measured gains.
+
+**Resolved 2026-12-18: no timing regression.** The change's parent `efd09b4`
+and `dd846fc` were re-measured on WSL2 Ubuntu 24.04 linux/amd64 (Go 1.27.5,
+same CPU), interleaving the two builds over six rounds at
+`-benchtime=200ms -cpu=2`. `MemoryHistoryPageTransfer/100K` improved
+**222.0 -> 178.4 ms/op (-19.67%, p=0.009)**; 10K was unchanged (p=0.180).
+100K `snapshotSince` improved **27.134 -> 8.616 ms/op (-68.24%, p=0.002)** at
+0% consumed and **2.364 -> 1.144 ms/op (-51.62%, p=0.002)** at 90%, and was
+unchanged at 99% (p=0.180) and 100% (**904.7 -> 903.7 us/op**, p=0.699). The
+10K cases improved at 0%, 90% and 99% and were unchanged at 100% (p=0.132).
+The B/op and allocation reductions matched the figures above. The Windows
+slowdowns were host noise, not a property of the change.
 
 The after measurements are reproducible with:
 
@@ -567,4 +580,118 @@ go test ./internal/nodeagent -run '^$' -bench '^BenchmarkBuildSnapshot$' `
 go test ./internal/cluster -run '^$' `
   -bench '^BenchmarkRegistrySnapshot100Nodes/All$' `
   -benchmem -count=10 -benchtime=200ms -cpu=2
+```
+
+## Memory-sync hot path round two (2026-12-18)
+
+Handoff item P9 profiled `PageSnapshot`, `SplitSnapshot`, and `snapshotSince`
+at `be5d816` on WSL2 Ubuntu 24.04 linux/amd64 (Go 1.27.5, AMD Ryzen AI 9
+HX 370). In the 100K page transfer, `PageSnapshot` accounted for 57% of CPU.
+Every page rebuilt a boxed sort record for every snapshot record, including
+records earlier pages had already sent, and sorted all of them again. Record
+construction allocated about 5.6 MB per page, and growing the page's output
+slices was the next-largest allocation site. `SplitSnapshot`, which the
+node-agent push path reaches through `memorysync.MarshalPages`, called
+`PageSnapshot` once per page, so it sorted the whole snapshot once per page.
+Peer GET pages from bbolt stores use the indexed `loadPageSnapshot` and are
+unchanged; `PageSnapshot` serves in-memory stores and the split path.
+
+### Changes retained
+
+- **Exact-size pages:** `snapshotPage` counts record kinds and allocates each
+  output slice once. Empty kinds remain non-nil and still encode as `[]`.
+- **Filter before sorting:** `snapshotPageRecords` builds sort records only
+  for the page window. Records at or below the cursor or above the upper bound
+  are ones `syncpage` skips, and cursors only grow, so dropping them before
+  the sort cannot change a page. Legacy records (empty origin or sequence 0)
+  are always kept because their synthetic sequences number the complete legacy
+  set. Records whose literal origin is `legacy` are not upper-filtered because
+  `syncpage` raises that bound to cover the numbered legacy records. A
+  count-then-append variant was measured first; its second walk over the large
+  `Experience` values regressed `ProfileSyncPage/100000/0` by 12.65%. The
+  retained single pass uses `estimateSnapshotDelta` as its capacity hint.
+- **Sort once per split:** `syncpage.Pager` separates sorting from page
+  filling and starts each page at the record where the previous page stopped,
+  with the carried cursor. Every earlier record was either sent (so it is at
+  or below the cursor) or out of bounds, so a stateless call skips it as well;
+  the record that overflowed the previous page is considered first.
+  `SplitSnapshot` uses the pager and keeps its no-progress guard.
+- **`snapshotSince` origin cache:** `watermarkFilter` replaces
+  `recordIsNewer` with the same predicate: legacy records always qualify, and
+  other records need `sequence > watermarks[origin]`. It caches the last
+  origin's watermark because snapshot records cluster by origin. The loops
+  index the source slices instead of copying records they skip.
+
+`syncpage.Record` now uses the record's input position as a final sort key.
+Exact duplicates (same origin, sequence, and entity key) used to resolve in
+whatever order the unstable `sort.Slice` produced; only the first is sent,
+because the others are then at or below the cursor. They now resolve in input
+order, independent of the sort algorithm and of pre-filtering. Stores keep
+entity keys unique, so production snapshots do not contain such duplicates.
+Watermarks, cursors, page boundaries, the wire format, the mixed-version
+fallback, and the `internal/memorysync` Exchange transport are unchanged.
+
+New tests compare the pager with repeated stateless calls, pin the
+exact-duplicate tie order, compare `SplitSnapshot` with the stateless
+`PageSnapshot` loop, and cover alternating origins in `snapshotSince`. Each
+was checked to fail when the behavior it guards was deliberately broken.
+Existing parity, characterization, and contract tests are unchanged. The new
+`BenchmarkMemorySnapshotSplit` measures `SplitSnapshot` plus `json.Marshal`
+of each 1 MiB page.
+
+### Results
+
+Ten rounds alternated prebuilt `be5d816` and candidate test binaries at
+`-benchtime=200ms -cpu=2`, compared with the pinned `benchstat`. Every change
+listed is p<0.001 (n=10) unless marked unchanged.
+
+| Benchmark | Time/op | B/op | allocs/op |
+|---|---|---|---|
+| `MemoryHistoryPageTransfer/10K` | 12.20 -> 10.80 ms (-11.50%) | 24.20 -> 17.45 MiB (-27.91%) | 237 -> 191 (-19.41%) |
+| `MemoryHistoryPageTransfer/100K` | 164.0 -> 132.2 ms (-19.38%) | 354.7 -> 238.1 MiB (-32.89%) | 1,816 -> 1,462 (-19.49%) |
+| `MemorySnapshotSplit/10K` | 12.11 -> 9.34 ms (-22.90%) | 18.34 -> 10.90 MiB (-40.56%) | 191 -> 120.5 (-36.91%) |
+| `MemorySnapshotSplit/100K` | 171.05 -> 82.27 ms (-51.90%) | 246.64 -> 64.10 MiB (-74.01%) | 1,198 -> 548 (-54.26%) |
+| `ProfileSyncPage/100000/0` | unchanged (p=0.684) | 15.62 -> 13.47 MiB (-13.74%) | 79 -> 64 (-18.99%) |
+| `ProfileSyncPage/100000/90` | 7.610 -> 4.943 ms (-35.04%) | 15.62 -> 7.96 MiB (-49.01%) | 79 -> 63 (-20.25%) |
+| `ProfileSyncPage/100000/99` | 4.489 -> 1.441 ms (-67.90%) | 7.62 -> 1.71 MiB (-77.51%) | 68 -> 56 (-17.65%) |
+| `ProfileSyncPage/100000/100` | 3,263 -> 373.1 us (-88.57%) | 5,474 -> 1.54 KiB (-99.97%) | 23 -> 19 (-17.39%) |
+| `SnapshotSince/100K/0` | unchanged (p=0.315) | unchanged | unchanged |
+| `SnapshotSince/100K/90` | 1,133.8 -> 831.1 us (-26.70%) | unchanged | unchanged |
+| `SnapshotSince/100K/99` | 879.4 -> 309.3 us (-64.83%) | unchanged | unchanged |
+| `SnapshotSince/100K/100` | 864.3 -> 265.5 us (-69.28%) | unchanged | unchanged |
+
+`ProfileSyncPage` rows are the 100K-record page request at 0%, 90%, 99%, and
+100% consumed. Its p99 request latency at 100% fell **12,269.5 -> 700.6 us
+(-94.29%)**. The 10K cases moved in the same direction: page requests improved
+9.40%, 28.24%, 66.66%, and 90.10% across those positions, and
+`snapshotSince` was unchanged at 0% (p=0.143) and improved 47.64%, 74.79%, and
+80.34% at 90%, 99%, and 100%. The encoded snapshot remained **23,666,798
+bytes**. `snapshotSince` allocations are dominated by its output, so its
+B/op and allocs/op did not change. B/op is bytes allocated per operation, not
+peak or retained heap; no peak-memory claim is made.
+
+### Rejected or deferred
+
+- **Page-buffer reuse in the pager:** reusing one page slice across calls cut
+  `MemorySnapshotSplit` B/op by 7.65% and allocs/op by 60%, but time was
+  unchanged (p=1.000 and p=0.180). It also requires callers to treat each page
+  as valid only until the next call; the pager parity test, which keeps every
+  page, failed on exactly that aliasing. It was reverted.
+- No `sync.Pool` was added; no retained-scratch problem was measured.
+  `sort.Slice` was kept because sorting no longer appears in the split
+  profile.
+- **Remaining cost:** after-profiles of the split path attribute about 40% of
+  CPU to sizing each record with the JSON size encoder and 38% to the final
+  `json.Marshal` of each page, so every record is encoded twice. Removing that
+  changes how page bytes are produced and is left as a follow-up.
+- `taskmgr.SplitTasks` and `PageTasks` repeat the per-page sort and could use
+  `syncpage.Pager`; that is outside P9's memory-sync scope.
+
+Reproduce against a baseline worktree by alternating the two checkouts and
+passing the combined outputs to the pinned `benchstat` command:
+
+```sh
+go test ./internal/memory -run '^$' \
+  -bench '^(BenchmarkMemoryHistoryPageTransfer|BenchmarkMemorySnapshotSplit|BenchmarkSnapshotSince|BenchmarkProfileSyncPage)$' \
+  -benchmem -count=1 -benchtime=200ms -cpu=2
 ```

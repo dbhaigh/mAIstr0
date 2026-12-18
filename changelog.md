@@ -15,6 +15,11 @@
 - Raised the per-package `go test` timeout in CI and `build/ci-local.*` from
   120 to 300 seconds; hosted Windows runners take up to about 105 seconds for
   the bbolt-heavy packages.
+- Memory-sync pagination now sorts a snapshot once when splitting it into
+  pages and skips already-sent records before sorting. Splitting a 100K-record
+  snapshot takes about half the time and a quarter of the allocated bytes;
+  payloads, cursors, watermarks, and page limits are unchanged. See
+  [docs/performance-evaluation.md](docs/performance-evaluation.md#memory-sync-hot-path-round-two-2026-12-18).
 
 ## 0.1.1.27 (2026-12-07)
 

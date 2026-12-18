@@ -176,6 +176,36 @@ func BenchmarkMemoryHistoryPageTransfer(b *testing.B) {
 	}
 }
 
+// BenchmarkMemorySnapshotSplit measures the push path's whole-snapshot split
+// and per-page marshaling used by memorysync.MarshalPages.
+func BenchmarkMemorySnapshotSplit(b *testing.B) {
+	for _, fixture := range []struct {
+		name  string
+		count int
+	}{{"10K", 10_000}, {"100K", 100_000}} {
+		b.Run(fixture.name, func(b *testing.B) {
+			snapshot := benchmarkHistorySnapshot(fixture.count)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				pages, err := SplitSnapshot(snapshot, 1<<20, 0)
+				if err != nil {
+					b.Fatal(err)
+				}
+				for _, page := range pages {
+					body, err := json.Marshal(page)
+					if err != nil {
+						b.Fatal(err)
+					}
+					if len(body) > 1<<20 {
+						b.Fatalf("page size = %d bytes, exceeds 1 MiB", len(body))
+					}
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkSnapshotSince(b *testing.B) {
 	for _, fixture := range []struct {
 		name  string

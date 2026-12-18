@@ -1,6 +1,7 @@
 package syncpage
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"sort"
@@ -13,6 +14,10 @@ type Record[T any] struct {
 	Origin   string
 	Sequence uint64
 	Key      string
+	// position is the record's input index. It orders records whose keys are
+	// otherwise identical, so results do not depend on the sort algorithm or on
+	// records a caller filtered out before paging.
+	position int
 }
 
 // KeyFuncs compares values by their ordering key and formats the key for errors.
@@ -71,6 +76,59 @@ func next[T any](
 	key *KeyFuncs[T],
 	inPlace bool,
 ) ([]T, map[string]uint64, bool, error) {
+	eligible, legacyUpper := prepare(records, upper, key, inPlace)
+	page, nextCursor, _, more, err := fill(eligible, 0, cursor, upper, legacyUpper, maxBytes, baseBytes, encodedSize, key)
+	return page, nextCursor, more, err
+}
+
+// Pager pages records that it sorts once. Each Next call returns the page that
+// NextWithKeySizeInPlace would return for the cursor reached by earlier pages.
+type Pager[T any] struct {
+	eligible    []Record[T]
+	legacyUpper uint64
+	cursor      map[string]uint64
+	upper       map[string]uint64
+	start       int
+	maxBytes    int64
+	baseBytes   int
+	encodedSize func(T) (int, error)
+	key         KeyFuncs[T]
+}
+
+// NewPager takes ownership of records, which it reorders as scratch storage.
+// It retains cursor and upper, which the caller must not modify while paging.
+func NewPager[T any](
+	records []Record[T],
+	cursor, upper map[string]uint64,
+	maxBytes int64,
+	baseBytes int,
+	encodedSize func(T) (int, error),
+	key KeyFuncs[T],
+) (*Pager[T], error) {
+	if encodedSize == nil || key.Compare == nil || key.Format == nil {
+		return nil, errors.New("syncpage: size callback, key comparison, and formatting are required")
+	}
+	eligible, legacyUpper := prepare(records, upper, &key, true)
+	return &Pager[T]{
+		eligible: eligible, legacyUpper: legacyUpper, cursor: cursor, upper: upper,
+		maxBytes: maxBytes, baseBytes: baseBytes, encodedSize: encodedSize, key: key,
+	}, nil
+}
+
+// Next returns the next page and whether more pages remain.
+func (p *Pager[T]) Next() ([]T, bool, error) {
+	page, nextCursor, stop, more, err := fill(
+		p.eligible, p.start, p.cursor, p.upper, p.legacyUpper, p.maxBytes, p.baseBytes, p.encodedSize, &p.key,
+	)
+	if err != nil {
+		return nil, false, err
+	}
+	p.start, p.cursor = stop, nextCursor
+	return page, more, nil
+}
+
+// prepare numbers legacy records and sorts every record into page order.
+func prepare[T any](records []Record[T], upper map[string]uint64, key *KeyFuncs[T], inPlace bool) ([]Record[T], uint64) {
 	var eligible []Record[T]
 	if inPlace {
 		eligible = records[:0]
@@ -78,7 +136,8 @@ func next[T any](
 		eligible = make([]Record[T], 0, len(records))
 	}
 	legacyRecords := make([]Record[T], 0)
-	for _, record := range records {
+	for index, record := range records {
+		record.position = index
 		if record.Origin == "" || record.Sequence == 0 {
 			legacyRecords = append(legacyRecords, record)
 		} else {
@@ -107,14 +166,30 @@ func next[T any](
 		}
 		return compareKeys(left, right, key) < 0
 	})
+	return eligible, legacyUpper
+}
 
+// fill pages sorted records from start. It returns the index at which the next
+// page starts; records before it are at or below the returned cursor or out of
+// bounds, so a later page would skip them.
+func fill[T any](
+	eligible []Record[T],
+	start int,
+	cursor, upper map[string]uint64,
+	legacyUpper uint64,
+	maxBytes int64,
+	baseBytes int,
+	encodedSize func(T) (int, error),
+	key *KeyFuncs[T],
+) ([]T, map[string]uint64, int, bool, error) {
 	nextCursor := make(map[string]uint64, len(cursor)+len(upper))
 	for origin, sequence := range cursor {
 		nextCursor[origin] = sequence
 	}
 	page := make([]T, 0)
 	size := int64(baseBytes)
-	for index, record := range eligible {
+	for index := start; index < len(eligible); index++ {
+		record := eligible[index]
 		if record.Sequence <= nextCursor[record.Origin] {
 			continue
 		}
@@ -127,7 +202,7 @@ func next[T any](
 		}
 		encodedBytes, err := encodedSize(record.Value)
 		if err != nil {
-			return nil, nil, false, err
+			return nil, nil, 0, false, err
 		}
 		recordSize := int64(encodedBytes + 1)
 		if size+recordSize > maxBytes {
@@ -136,21 +211,18 @@ func next[T any](
 				if key != nil {
 					recordKey = key.Format(record.Value)
 				}
-				return nil, nil, false, fmt.Errorf("%w: sync record %q from %q exceeds %d bytes",
+				return nil, nil, 0, false, fmt.Errorf("%w: sync record %q from %q exceeds %d bytes",
 					ErrRecordTooLarge, recordKey, record.Origin, maxBytes)
 			}
-			return page, nextCursor, true, nil
+			return page, nextCursor, index, true, nil
 		}
 		page = append(page, record.Value)
 		size += recordSize
 		if record.Sequence > nextCursor[record.Origin] {
 			nextCursor[record.Origin] = record.Sequence
 		}
-		if index == len(eligible)-1 {
-			return page, nextCursor, false, nil
-		}
 	}
-	return page, nextCursor, false, nil
+	return page, nextCursor, len(eligible), false, nil
 }
 
 func sizeFromEncoder[T any](encode func(T) ([]byte, error)) func(T) (int, error) {
@@ -165,13 +237,13 @@ func sizeFromEncoder[T any](encode func(T) ([]byte, error)) func(T) (int, error)
 
 func compareKeys[T any](left, right Record[T], key *KeyFuncs[T]) int {
 	if key != nil {
-		return key.Compare(left.Value, right.Value)
-	}
-	if left.Key < right.Key {
+		if order := key.Compare(left.Value, right.Value); order != 0 {
+			return order
+		}
+	} else if left.Key < right.Key {
 		return -1
-	}
-	if left.Key > right.Key {
+	} else if left.Key > right.Key {
 		return 1
 	}
-	return 0
+	return cmp.Compare(left.position, right.position)
 }

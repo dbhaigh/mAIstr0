@@ -3,38 +3,35 @@ package memory
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 
 	"github.com/maistr0/maistr0/internal/syncpage"
 )
 
-func PageSnapshot(snapshot Snapshot, cursor, upper map[string]uint64, maxBytes int64, envelopeBytes int) (Snapshot, map[string]uint64, bool, error) {
-	records := make([]syncpage.Record[any], 0, len(snapshot.Experiences)+len(snapshot.Facts)+len(snapshot.Performances)+len(snapshot.Dialogues))
-	for i := range snapshot.Experiences {
-		experience := &snapshot.Experiences[i]
-		records = append(records, syncpage.Record[any]{
-			Value: experience, Origin: experience.Origin, Sequence: experience.Sequence,
-		})
-	}
-	for i := range snapshot.Facts {
-		fact := &snapshot.Facts[i]
-		records = append(records, syncpage.Record[any]{
-			Value: fact, Origin: fact.Origin, Sequence: fact.Sequence,
-		})
-	}
-	for i := range snapshot.Performances {
-		performance := &snapshot.Performances[i]
-		records = append(records, syncpage.Record[any]{
-			Value: performance, Origin: performance.Origin, Sequence: performance.Sequence,
-		})
-	}
-	for i := range snapshot.Dialogues {
-		dialogue := &snapshot.Dialogues[i]
-		records = append(records, syncpage.Record[any]{
-			Value: dialogue, Origin: dialogue.Origin, Sequence: dialogue.Sequence,
-		})
-	}
+var snapshotKeys = syncpage.KeyFuncs[any]{Compare: compareSnapshotKeys, Format: formatSnapshotKey}
 
+func PageSnapshot(snapshot Snapshot, cursor, upper map[string]uint64, maxBytes int64, envelopeBytes int) (Snapshot, map[string]uint64, bool, error) {
+	records := snapshotPageRecords(snapshot, cursor, upper)
+	baseBytes, err := snapshotPageBaseBytes(upper, envelopeBytes)
+	if err != nil {
+		return Snapshot{}, nil, false, err
+	}
+	values, nextCursor, more, err := syncpage.NextWithKeySizeInPlace(
+		records, cursor, upper, maxBytes, baseBytes, newJSONSizeEncoder().Size, snapshotKeys,
+	)
+	if err != nil {
+		return Snapshot{}, nil, false, err
+	}
+	page, err := finishSnapshotPage(values, upper, more)
+	if err != nil {
+		return Snapshot{}, nil, false, err
+	}
+	return page, nextCursor, more, nil
+}
+
+// snapshotPageBaseBytes returns the encoded size of an empty page plus its envelope.
+func snapshotPageBaseBytes(upper map[string]uint64, envelopeBytes int) (int, error) {
 	base := Snapshot{
 		Experiences: make([]Experience, 0), Facts: make([]Fact, 0),
 		Performances: make([]Performance, 0), Dialogues: make([]DialogueRecord, 0),
@@ -42,21 +39,97 @@ func PageSnapshot(snapshot Snapshot, cursor, upper map[string]uint64, maxBytes i
 	}
 	baseJSON, err := json.Marshal(base)
 	if err != nil {
-		return Snapshot{}, nil, false, err
+		return 0, err
 	}
-	sizeEncoder := newJSONSizeEncoder()
-	values, nextCursor, more, err := syncpage.NextWithKeySizeInPlace(
-		records, cursor, upper, maxBytes, len(baseJSON)+envelopeBytes,
-		sizeEncoder.Size,
-		syncpage.KeyFuncs[any]{Compare: compareSnapshotKeys, Format: formatSnapshotKey},
-	)
-	if err != nil {
-		return Snapshot{}, nil, false, err
-	}
+	return len(baseJSON) + envelopeBytes, nil
+}
 
+func finishSnapshotPage(values []any, upper map[string]uint64, more bool) (Snapshot, error) {
+	page, err := snapshotPage(values)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if !more {
+		page.Watermarks = cloneWatermarks(upper)
+	}
+	return page, nil
+}
+
+// snapshotPageRecords returns the records a page starting at cursor can
+// contain. Excluded records are ones syncpage would skip, so pages are
+// unchanged while later pages sort only the records not yet sent.
+func snapshotPageRecords(snapshot Snapshot, cursor, upper map[string]uint64) []syncpage.Record[any] {
+	window := pageWindow{cursor: cursor, upper: upper}
+	total := len(snapshot.Experiences) + len(snapshot.Facts) + len(snapshot.Performances) + len(snapshot.Dialogues)
+	records := make([]syncpage.Record[any], 0, estimateSnapshotDelta(upper, cursor, total))
+	records = appendPageRecords(records, snapshot.Experiences, &window, experienceMetadata)
+	records = appendPageRecords(records, snapshot.Facts, &window, factMetadata)
+	records = appendPageRecords(records, snapshot.Performances, &window, performanceMetadata)
+	return appendPageRecords(records, snapshot.Dialogues, &window, dialogueMetadata)
+}
+
+func appendPageRecords[R any](records []syncpage.Record[any], values []R, window *pageWindow, metadata func(*R) (string, uint64)) []syncpage.Record[any] {
+	for i := range values {
+		value := &values[i]
+		origin, sequence := metadata(value)
+		if window.includes(origin, sequence) {
+			records = append(records, syncpage.Record[any]{Value: value, Origin: origin, Sequence: sequence})
+		}
+	}
+	return records
+}
+
+func experienceMetadata(record *Experience) (string, uint64) { return record.Origin, record.Sequence }
+func factMetadata(record *Fact) (string, uint64)             { return record.Origin, record.Sequence }
+func performanceMetadata(record *Performance) (string, uint64) {
+	return record.Origin, record.Sequence
+}
+func dialogueMetadata(record *DialogueRecord) (string, uint64) { return record.Origin, record.Sequence }
+
+// pageWindow applies syncpage's cursor and upper-bound skip rules. It caches
+// the last origin's bounds because snapshot records cluster by origin.
+type pageWindow struct {
+	cursor, upper  map[string]uint64
+	origin         string
+	after, through uint64
+}
+
+func (w *pageWindow) includes(origin string, sequence uint64) bool {
+	if origin == "" || sequence == 0 {
+		// syncpage numbers legacy records across the complete legacy set.
+		return true
+	}
+	if origin != w.origin {
+		w.origin, w.after, w.through = origin, w.cursor[origin], w.upper[origin]
+		if origin == "legacy" {
+			// syncpage raises the legacy upper bound to cover numbered legacy records.
+			w.through = math.MaxUint64
+		}
+	}
+	return sequence > w.after && sequence <= w.through
+}
+
+// snapshotPage copies paged records into exactly sized, non-nil slices so empty
+// record kinds still encode as [].
+func snapshotPage(values []any) (Snapshot, error) {
+	var experiences, facts, performances, dialogues int
+	for _, value := range values {
+		switch value.(type) {
+		case *Experience:
+			experiences++
+		case *Fact:
+			facts++
+		case *Performance:
+			performances++
+		case *DialogueRecord:
+			dialogues++
+		default:
+			return Snapshot{}, fmt.Errorf("memory: unsupported sync record type %T", value)
+		}
+	}
 	page := Snapshot{
-		Experiences: make([]Experience, 0), Facts: make([]Fact, 0),
-		Performances: make([]Performance, 0), Dialogues: make([]DialogueRecord, 0),
+		Experiences: make([]Experience, 0, experiences), Facts: make([]Fact, 0, facts),
+		Performances: make([]Performance, 0, performances), Dialogues: make([]DialogueRecord, 0, dialogues),
 		SyncVersion: SyncProtocolVersion,
 	}
 	for _, value := range values {
@@ -69,14 +142,9 @@ func PageSnapshot(snapshot Snapshot, cursor, upper map[string]uint64, maxBytes i
 			page.Performances = append(page.Performances, *record)
 		case *DialogueRecord:
 			page.Dialogues = append(page.Dialogues, *record)
-		default:
-			return Snapshot{}, nil, false, fmt.Errorf("memory: unsupported sync record type %T", value)
 		}
 	}
-	if !more {
-		page.Watermarks = cloneWatermarks(upper)
-	}
-	return page, nextCursor, more, nil
+	return page, nil
 }
 
 type jsonSizeEncoder struct {
@@ -221,15 +289,32 @@ func experiencePageKey(id uint64) string {
 	return string(key[:])
 }
 
+// SplitSnapshot returns the pages PageSnapshot produces from an empty cursor,
+// sorting the snapshot's records once instead of once per page.
 func SplitSnapshot(snapshot Snapshot, maxBytes int64, envelopeBytes int) ([]Snapshot, error) {
 	upper := cloneWatermarks(snapshot.Watermarks)
 	if len(upper) == 0 {
 		upper = snapshotWatermarks(snapshot)
 	}
 	cursor := make(map[string]uint64)
+	baseBytes, err := snapshotPageBaseBytes(upper, envelopeBytes)
+	if err != nil {
+		return nil, err
+	}
+	pager, err := syncpage.NewPager(
+		snapshotPageRecords(snapshot, cursor, upper), cursor, upper, maxBytes, baseBytes,
+		newJSONSizeEncoder().Size, snapshotKeys,
+	)
+	if err != nil {
+		return nil, err
+	}
 	pages := make([]Snapshot, 0, 1)
 	for {
-		page, nextCursor, more, err := PageSnapshot(snapshot, cursor, upper, maxBytes, envelopeBytes)
+		values, more, err := pager.Next()
+		if err != nil {
+			return nil, err
+		}
+		page, err := finishSnapshotPage(values, upper, more)
 		if err != nil {
 			return nil, err
 		}
@@ -237,10 +322,9 @@ func SplitSnapshot(snapshot Snapshot, maxBytes int64, envelopeBytes int) ([]Snap
 		if !more {
 			return pages, nil
 		}
-		if len(page.Experiences)+len(page.Facts)+len(page.Performances)+len(page.Dialogues) == 0 {
+		if len(values) == 0 {
 			return nil, fmt.Errorf("memory: sync pagination made no progress")
 		}
-		cursor = nextCursor
 	}
 }
 
