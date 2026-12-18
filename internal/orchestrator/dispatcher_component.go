@@ -13,6 +13,7 @@ import (
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/memory"
 	"github.com/maistr0/maistr0/internal/scheduler"
+	"github.com/maistr0/maistr0/internal/shardgroup"
 	"github.com/maistr0/maistr0/internal/taskmgr"
 	"github.com/maistr0/maistr0/internal/workpool"
 )
@@ -122,7 +123,7 @@ func (d *dispatcherComponent) schedulerNodes() []cluster.NodeStatus {
 				selected = append(selected, group)
 			}
 		}
-		nodes = shardSchedulerNodes(nodes, selected)
+		nodes = shardgroup.SchedulerNodes(nodes, selected)
 	}
 	byID := make(map[string]*cluster.NodeStatus, len(nodes))
 	for i := range nodes {

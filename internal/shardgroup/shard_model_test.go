@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/maistr0/maistr0/internal/shard"
 )
 
 func TestShardGroupModelMismatchBlocksLaunchAndDegradesRunningGroup(t *testing.T) {
@@ -49,5 +51,36 @@ func TestShardGroupRecoveryRejectsReconfiguredHead(t *testing.T) {
 	current, _ := recovered.Get(group.ID)
 	if current.State != ShardGroupFailed || !strings.Contains(current.Error, "head configured for gemma") {
 		t.Fatalf("recovered mismatched group: %+v", current)
+	}
+}
+
+func TestShardModelMetadataMustMatch(t *testing.T) {
+	expected := testShardRequest().Model
+	expected.Name, expected.Architecture = "llama", "llama"
+	expected.FileSizeBytes, expected.VocabSize = 1000, 1024
+	for _, test := range []struct {
+		name   string
+		change func(*shard.ModelProfile)
+	}{
+		{"name", func(p *shard.ModelProfile) { p.Name = "gemma" }},
+		{"architecture", func(p *shard.ModelProfile) { p.Architecture = "gemma4" }},
+		{"layers", func(p *shard.ModelProfile) { p.LayerCount++ }},
+		{"hidden", func(p *shard.ModelProfile) { p.HiddenSize++ }},
+		{"heads", func(p *shard.ModelProfile) { p.KVHeads++ }},
+		{"head dimension", func(p *shard.ModelProfile) { p.HeadDim++ }},
+		{"file size", func(p *shard.ModelProfile) { p.FileSizeBytes++ }},
+		{"quantization", func(p *shard.ModelProfile) { p.Quantization = "f16" }},
+		{"vocabulary", func(p *shard.ModelProfile) { p.VocabSize++ }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			actual := expected
+			test.change(&actual)
+			if ModelMatches(expected, actual) {
+				t.Fatal("mismatched weights accepted")
+			}
+		})
+	}
+	if !ModelMatches(expected, expected) {
+		t.Fatal("matching profile rejected")
 	}
 }

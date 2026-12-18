@@ -11,6 +11,7 @@ import (
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/logging"
 	"github.com/maistr0/maistr0/internal/shard"
+	"github.com/maistr0/maistr0/internal/shardgroup"
 )
 
 // vllmHolder is a node whose managed vLLM engine reports a requested model as
@@ -55,7 +56,7 @@ func vllmAgreementKey(entry cluster.ManagedVLLMModel) string {
 // sameVLLMProfile reports whether a node's profile, read again when a
 // deployment is about to be planned, is the one it reported.
 func sameVLLMProfile(reported, current shard.ModelProfile) bool {
-	return matchingShardModel(reported, current) && matchingShardModel(current, reported) &&
+	return shardgroup.ModelMatches(reported, current) && shardgroup.ModelMatches(current, reported) &&
 		reported.Parameters == current.Parameters && reported.RequestedContext == current.RequestedContext
 }
 

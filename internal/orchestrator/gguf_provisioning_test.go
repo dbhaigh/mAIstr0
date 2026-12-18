@@ -141,31 +141,6 @@ func TestGGUFProvisioningLoadsLocalBeforeDownloading(t *testing.T) {
 	}
 }
 
-func TestReadyShardAdvertisesTextCapabilitiesWithoutClaimingVision(t *testing.T) {
-	node := cluster.NodeStatus{ID: "head", Address: "http://head", Healthy: true, Capabilities: []string{"gpu"}}
-	group := ShardGroup{ID: "group", State: ShardGroupReady, Model: shard.ModelProfile{Name: "Llama-3.2-3B-Instruct"},
-		Plan: shard.ShardPlan{Nodes: []shard.NodePlan{
-			{NodeID: "worker", Devices: []shard.DeviceAllocation{{Kind: "gpu"}}},
-		}},
-		Members: []ShardGroupMember{{NodeID: "head", Address: node.Address, Role: "head"}}}
-	worker := cluster.NodeStatus{ID: "worker", Address: "http://worker", Healthy: true}
-	nodes := shardSchedulerNodes([]cluster.NodeStatus{node, worker}, []ShardGroup{group})
-	for _, capability := range []string{"writer", "summarizer", "translator"} {
-		if _, err := scheduler.Assign([]scheduler.Subtask{{ID: "text", TaskType: "creative", RequiredCapabilities: []string{capability}}}, nodes); err != nil {
-			t.Fatalf("%s rejected: %v", capability, err)
-		}
-	}
-	if _, err := scheduler.Assign([]scheduler.Subtask{{ID: "gpu", TaskType: "creative", RequiredCapabilities: []string{"gpu"}}}, nodes); err != nil {
-		t.Fatalf("cluster GPU capability was not attributed to the sharded model: %v", err)
-	}
-	if _, err := scheduler.Assign([]scheduler.Subtask{{ID: "image", TaskType: "vision", RequiredCapabilities: []string{"vision"}}}, nodes); err == nil {
-		t.Fatal("text-only shard advertised vision")
-	}
-	if len(node.Capabilities) != 1 || len(node.Models) != 0 {
-		t.Fatal("scheduler enrichment modified input node slices")
-	}
-}
-
 func TestAutomaticGGUFPlanningCombinesIdleNodeMemory(t *testing.T) {
 	manager, registry, _, _, _ := newTestShardManagerWithPlanner(t, "", shard.Plan)
 	for id, node := range registry.nodes {

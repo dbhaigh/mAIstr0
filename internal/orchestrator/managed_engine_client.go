@@ -15,6 +15,7 @@ import (
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/nodeagent/supervisor"
 	"github.com/maistr0/maistr0/internal/shard"
+	"github.com/maistr0/maistr0/internal/shardgroup"
 )
 
 // NodeStatus fetches the latest status snapshot from the node at address.
@@ -52,7 +53,7 @@ func (c *nodeClient) VerifyModel(ctx context.Context, address, id string, expect
 	if err != nil {
 		return fmt.Errorf("read automatic head model: %w", err)
 	}
-	if matchingShardModel(expected, actual) {
+	if shardgroup.ModelMatches(expected, actual) {
 		return nil
 	}
 	if !restore {
@@ -76,7 +77,7 @@ func (c *nodeClient) VerifyModel(ctx context.Context, address, id string, expect
 		return fmt.Errorf("discover saved head model: %w", decodeErr)
 	}
 	for _, model := range inventory.Models {
-		if !matchingShardModel(expected, model.Profile) {
+		if !shardgroup.ModelMatches(expected, model.Profile) {
 			continue
 		}
 		payload, err := json.Marshal(map[string]any{"model_id": model.ID, "requested_context": expected.RequestedContext})
@@ -94,7 +95,7 @@ func (c *nodeClient) VerifyModel(ctx context.Context, address, id string, expect
 		if err != nil {
 			return fmt.Errorf("verify restored head model: %w", err)
 		}
-		if !matchingShardModel(expected, actual) {
+		if !shardgroup.ModelMatches(expected, actual) {
 			return fmt.Errorf("restored head still does not match saved model %q", expected.Name)
 		}
 		return nil
@@ -118,28 +119,6 @@ func (c *nodeClient) managedModelProfile(ctx context.Context, address, id string
 	var profile shard.ModelProfile
 	err = json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&profile)
 	return profile, err
-}
-
-func matchingShardModel(expected, actual shard.ModelProfile) bool {
-	if !strings.EqualFold(expected.Name, actual.Name) ||
-		!strings.EqualFold(expected.Architecture, actual.Architecture) ||
-		expected.LayerCount != actual.LayerCount || expected.HiddenSize != actual.HiddenSize ||
-		expected.KVHeads != actual.KVHeads || expected.HeadDim != actual.HeadDim {
-		return false
-	}
-	if expected.FileSizeBytes != 0 && expected.FileSizeBytes != actual.FileSizeBytes {
-		return false
-	}
-	if expected.WeightsSizeBytes != 0 && expected.WeightsSizeBytes != actual.WeightsSizeBytes {
-		return false
-	}
-	if expected.Quantization != "" && !strings.EqualFold(expected.Quantization, actual.Quantization) {
-		return false
-	}
-	if expected.VocabSize != 0 && expected.VocabSize != actual.VocabSize {
-		return false
-	}
-	return true
 }
 
 // List retrieves the managed-engine statuses exposed by one node.

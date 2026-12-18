@@ -15,114 +15,11 @@ import (
 	"time"
 
 	"github.com/maistr0/maistr0/internal/closeutil"
-	"github.com/maistr0/maistr0/internal/cluster"
-	"github.com/maistr0/maistr0/internal/engine"
 	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/inferroute"
 	"github.com/maistr0/maistr0/internal/scheduler"
 	"github.com/maistr0/maistr0/internal/workpool"
 )
-
-func shardSchedulerNodes(nodes []cluster.NodeStatus, groups []ShardGroup) []cluster.NodeStatus {
-	if len(groups) == 0 {
-		return nodes
-	}
-	names := make(map[string]bool, len(groups))
-	for _, group := range groups {
-		names[strings.ToLower(group.Model.Name)] = true
-	}
-	for i := range nodes {
-		models := make([]engine.Model, 0, len(nodes[i].Models))
-		for _, model := range nodes[i].Models {
-			if !names[strings.ToLower(model.Name)] {
-				models = append(models, model)
-			}
-		}
-		nodes[i].Models = models
-	}
-	for _, group := range groups {
-		if group.State != ShardGroupReady {
-			continue
-		}
-		groupCapabilities := shardGroupHardwareCapabilities(group)
-		for _, head := range group.Members {
-			if head.Role != "head" {
-				continue
-			}
-			for i := range nodes {
-				if nodes[i].ID != head.NodeID || nodes[i].Address != head.Address || !nodes[i].Healthy {
-					continue
-				}
-				name := "shard-group:" + group.ID
-				weights := group.Model.FileSizeBytes
-				if group.Model.WeightsSizeBytes != 0 {
-					weights = group.Model.WeightsSizeBytes
-				}
-				nodes[i].Models = append(nodes[i].Models, engine.Model{
-					Name: group.Model.Name, Engine: name, LocalOnly: true, Tags: shardTextTags(group.Model.Name),
-					SizeGB:    float64(weights) / (1 << 30),
-					Protocols: []string{"openai"}, ContextLength: group.Model.RequestedContext,
-					Quantization: group.Model.Quantization,
-				})
-				nodes[i].Engines = append(append([]engine.Status(nil), nodes[i].Engines...), engine.Status{Name: name, Ready: true, Protocols: []string{"openai"}})
-				derived := cluster.NodeStatus{Models: []engine.Model{nodes[i].Models[len(nodes[i].Models)-1]}}.EffectiveCapabilities()
-				capabilities := append([]string(nil), nodes[i].EffectiveCapabilities()...)
-				for _, capability := range append(derived, groupCapabilities...) {
-					if !containsCapability(capabilities, capability) {
-						capabilities = append(capabilities, capability)
-					}
-				}
-				nodes[i].Capabilities = capabilities
-			}
-
-		}
-	}
-	return nodes
-}
-
-func shardGroupHardwareCapabilities(group ShardGroup) []string {
-	var capabilities []string
-	for _, node := range group.Plan.Nodes {
-		for _, device := range node.Devices {
-			switch strings.ToLower(device.Kind) {
-			case "gpu":
-				capabilities = appendUniqueString(capabilities, "gpu")
-				capabilities = appendUniqueString(capabilities, "fast")
-			case "npu":
-				capabilities = appendUniqueString(capabilities, "npu")
-				capabilities = appendUniqueString(capabilities, "fast")
-			}
-		}
-	}
-	return capabilities
-}
-
-func shardTextTags(name string) []string {
-	tags := []string{"general", "sharded", "creative", "summarize", "translate"}
-	lower := strings.ToLower(name)
-	if strings.Contains(lower, "qwen") || strings.Contains(lower, "coder") || strings.Contains(lower, "phi4") {
-		tags = append(tags, "code", "math")
-	}
-	return tags
-}
-
-func appendUniqueString(values []string, value string) []string {
-	for _, current := range values {
-		if strings.EqualFold(current, value) {
-			return values
-		}
-	}
-	return append(values, value)
-}
-
-func containsCapability(capabilities []string, target string) bool {
-	for _, capability := range capabilities {
-		if strings.EqualFold(capability, target) {
-			return true
-		}
-	}
-	return false
-}
 
 func (c *nodeClient) generateShardGroup(ctx context.Context, group ShardGroup, address, prompt string, temperature float64, maxTokens int) (string, error) {
 	return c.generateShardGroupWithIDs(ctx, group, address, prompt, temperature, maxTokens, "", "")

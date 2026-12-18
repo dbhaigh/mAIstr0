@@ -19,14 +19,15 @@ import (
 	"github.com/maistr0/maistr0/internal/nodeagent/supervisor"
 	"github.com/maistr0/maistr0/internal/scheduler"
 	"github.com/maistr0/maistr0/internal/shard"
+	"github.com/maistr0/maistr0/internal/shardgroup"
 )
 
 func (p *autoModelProvisioner) provisioningNodes() []cluster.NodeStatus {
 	nodes := p.registry.Active()
 	if p.shards != nil {
-		nodes = shardSchedulerNodes(nodes, p.shards.List())
+		nodes = shardgroup.SchedulerNodes(nodes, p.shards.List())
 	}
-	return localTaskNodes(nodes)
+	return scheduler.LocalTaskNodes(nodes)
 }
 
 // ggufProvisionOptions narrows managed GGUF acquisition. A non-empty
@@ -326,14 +327,14 @@ func compatibleGGUF(subtask scheduler.Subtask, model supervisor.LocalHeadModel, 
 	node := cluster.NodeStatus{
 		ID: "gguf-candidate", Address: "http://gguf-candidate", Healthy: true,
 		Models: []engine.Model{{
-			Name: model.Name, Engine: "gguf-candidate", Tags: shardTextTags(model.Name),
+			Name: model.Name, Engine: "gguf-candidate", Tags: shardgroup.TextTags(model.Name),
 			SizeGB: float64(weights) / (1 << 30),
 		}},
 		Engines: []engine.Status{{Name: "gguf-candidate", Ready: true}},
 	}
-	node.Capabilities = shardGroupHardwareCapabilities(ShardGroup{Plan: plan})
+	node.Capabilities = shardgroup.HardwareCapabilities(ShardGroup{Plan: plan})
 	for _, capability := range node.EffectiveCapabilities() {
-		if !containsCapability(node.Capabilities, capability) {
+		if !slices.ContainsFunc(node.Capabilities, func(existing string) bool { return strings.EqualFold(existing, capability) }) {
 			node.Capabilities = append(append([]string(nil), node.Capabilities...), capability)
 		}
 	}

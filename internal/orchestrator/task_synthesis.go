@@ -50,7 +50,7 @@ func (s *Server) synthesizeTask(ctx context.Context, task *taskmgr.Task) (string
 		Tags:        []string{"general"},
 	}
 	assignments, err := scheduler.AssignWithExperience(
-		[]scheduler.Subtask{synthesis}, localTaskNodes(s.schedulerNodes()), s.experience(),
+		[]scheduler.Subtask{synthesis}, scheduler.LocalTaskNodes(s.schedulerNodes()), s.experience(),
 	)
 	if err != nil {
 		return "", fmt.Errorf("select synthesis model: %w", err)

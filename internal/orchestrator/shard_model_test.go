@@ -85,37 +85,6 @@ func TestAutomaticShardHeadRestoresSavedModel(t *testing.T) {
 	}
 }
 
-func TestShardModelMetadataMustMatch(t *testing.T) {
-	expected := testShardRequest().Model
-	expected.Name, expected.Architecture = "llama", "llama"
-	expected.FileSizeBytes, expected.VocabSize = 1000, 1024
-	for _, test := range []struct {
-		name   string
-		change func(*shard.ModelProfile)
-	}{
-		{"name", func(p *shard.ModelProfile) { p.Name = "gemma" }},
-		{"architecture", func(p *shard.ModelProfile) { p.Architecture = "gemma4" }},
-		{"layers", func(p *shard.ModelProfile) { p.LayerCount++ }},
-		{"hidden", func(p *shard.ModelProfile) { p.HiddenSize++ }},
-		{"heads", func(p *shard.ModelProfile) { p.KVHeads++ }},
-		{"head dimension", func(p *shard.ModelProfile) { p.HeadDim++ }},
-		{"file size", func(p *shard.ModelProfile) { p.FileSizeBytes++ }},
-		{"quantization", func(p *shard.ModelProfile) { p.Quantization = "f16" }},
-		{"vocabulary", func(p *shard.ModelProfile) { p.VocabSize++ }},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			actual := expected
-			test.change(&actual)
-			if matchingShardModel(expected, actual) {
-				t.Fatal("mismatched weights accepted")
-			}
-		})
-	}
-	if !matchingShardModel(expected, expected) {
-		t.Fatal("matching profile rejected")
-	}
-}
-
 func BenchmarkAutomaticShardHeadVerification(b *testing.B) {
 	profile := shard.ModelProfile{Name: "llama", Architecture: "llama", LayerCount: 28}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

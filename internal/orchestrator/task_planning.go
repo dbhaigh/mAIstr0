@@ -6,10 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/maistr0/maistr0/internal/logging"
 	"io"
 	"strings"
 	"time"
+
+	"github.com/maistr0/maistr0/internal/logging"
 
 	"github.com/maistr0/maistr0/internal/apperr"
 	"github.com/maistr0/maistr0/internal/cluster"
@@ -146,7 +147,7 @@ func newTaskPlanner(
 
 func (p *taskPlanner) assign(subtasks []scheduler.Subtask, nodes []cluster.NodeStatus) ([]scheduler.Assignment, error) {
 	started := time.Now()
-	assignments, err := p.scheduler.AssignWithExperience(subtasks, localTaskNodes(nodes), p.experience)
+	assignments, err := p.scheduler.AssignWithExperience(subtasks, scheduler.LocalTaskNodes(nodes), p.experience)
 	if p.metrics != nil {
 		p.metrics.recordAssignment(time.Since(started))
 	}
@@ -154,21 +155,6 @@ func (p *taskPlanner) assign(subtasks []scheduler.Subtask, nodes []cluster.NodeS
 		return nil, fmt.Errorf("local-only task model assignment: %w", err)
 	}
 	return assignments, err
-}
-
-func localTaskNodes(nodes []cluster.NodeStatus) []cluster.NodeStatus {
-	local := make([]cluster.NodeStatus, 0, len(nodes))
-	for _, node := range nodes {
-		models := make([]engine.Model, 0, len(node.Models))
-		for _, model := range node.Models {
-			if model.LocalOnly {
-				models = append(models, model)
-			}
-		}
-		node.Models = models
-		local = append(local, node)
-	}
-	return local
 }
 
 func (s *Server) createTask(ctx context.Context, req createTaskRequest) (*taskmgr.Task, error) {
