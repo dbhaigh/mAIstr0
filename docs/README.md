@@ -26,6 +26,7 @@ guides below.
 - [Consensus migration](./consensus-migration.md) and the
   [plan for replicating trust and membership](./quorum-membership-replication-plan.md)
 - [Concurrency and resource ownership](./concurrency-ownership.md)
+- [DeepSeek harness and agent-backend boundary (ADR)](./adr-deepseek-boundary.md)
 - [Task routing and decomposition quality](./routing-evaluation.md),
   [scheduler evaluation](./scheduler-evaluation.md), and
   [shard planner](./shard-planner.md)

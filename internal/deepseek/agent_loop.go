@@ -56,13 +56,13 @@ func (c deepSeekConversation) BeginTurn(userText, messageID string, at time.Time
 }
 
 func (c deepSeekConversation) Snapshot() agent.Session {
-	return *ToAgentSession(c.session)
+	return *toAgentSession(c.session)
 }
 
 func (c deepSeekConversation) AppendMessage(message agent.Message, at time.Time) {
 	c.session.mu.Lock()
 	defer c.session.mu.Unlock()
-	c.session.Messages = append(c.session.Messages, FromAgentMessage(message))
+	c.session.Messages = append(c.session.Messages, agent.CloneMessage(message))
 	c.session.UpdatedAt = at
 }
 
@@ -81,11 +81,11 @@ func (c deepSeekConversation) RecordInterrupted(message agent.Message, at time.T
 	for i := len(c.session.Messages) - 1; i >= 0; i-- {
 		stored := &c.session.Messages[i]
 		if stored.Role == RoleAssistant && strings.Contains(stored.Content, "interrupted") {
-			copy := ToAgentMessage(*stored)
+			copy := agent.CloneMessage(*stored)
 			return &copy
 		}
 	}
-	c.session.Messages = append(c.session.Messages, FromAgentMessage(message))
+	c.session.Messages = append(c.session.Messages, agent.CloneMessage(message))
 	c.session.UpdatedAt = at
 	copy := message
 	return &copy
@@ -202,7 +202,7 @@ func sessionFromAgent(session agent.Session) *Session {
 		out.Memory[key] = value
 	}
 	for _, message := range session.Messages {
-		out.Messages = append(out.Messages, FromAgentMessage(message))
+		out.Messages = append(out.Messages, agent.CloneMessage(message))
 	}
 	return out
 }

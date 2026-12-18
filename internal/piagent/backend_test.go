@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/maistr0/maistr0/internal/agent"
-	"github.com/maistr0/maistr0/internal/agent/deepseekadapter"
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/deepseek"
 	"github.com/maistr0/maistr0/internal/engine"
@@ -46,8 +45,8 @@ func (p *fakeProvider) Complete(_ context.Context, request CompletionRequest, on
 	return response, nil
 }
 
-func testToolHost() *deepseekadapter.DeepSeek {
-	return deepseekadapter.NewDeepSeek(cluster.NewRegistry(), nil, nil, hub.New())
+func testToolHost() *deepseek.Backend {
+	return deepseek.NewBackend(cluster.NewRegistry(), nil, nil, hub.New())
 }
 
 func TestNativeAgentLoopExecutesToolsAndKeepsHistory(t *testing.T) {
@@ -153,7 +152,7 @@ func TestScriptedConversationRunsThroughBothHarnesses(t *testing.T) {
 		}}},
 		{Content: "The calculation result is 144."},
 	}}
-	toolHost := deepseekadapter.NewDeepSeek(registry, coordinator.Client(), nil, hub.New())
+	toolHost := deepseek.NewBackend(registry, coordinator.Client(), nil, hub.New())
 	piBackend := New(piProvider, toolHost)
 	piSession, err := piBackend.CreateSession("scripted", agent.SessionConfig{CoordinatorModel: "scripted-local"})
 	if err != nil {

@@ -29,8 +29,8 @@ func TestSharedAgentSessionConversionPreservesSnapshotJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	shared := ToAgentSession(session)
-	after, err := json.Marshal(ToSessionSnapshot(shared))
+	shared := toAgentSession(session)
+	after, err := json.Marshal(toSessionSnapshot(shared))
 	if err != nil {
 		t.Fatal(err)
 	}

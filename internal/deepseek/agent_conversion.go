@@ -2,7 +2,11 @@ package deepseek
 
 import "github.com/maistr0/maistr0/internal/agent"
 
-func ToAgentSession(session *Session) *agent.Session {
+// toAgentSession and toSessionSnapshot convert between the harness's locked
+// Session and the framework's agent.Session. Messages and stream events are
+// already agent types, so they are cloned with agent.CloneMessage and
+// agent.CloneStreamEvent rather than converted.
+func toAgentSession(session *Session) *agent.Session {
 	if session == nil {
 		return nil
 	}
@@ -17,12 +21,12 @@ func ToAgentSession(session *Session) *agent.Session {
 		out.Memory[key] = value
 	}
 	for _, message := range source.Messages {
-		out.Messages = append(out.Messages, ToAgentMessage(message))
+		out.Messages = append(out.Messages, agent.CloneMessage(message))
 	}
 	return out
 }
 
-func ToSessionSnapshot(session *agent.Session) SessionSnapshot {
+func toSessionSnapshot(session *agent.Session) SessionSnapshot {
 	if session == nil {
 		return SessionSnapshot{}
 	}
@@ -36,23 +40,7 @@ func ToSessionSnapshot(session *agent.Session) SessionSnapshot {
 		out.Memory[key] = value
 	}
 	for _, message := range session.Messages {
-		out.Messages = append(out.Messages, FromAgentMessage(message))
+		out.Messages = append(out.Messages, agent.CloneMessage(message))
 	}
 	return out
-}
-
-func ToAgentMessage(message Message) agent.Message {
-	return agent.CloneMessage(message)
-}
-
-func FromAgentMessage(message agent.Message) Message {
-	return agent.CloneMessage(message)
-}
-
-func ToAgentStreamEvent(event StreamEvent) agent.StreamEvent {
-	return agent.CloneStreamEvent(event)
-}
-
-func FromAgentStreamEvent(event agent.StreamEvent) StreamEvent {
-	return agent.CloneStreamEvent(event)
 }

@@ -14,6 +14,12 @@ improvement-phase status is in
   is not consensus: a partition can produce a local winner on each side.
   Mutating requests must still check current authority and authenticated trust.
   See [docs/lan-election.md](./docs/lan-election.md).
+- `internal/agent` defines the interactive-backend contract, capability
+  registry, and shared turn loop. Each backend implements `agent.Backend` in
+  its own package: `internal/piagent` (the default) and `internal/deepseek`,
+  whose stateless `Backend` wraps the routing-side `Harness`. Pi uses the
+  DeepSeek backend as its cluster tool host. See
+  [docs/adr-deepseek-boundary.md](./docs/adr-deepseek-boundary.md).
 - `internal/scheduler` filters eligible nodes and scores assignments.
   `internal/workpool` bounds shared work; orchestrator and node capacity gates
   enforce their respective limits. Keep readiness and telemetry freshness in

@@ -25,7 +25,7 @@ func (h *Harness) SendMessage(ctx context.Context, sessionID string, userText st
 			defer close(relayDone)
 			for event := range agentEvents {
 				select {
-				case streamChan <- FromAgentStreamEvent(event):
+				case streamChan <- agent.CloneStreamEvent(event):
 				case <-ctx.Done():
 					return
 				}
@@ -40,7 +40,7 @@ func (h *Harness) SendMessage(ctx context.Context, sessionID string, userText st
 	if message == nil {
 		return nil, err
 	}
-	converted := FromAgentMessage(*message)
+	converted := agent.CloneMessage(*message)
 	return &converted, err
 }
 

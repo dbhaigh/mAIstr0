@@ -17,7 +17,6 @@ import (
 	"github.com/maistr0/maistr0/internal/agent"
 	"github.com/maistr0/maistr0/internal/agent/claudecode"
 	"github.com/maistr0/maistr0/internal/agent/codexcli"
-	"github.com/maistr0/maistr0/internal/agent/deepseekadapter"
 	"github.com/maistr0/maistr0/internal/agent/geminicli"
 	"github.com/maistr0/maistr0/internal/agent/hermes"
 	"github.com/maistr0/maistr0/internal/agent/opencode"
@@ -25,6 +24,7 @@ import (
 	"github.com/maistr0/maistr0/internal/background"
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/config"
+	"github.com/maistr0/maistr0/internal/deepseek"
 	"github.com/maistr0/maistr0/internal/discovery"
 	"github.com/maistr0/maistr0/internal/election"
 	"github.com/maistr0/maistr0/internal/hardware"
@@ -469,7 +469,7 @@ func newWithMemoryHarnessAndConcurrency(
 		srv.shardedModels[model.LogicalID] = model
 	}
 	if mode != config.OrchestratorModeMinimal {
-		deepseekBackend := deepseekadapter.NewDeepSeek(reg, disp, store, events)
+		deepseekBackend := deepseek.NewBackend(reg, disp, store, events)
 		backendRegistry := agent.NewRegistry()
 		defaultCapabilities := agent.Capabilities{
 			SessionResume: true, Streaming: true, Cancellation: true,

@@ -129,11 +129,12 @@ The concrete service-loop owners are:
   and cancels their network passes before joining.
 - [Agent loop](../internal/agent/loop.go): caller/turn-owned model and tool
   iterations, with its step bound and cancellable iteration timer.
-  [DeepSeek](../internal/deepseek/harness_loop.go) and its
-  [adapter](../internal/agent/deepseekadapter/deepseek.go) each own an event
-  relay when streaming. Relay buffers match the downstream channel capacity;
-  the sender closes its own channel and joins its relay, and sends observe
-  cancellation. Pi invokes the same shared loop rather than another job queue.
+  [DeepSeek](../internal/deepseek/harness_loop.go) owns one event relay when
+  streaming; its [backend](../internal/deepseek/backend.go) passes the
+  caller's channel through. The relay buffer matches the downstream channel
+  capacity; the sender closes its own channel and joins its relay before
+  returning, and sends observe cancellation. Pi invokes the same shared loop
+  rather than another job queue.
 
 The census also lists `nodeDispatchGate.acquire`, which is retained for
 characterization tests but has no production callers. Its timer is not an
