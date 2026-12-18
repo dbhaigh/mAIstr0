@@ -1,4 +1,4 @@
-package orchestrator
+package provisioning
 
 import (
 	"context"
@@ -60,39 +60,39 @@ func sameVLLMProfile(reported, current shard.ModelProfile) bool {
 		reported.Parameters == current.Parameters && reported.RequestedContext == current.RequestedContext
 }
 
-// provisionLocalVLLM deploys the named model for the first time across idle
+// ProvisionLocalVLLM deploys the named model for the first time across idle
 // nodes whose managed vLLM engines report it with cached weights. It never
 // downloads. Placement, homogeneity, and network checks are the shard
 // manager's and planner's: this only decides which nodes may be planned.
-// errShardModelNotDeployable means no node reports the model.
-func (p *autoModelProvisioner) provisionLocalVLLM(ctx context.Context, model string) (ShardGroup, error) {
+// shardgroup.ErrModelNotDeployable means no node reports the model.
+func (p *Provisioner) ProvisionLocalVLLM(ctx context.Context, model string) (shardgroup.ShardGroup, error) {
 	if !p.vllmOnDemand || p.shards == nil {
-		return ShardGroup{}, errShardModelNotDeployable
+		return shardgroup.ShardGroup{}, shardgroup.ErrModelNotDeployable
 	}
 	if len(vllmCatalogHolders(p.registry.Active(), model)) == 0 {
-		return ShardGroup{}, errShardModelNotDeployable
+		return shardgroup.ShardGroup{}, shardgroup.ErrModelNotDeployable
 	}
 	profiles, ok := p.client.(interface {
-		managedModelProfile(context.Context, string, string, int) (shard.ModelProfile, error)
+		ManagedModelProfile(context.Context, string, string, int) (shard.ModelProfile, error)
 	})
 	if !ok {
-		return ShardGroup{}, errors.New("managed vLLM model verification is unavailable")
+		return shardgroup.ShardGroup{}, errors.New("managed vLLM model verification is unavailable")
 	}
 	// Shares the GGUF gate: both paths claim idle nodes.
 	select {
 	case p.ggufGate <- struct{}{}:
 		defer func() { <-p.ggufGate }()
 	case <-ctx.Done():
-		return ShardGroup{}, ctx.Err()
+		return shardgroup.ShardGroup{}, ctx.Err()
 	}
-	if group, found := p.shards.GroupForModel(model); found && group.State == ShardGroupReady {
+	if group, found := p.shards.GroupForModel(model); found && group.State == shardgroup.ShardGroupReady {
 		// A concurrent request deployed it while this one waited for the gate.
-		return ShardGroup{}, nil
+		return shardgroup.ShardGroup{}, nil
 	}
 
 	inGroup := make(map[string]bool)
 	for _, group := range p.shards.List() {
-		if group.State == ShardGroupStopped || group.State == ShardGroupFailed {
+		if group.State == shardgroup.ShardGroupStopped || group.State == shardgroup.ShardGroupFailed {
 			continue
 		}
 		for _, member := range group.Members {
@@ -124,7 +124,7 @@ func (p *autoModelProvisioner) provisionLocalVLLM(ctx context.Context, model str
 		}
 		// The report can be up to a refresh interval old. Read the profile
 		// again so a model changed on disk since then is not loaded.
-		current, err := profiles.managedModelProfile(
+		current, err := profiles.ManagedModelProfile(
 			ctx, holder.node.Address, holder.entry.EngineID, holder.entry.Profile.RequestedContext,
 		)
 		if err != nil {
@@ -140,9 +140,9 @@ func (p *autoModelProvisioner) provisionLocalVLLM(ctx context.Context, model str
 	}
 	if len(agreeing) == 0 {
 		if len(failures) == 0 {
-			return ShardGroup{}, fmt.Errorf("every node that holds model %q is busy; active groups are never replaced", model)
+			return shardgroup.ShardGroup{}, fmt.Errorf("every node that holds model %q is busy; active groups are never replaced", model)
 		}
-		return ShardGroup{}, errors.Join(failures...)
+		return shardgroup.ShardGroup{}, errors.Join(failures...)
 	}
 	// Try the largest set of agreeing nodes first; the key breaks ties so the
 	// choice does not depend on map order.
@@ -177,7 +177,7 @@ func (p *autoModelProvisioner) provisionLocalVLLM(ctx context.Context, model str
 			pinnedNodes = append(pinnedNodes, planned.NodeID)
 		}
 		logging.Infof("orchestrator", "deploying vLLM model %s from the cache of %d idle node(s)", profile.Name, len(pinnedNodes))
-		group, err := p.shards.Create(ctx, CreateShardGroupRequest{
+		group, err := p.shards.Create(ctx, shardgroup.CreateShardGroupRequest{
 			Model: profile, Mode: shard.ModeVLLMMP, PinnedNodes: pinnedNodes,
 		})
 		if err == nil {
@@ -196,25 +196,25 @@ func (p *autoModelProvisioner) provisionLocalVLLM(ctx context.Context, model str
 			break
 		}
 	}
-	return ShardGroup{}, errors.Join(failures...)
+	return shardgroup.ShardGroup{}, errors.Join(failures...)
 }
 
 // planVLLM plans model across nodeIDs only, with the shard manager's own
 // candidate rules and planner, without creating a group.
-func (p *autoModelProvisioner) planVLLM(ctx context.Context, model shard.ModelProfile, nodeIDs []string) (shard.ShardPlan, error) {
-	candidates, _, err := p.shards.Candidates(ctx, CreateShardGroupRequest{
+func (p *Provisioner) planVLLM(ctx context.Context, model shard.ModelProfile, nodeIDs []string) (shard.ShardPlan, error) {
+	candidates, _, err := p.shards.Candidates(ctx, shardgroup.CreateShardGroupRequest{
 		Model: model, Mode: shard.ModeVLLMMP, CandidateNodeIDs: nodeIDs,
 	})
 	if err != nil {
 		return shard.ShardPlan{}, err
 	}
 	plan, err := p.shards.Plan(model, candidates, shard.Policy{
-		Mode: shard.ModeVLLMMP, SafetyMarginMB: managedShardSafetyMarginMB,
+		Mode: shard.ModeVLLMMP, SafetyMarginMB: shardgroup.ManagedSafetyMarginMB,
 	})
 	if err != nil {
 		return shard.ShardPlan{}, err
 	}
-	if _, err := shardPlanNetworkWarnings(plan, candidates); err != nil {
+	if _, err := shardgroup.PlanNetworkWarnings(plan, candidates); err != nil {
 		return shard.ShardPlan{}, err
 	}
 	return plan, nil

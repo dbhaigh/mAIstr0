@@ -122,14 +122,14 @@ func addTaskTestShardGroup(t *testing.T, s *Server, address string, options ...t
 	s.nodeClient.shards = manager
 	s.dispatcher.shards = manager
 	s.dispatcher.shardModel = s.nodeClient
-	s.modelProvisioner.shards = manager
+	s.modelProvisioner.SetShards(manager)
 	intentStore, _ := s.mem.(ShardIntentStore)
 	reconciler, err := NewShardReconciler(intentStore, manager, s.modelProvisioner)
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.shardIntents = reconciler
-	s.modelProvisioner.reconciler = reconciler
+	s.modelProvisioner.SetReconciler(reconciler)
 	s.registry.Upsert(cluster.NodeStatus{
 		ID: "head", Address: address, Healthy: true, MaxConcurrentTasks: 1,
 		Engines: []engine.Status{{Name: "unrelated", Ready: false}},

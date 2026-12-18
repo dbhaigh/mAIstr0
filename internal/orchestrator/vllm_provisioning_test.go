@@ -18,6 +18,7 @@ import (
 	"github.com/maistr0/maistr0/internal/engine"
 	"github.com/maistr0/maistr0/internal/hardware"
 	"github.com/maistr0/maistr0/internal/nodeagent/supervisor"
+	"github.com/maistr0/maistr0/internal/provisioning"
 	"github.com/maistr0/maistr0/internal/shard"
 )
 
@@ -119,7 +120,7 @@ func vllmReport(model, revision string) cluster.ManagedVLLMModel {
 }
 
 type vllmProvisionFixture struct {
-	provisioner *autoModelProvisioner
+	provisioner *provisioning.Provisioner
 	manager     *ShardManager
 	registry    *cluster.Registry
 	nodes       map[string]*vllmTestNode
@@ -145,9 +146,9 @@ func newVLLMProvisionFixture(t *testing.T, reports map[string]*cluster.ManagedVL
 			registry.Upsert(node.status(*report))
 		}
 	}
-	fixture.provisioner = newAutoModelProvisioner(registry, client)
-	fixture.provisioner.shards = manager
-	fixture.provisioner.vllmOnDemand = true
+	fixture.provisioner = provisioning.New(registry, client)
+	fixture.provisioner.SetShards(manager)
+	fixture.provisioner.SetVLLMOnDemand(true)
 	return fixture
 }
 
@@ -164,12 +165,12 @@ func TestVLLMOnDemandIsOptInAndUnknownNamesCostNothing(t *testing.T) {
 	report := vllmReport(vllmTestModel, "sha256:a")
 	f := newVLLMProvisionFixture(t, map[string]*cluster.ManagedVLLMModel{"node-a": &report, "node-b": &report})
 
-	f.provisioner.vllmOnDemand = false
-	if _, err := f.provisioner.provisionLocalModel(context.Background(), vllmTestModel); !errors.Is(err, errShardModelNotDeployable) {
+	f.provisioner.SetVLLMOnDemand(false)
+	if _, err := f.provisioner.ProvisionLocalModel(context.Background(), vllmTestModel); !errors.Is(err, errShardModelNotDeployable) {
 		t.Fatalf("deployment with the feature off = %v, want not deployable", err)
 	}
-	f.provisioner.vllmOnDemand = true
-	if _, err := f.provisioner.provisionLocalVLLM(context.Background(), "org/unknown"); !errors.Is(err, errShardModelNotDeployable) {
+	f.provisioner.SetVLLMOnDemand(true)
+	if _, err := f.provisioner.ProvisionLocalVLLM(context.Background(), "org/unknown"); !errors.Is(err, errShardModelNotDeployable) {
 		t.Fatalf("unknown model = %v, want not deployable", err)
 	}
 	if starts, profileReads := f.totals(); starts != 0 || profileReads != 0 || len(f.manager.List()) != 0 {
@@ -188,7 +189,7 @@ func TestVLLMOnDemandDeploysOnlyAcrossAgreeingHolders(t *testing.T) {
 		"node-d": &differs, "node-e": &other, "node-f": &uncached, "node-g": nil,
 	})
 
-	group, err := f.provisioner.provisionLocalModel(context.Background(), "ORG/Model")
+	group, err := f.provisioner.ProvisionLocalModel(context.Background(), "ORG/Model")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +236,7 @@ func TestVLLMOnDemandDeploysOnlyAcrossAgreeingHolders(t *testing.T) {
 		t.Fatalf("start ranks = %v, want one head and one worker", ranks)
 	}
 
-	again, err := f.provisioner.provisionLocalModel(context.Background(), vllmTestModel)
+	again, err := f.provisioner.ProvisionLocalModel(context.Background(), vllmTestModel)
 	if starts, _ := f.totals(); err != nil || again.ID != "" || starts != 2 {
 		t.Fatalf("second request = %+v, %v, total starts %d; want no new deployment", again, err, starts)
 	}
@@ -305,7 +306,7 @@ func TestVLLMOnDemandRefusesBeforeStartingAnyEngine(t *testing.T) {
 			f := newVLLMProvisionFixture(t, map[string]*cluster.ManagedVLLMModel{"node-a": &report, "node-b": &report})
 			test.arrange(f)
 
-			group, err := f.provisioner.provisionLocalModel(context.Background(), vllmTestModel)
+			group, err := f.provisioner.ProvisionLocalModel(context.Background(), vllmTestModel)
 			if err == nil || errors.Is(err, errShardModelNotDeployable) || !strings.Contains(err.Error(), test.wantError) {
 				t.Fatalf("error = %v, want a refusal mentioning %q for a model the cluster knows", err, test.wantError)
 			}
@@ -358,8 +359,8 @@ func TestAutoDeployVLLMIsOffUnlessConfigured(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if srv.modelProvisioner.vllmOnDemand != enabled {
-			t.Errorf("auto_deploy_vllm = %t: provisioner enabled = %t", enabled, srv.modelProvisioner.vllmOnDemand)
+		if srv.modelProvisioner.VLLMOnDemand() != enabled {
+			t.Errorf("auto_deploy_vllm = %t: provisioner enabled = %t", enabled, srv.modelProvisioner.VLLMOnDemand())
 		}
 		if err := srv.Close(); err != nil {
 			t.Error(err)

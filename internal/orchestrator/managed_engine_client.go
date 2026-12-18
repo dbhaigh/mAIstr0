@@ -47,7 +47,7 @@ func (c *nodeClient) VerifyModel(ctx context.Context, address, id string, expect
 		return nil
 	}
 	readProfile := func() (shard.ModelProfile, error) {
-		return c.managedModelProfile(ctx, address, id, expected.RequestedContext)
+		return c.ManagedModelProfile(ctx, address, id, expected.RequestedContext)
 	}
 	actual, err := readProfile()
 	if err != nil {
@@ -103,10 +103,10 @@ func (c *nodeClient) VerifyModel(ctx context.Context, address, id string, expect
 	return fmt.Errorf("saved model %q is no longer available on the head; restore its local GGUF weights or recreate the group through the model-selection wizard", expected.Name)
 }
 
-// managedModelProfile reads the profile of the model a managed engine is
+// ManagedModelProfile reads the profile of the model a managed engine is
 // configured for, sized for requestedContext. The node reads metadata and
 // file sizes only.
-func (c *nodeClient) managedModelProfile(ctx context.Context, address, id string, requestedContext int) (shard.ModelProfile, error) {
+func (c *nodeClient) ManagedModelProfile(ctx context.Context, address, id string, requestedContext int) (shard.ModelProfile, error) {
 	endpoint := managedEngineURL(address, id, "profile") + fmt.Sprintf("?requested_context=%d", requestedContext)
 	response, err := c.managedRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -119,6 +119,33 @@ func (c *nodeClient) managedModelProfile(ctx context.Context, address, id string
 	var profile shard.ModelProfile
 	err = json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&profile)
 	return profile, err
+}
+
+// ManagedJSON sends a managed-engine request to endpoint, JSON-encoding body
+// when it is non-nil, and decodes a successful JSON response into result.
+//
+// Parameters: ctx (context.Context) controls the request; method and endpoint
+// (string) select the node API; body and result (any) are the request and
+// response values.
+// Returns: an error for encoding, request, non-2xx status, or decode failures.
+func (c *nodeClient) ManagedJSON(ctx context.Context, method, endpoint string, body, result any) error {
+	var input io.Reader
+	if body != nil {
+		payload, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		input = bytes.NewReader(payload)
+	}
+	response, err := c.managedRequest(ctx, method, endpoint, input)
+	if err != nil {
+		return err
+	}
+	defer closeutil.Discard(response.Body)
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return managedEngineResponseError(response)
+	}
+	return json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(result)
 }
 
 // List retrieves the managed-engine statuses exposed by one node.

@@ -125,7 +125,7 @@ func TestInferenceRequestsReconcileOnlyWhenAModelIsNotServed(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.shardIntents = reconciler
-	srv.modelProvisioner.reconciler = reconciler
+	srv.modelProvisioner.SetReconciler(reconciler)
 	srv.registry.Upsert(routerTestNode("node", "http://node-a", 1))
 	srv.nodeClient.dispatcher.Transport = routerRoundTripper(func(r *http.Request) (*http.Response, error) {
 		return &http.Response{

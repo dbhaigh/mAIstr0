@@ -13,6 +13,7 @@ import (
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/hardware"
 	"github.com/maistr0/maistr0/internal/nodeagent/supervisor"
+	"github.com/maistr0/maistr0/internal/provisioning"
 	"github.com/maistr0/maistr0/internal/scheduler"
 	"github.com/maistr0/maistr0/internal/shard"
 )
@@ -95,8 +96,8 @@ func TestGGUFProvisioningLoadsLocalBeforeDownloading(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			p := newAutoModelProvisioner(registry, client)
-			p.shards = manager
+			p := provisioning.New(registry, client)
+			p.SetShards(manager)
 			task := scheduler.Subtask{ID: "haiku", TaskType: "creative", RequiredCapabilities: []string{"writer"}}
 			if test.vision {
 				task.TaskType = "vision"
@@ -104,9 +105,9 @@ func TestGGUFProvisioningLoadsLocalBeforeDownloading(t *testing.T) {
 			}
 			provision := func() (ShardGroup, error) {
 				if test.named != "" {
-					return p.provisionLocalModel(context.Background(), test.named)
+					return p.ProvisionLocalModel(context.Background(), test.named)
 				}
-				return p.provisionGGUF(context.Background(), task, ggufProvisionOptions{})
+				return p.ProvisionGGUF(context.Background(), task)
 			}
 			created, err := provision()
 			if test.wantUndeployed {
@@ -158,13 +159,13 @@ func TestAutomaticGGUFPlanningCombinesIdleNodeMemory(t *testing.T) {
 		HiddenSize: 4096, KVHeads: 8, HeadDim: 128,
 		Quantization: "q4_0", RequestedContext: 4096,
 	}
-	provisioner := newAutoModelProvisioner(cluster.NewRegistry(), nil)
-	provisioner.shards = manager
+	provisioner := provisioning.New(cluster.NewRegistry(), nil)
+	provisioner.SetShards(manager)
 	nodes := registry.All()
-	if _, err := provisioner.planGGUF(context.Background(), profile, nodes[:1]); err == nil {
+	if _, err := provisioner.PlanGGUF(context.Background(), profile, nodes[:1]); err == nil {
 		t.Fatal("single-node placement unexpectedly fit the model and safety margin")
 	}
-	plan, err := provisioner.planGGUF(context.Background(), profile, nodes)
+	plan, err := provisioner.PlanGGUF(context.Background(), profile, nodes)
 	if err != nil {
 		t.Fatalf("cluster placement: %v", err)
 	}

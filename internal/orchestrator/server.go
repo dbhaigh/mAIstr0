@@ -8,8 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/maistr0/maistr0/internal/logging"
-	"github.com/maistr0/maistr0/internal/router"
 	"io/fs"
 	"net/http"
 	"strconv"
@@ -33,11 +31,14 @@ import (
 	"github.com/maistr0/maistr0/internal/harnessmgr"
 	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/hub"
+	"github.com/maistr0/maistr0/internal/logging"
 	"github.com/maistr0/maistr0/internal/memory"
 	"github.com/maistr0/maistr0/internal/peeridentity"
 	"github.com/maistr0/maistr0/internal/piagent"
 	"github.com/maistr0/maistr0/internal/pipeline"
+	"github.com/maistr0/maistr0/internal/provisioning"
 	"github.com/maistr0/maistr0/internal/quorum"
+	"github.com/maistr0/maistr0/internal/router"
 	"github.com/maistr0/maistr0/internal/selfupdate"
 	"github.com/maistr0/maistr0/internal/shard"
 	"github.com/maistr0/maistr0/internal/taskmgr"
@@ -72,7 +73,7 @@ type Server struct {
 	shards            *ShardManager
 	shardRequests     shardRequestGate
 	shardIntents      *ShardReconciler
-	modelProvisioner  *autoModelProvisioner
+	modelProvisioner  *provisioning.Provisioner
 	modelCache        modelInventoryCache
 	modelPageCache    modelPageCache
 	identityPath      string
@@ -368,7 +369,7 @@ func (s *Server) configureRouter(cfg config.OrchestratorConfig) {
 	s.router.Configure(router.SettingsFromConfig(cfg))
 	s.election.SetDiscoveryHMACKey(cfg.DiscoveryHMACKey())
 	if s.modelProvisioner != nil {
-		s.modelProvisioner.vllmOnDemand = cfg.AutoDeployVLLM
+		s.modelProvisioner.SetVLLMOnDemand(cfg.AutoDeployVLLM)
 	}
 }
 
@@ -435,7 +436,7 @@ func newWithMemoryHarnessAndConcurrency(
 	dispatcher.metrics = metrics
 	planner := newTaskPlanner(schedulerAdapter{}, tasks, dispatcher, nodeClient, dispatcher.schedulerNodes, dispatcher.experience())
 	planner.metrics = metrics
-	provisioner := newAutoModelProvisioner(reg, nodeClient)
+	provisioner := provisioning.New(reg, nodeClient)
 	planner.provisioner = provisioner
 	elector := election.New(reg, nodeClient, selfID, cluster.SelfScore(hardware.Detect()), true)
 	syncer := newSyncerComponent(reg, tasks, nodeClient.sync, store, elector.IsElectedOrchestrator)
@@ -540,7 +541,7 @@ func newWithMemoryHarnessAndConcurrency(
 		nodeClient.shards = srv.shards
 		dispatcher.shards = srv.shards
 		dispatcher.shardModel = nodeClient
-		provisioner.shards = srv.shards
+		provisioner.SetShards(srv.shards)
 		intentStore, _ := store.(ShardIntentStore)
 		srv.shardIntents, err = NewShardReconciler(intentStore, srv.shards, provisioner)
 		if err != nil {
@@ -549,7 +550,7 @@ func newWithMemoryHarnessAndConcurrency(
 			}
 			return nil, fmt.Errorf("orchestrator: initialize shard intent reconciler: %w", err)
 		}
-		provisioner.reconciler = srv.shardIntents
+		provisioner.SetReconciler(srv.shardIntents)
 	}
 	if srv.harness != nil {
 		if err := srv.harness.RestoreAgentSessions(); err != nil {

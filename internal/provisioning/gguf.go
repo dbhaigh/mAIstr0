@@ -1,18 +1,14 @@
-package orchestrator
+package provisioning
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/maistr0/maistr0/internal/closeutil"
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/engine"
 	"github.com/maistr0/maistr0/internal/logging"
@@ -22,7 +18,7 @@ import (
 	"github.com/maistr0/maistr0/internal/shardgroup"
 )
 
-func (p *autoModelProvisioner) provisioningNodes() []cluster.NodeStatus {
+func (p *Provisioner) provisioningNodes() []cluster.NodeStatus {
 	nodes := p.registry.Active()
 	if p.shards != nil {
 		nodes = shardgroup.SchedulerNodes(nodes, p.shards.List())
@@ -37,47 +33,39 @@ type ggufProvisionOptions struct {
 	exactModel string
 }
 
+// ProvisionGGUF runs task-driven managed GGUF acquisition for subtask: it loads
+// suitable local weights onto idle nodes or downloads a curated GGUF. It
+// returns the shard group it created, or a zero group when the subtask became
+// assignable without creating one.
+func (p *Provisioner) ProvisionGGUF(ctx context.Context, subtask scheduler.Subtask) (shardgroup.ShardGroup, error) {
+	return p.provisionGGUF(ctx, subtask, ggufProvisionOptions{})
+}
+
 // provisionGGUF returns the shard group it created, or a zero group when the
 // subtask became assignable without creating one.
-func (p *autoModelProvisioner) provisionGGUF(ctx context.Context, subtask scheduler.Subtask, options ggufProvisionOptions) (ShardGroup, error) {
+func (p *Provisioner) provisionGGUF(ctx context.Context, subtask scheduler.Subtask, options ggufProvisionOptions) (shardgroup.ShardGroup, error) {
 	select {
 	case p.ggufGate <- struct{}{}:
 		defer func() { <-p.ggufGate }()
 	case <-ctx.Done():
-		return ShardGroup{}, ctx.Err()
+		return shardgroup.ShardGroup{}, ctx.Err()
 	}
 	if options.exactModel == "" {
 		if _, err := scheduler.Assign([]scheduler.Subtask{subtask}, p.provisioningNodes()); err == nil {
-			return ShardGroup{}, nil
+			return shardgroup.ShardGroup{}, nil
 		}
-	} else if group, found := p.shards.GroupForModel(options.exactModel); found && group.State == ShardGroupReady {
+	} else if group, found := p.shards.GroupForModel(options.exactModel); found && group.State == shardgroup.ShardGroupReady {
 		// A concurrent request deployed it while this one waited for the gate.
-		return ShardGroup{}, nil
+		return shardgroup.ShardGroup{}, nil
 	}
 	client, ok := p.client.(interface {
-		managedRequest(context.Context, string, string, io.Reader) (*http.Response, error)
+		ManagedJSON(ctx context.Context, method, endpoint string, body, result any) error
 	})
 	if !ok {
-		return ShardGroup{}, errors.New("managed GGUF model acquisition is unavailable")
+		return shardgroup.ShardGroup{}, errors.New("managed GGUF model acquisition is unavailable")
 	}
 	call := func(node cluster.NodeStatus, method, path string, body any, result any) error {
-		var input io.Reader
-		if body != nil {
-			payload, err := json.Marshal(body)
-			if err != nil {
-				return err
-			}
-			input = bytes.NewReader(payload)
-		}
-		response, err := client.managedRequest(ctx, method, strings.TrimRight(node.Address, "/")+path, input)
-		if err != nil {
-			return err
-		}
-		defer closeutil.Discard(response.Body)
-		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			return managedEngineResponseError(response)
-		}
-		return json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(result)
+		return client.ManagedJSON(ctx, method, strings.TrimRight(node.Address, "/")+path, body, result)
 	}
 	const contextSize = 4096
 	var failures []error
@@ -94,7 +82,7 @@ func (p *autoModelProvisioner) provisionGGUF(ctx context.Context, subtask schedu
 		busy := false
 		for _, group := range p.shards.List() {
 			for _, member := range group.Members {
-				if member.NodeID == node.ID && group.State != ShardGroupStopped && group.State != ShardGroupFailed {
+				if member.NodeID == node.ID && group.State != shardgroup.ShardGroupStopped && group.State != shardgroup.ShardGroupFailed {
 					busy = true
 				}
 			}
@@ -142,7 +130,7 @@ func (p *autoModelProvisioner) provisionGGUF(ctx context.Context, subtask schedu
 		runtimeInstalled[node.ID] = true
 		return nil
 	}
-	var created ShardGroup
+	var created shardgroup.ShardGroup
 	start := func(node cluster.NodeStatus, model supervisor.LocalHeadModel) error {
 		current, ok := p.registry.Get(node.ID)
 		if !ok || !current.Healthy || current.Address != node.Address {
@@ -166,7 +154,7 @@ func (p *autoModelProvisioner) provisionGGUF(ctx context.Context, subtask schedu
 		if err := prepareWorker(node); err != nil {
 			return err
 		}
-		plan, planErr := p.planGGUF(ctx, model.Profile, workerNodes)
+		plan, planErr := p.PlanGGUF(ctx, model.Profile, workerNodes)
 		var preparationErrors []error
 		for _, candidate := range available {
 			if planErr == nil {
@@ -179,7 +167,7 @@ func (p *autoModelProvisioner) provisionGGUF(ctx context.Context, subtask schedu
 				preparationErrors = append(preparationErrors, err)
 				continue
 			}
-			plan, planErr = p.planGGUF(ctx, model.Profile, workerNodes)
+			plan, planErr = p.PlanGGUF(ctx, model.Profile, workerNodes)
 		}
 		if planErr != nil {
 			return errors.Join(
@@ -208,7 +196,7 @@ func (p *autoModelProvisioner) provisionGGUF(ctx context.Context, subtask schedu
 		if !slices.Contains(pinnedNodes, node.ID) {
 			pinnedNodes = append(pinnedNodes, node.ID)
 		}
-		group, err := p.shards.Create(ctx, CreateShardGroupRequest{
+		group, err := p.shards.Create(ctx, shardgroup.CreateShardGroupRequest{
 			Model: model.Profile, Mode: shard.ModeLlamaCPPRPC, PinnedNodes: pinnedNodes,
 			HeadNodeID: node.ID, HeadEngineID: status.ID,
 		})
@@ -249,7 +237,7 @@ func (p *autoModelProvisioner) provisionGGUF(ctx context.Context, subtask schedu
 	}
 	if options.exactModel != "" {
 		if !matchedLocalModel {
-			return created, errors.Join(errShardModelNotDeployable, errors.Join(failures...))
+			return created, errors.Join(shardgroup.ErrModelNotDeployable, errors.Join(failures...))
 		}
 		return created, errors.Join(failures...)
 	}
@@ -277,7 +265,9 @@ func (p *autoModelProvisioner) provisionGGUF(ctx context.Context, subtask schedu
 	return created, errors.Join(failures...)
 }
 
-func (p *autoModelProvisioner) planGGUF(
+// PlanGGUF plans a llama.cpp RPC deployment of model with candidates pinned to
+// nodes and appends any network warnings to the plan's rationale.
+func (p *Provisioner) PlanGGUF(
 	ctx context.Context,
 	model shard.ModelProfile,
 	nodes []cluster.NodeStatus,
@@ -286,7 +276,7 @@ func (p *autoModelProvisioner) planGGUF(
 	for _, node := range nodes {
 		pinnedNodes = append(pinnedNodes, node.ID)
 	}
-	request := CreateShardGroupRequest{
+	request := shardgroup.CreateShardGroupRequest{
 		Mode: shard.ModeLlamaCPPRPC, PinnedNodes: pinnedNodes, AllowHeadlessPlanning: true,
 	}
 	candidates, _, err := p.shards.Candidates(ctx, request)
@@ -294,12 +284,12 @@ func (p *autoModelProvisioner) planGGUF(
 		return shard.ShardPlan{}, fmt.Errorf("collect compatible managed workers: %w", err)
 	}
 	plan, err := p.shards.Plan(model, candidates, shard.Policy{
-		Mode: shard.ModeLlamaCPPRPC, SafetyMarginMB: managedShardSafetyMarginMB,
+		Mode: shard.ModeLlamaCPPRPC, SafetyMarginMB: shardgroup.ManagedSafetyMarginMB,
 	})
 	if err != nil {
 		return shard.ShardPlan{}, err
 	}
-	warnings, err := shardPlanNetworkWarnings(plan, candidates)
+	warnings, err := shardgroup.PlanNetworkWarnings(plan, candidates)
 	if err != nil {
 		return shard.ShardPlan{}, err
 	}
@@ -332,7 +322,7 @@ func compatibleGGUF(subtask scheduler.Subtask, model supervisor.LocalHeadModel, 
 		}},
 		Engines: []engine.Status{{Name: "gguf-candidate", Ready: true}},
 	}
-	node.Capabilities = shardgroup.HardwareCapabilities(ShardGroup{Plan: plan})
+	node.Capabilities = shardgroup.HardwareCapabilities(shardgroup.ShardGroup{Plan: plan})
 	for _, capability := range node.EffectiveCapabilities() {
 		if !slices.ContainsFunc(node.Capabilities, func(existing string) bool { return strings.EqualFold(existing, capability) }) {
 			node.Capabilities = append(append([]string(nil), node.Capabilities...), capability)

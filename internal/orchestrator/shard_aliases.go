@@ -1,7 +1,6 @@
 package orchestrator
 
 import (
-	"github.com/maistr0/maistr0/internal/shard"
 	"github.com/maistr0/maistr0/internal/shardgroup"
 )
 
@@ -41,8 +40,7 @@ const (
 	ShardIntentFailed    = shardgroup.ShardIntentFailed
 	ShardIntentEvicted   = shardgroup.ShardIntentEvicted
 
-	managedShardSafetyMarginMB = shardgroup.ManagedSafetyMarginMB
-	shardDegradedRequestGrace  = shardgroup.DegradedRequestGrace
+	shardDegradedRequestGrace = shardgroup.DegradedRequestGrace
 )
 
 var (
@@ -71,8 +69,4 @@ func NewShardReconciler(
 	provisioner ShardProvisioner,
 ) (*ShardReconciler, error) {
 	return shardgroup.NewShardReconciler(store, groups, provisioner)
-}
-
-func shardPlanNetworkWarnings(plan shard.ShardPlan, candidates []shard.CandidateNode) ([]string, error) {
-	return shardgroup.PlanNetworkWarnings(plan, candidates)
 }

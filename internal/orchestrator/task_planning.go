@@ -94,7 +94,7 @@ type plannerModel interface {
 }
 
 type taskModelProvisioner interface {
-	provision(context.Context, []scheduler.Subtask) error
+	Provision(context.Context, []scheduler.Subtask) error
 }
 
 type taskPlanner struct {
@@ -271,7 +271,7 @@ func (p *taskPlanner) createTask(ctx context.Context, req createTaskRequest) (*t
 				missing = append(missing, subtask)
 			}
 		}
-		if provisionErr := p.provisioner.provision(ctx, missing); provisionErr != nil {
+		if provisionErr := p.provisioner.Provision(ctx, missing); provisionErr != nil {
 			return nil, apperr.UnavailableError(fmt.Errorf("%w; automatic model provisioning failed: %v", err, provisionErr))
 		}
 		assignments, err = p.assign(subtasks, p.nodes())
@@ -415,7 +415,7 @@ func (p *taskPlanner) planSubtasksUncached(ctx context.Context, description stri
 		if err != nil {
 			if !provisionAttempted && lastModelErr == nil && lastPlanErr == nil && p.provisioner != nil {
 				provisionAttempted = true
-				if provisionErr := p.provisioner.provision(ctx, []scheduler.Subtask{planning}); provisionErr != nil {
+				if provisionErr := p.provisioner.Provision(ctx, []scheduler.Subtask{planning}); provisionErr != nil {
 					return nil, nil, apperr.UnavailableError(fmt.Errorf("select planning model: %w; ensure a normal model is available or a shard group is ready (failed groups cannot run tasks); automatic model acquisition failed: %v", err, provisionErr))
 				}
 				nodes = p.nodes()

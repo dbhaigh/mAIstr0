@@ -18,7 +18,7 @@ import (
 
 type planningModelAcquirer func(context.Context, []scheduler.Subtask) error
 
-func (f planningModelAcquirer) provision(ctx context.Context, tasks []scheduler.Subtask) error {
+func (f planningModelAcquirer) Provision(ctx context.Context, tasks []scheduler.Subtask) error {
 	return f(ctx, tasks)
 }
 
