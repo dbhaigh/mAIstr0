@@ -40,7 +40,7 @@ func (m *ShardManager) candidates(
 		if !node.Healthy {
 			continue
 		}
-		if len(request.candidateNodeIDs) > 0 && !slices.Contains(request.candidateNodeIDs, node.ID) {
+		if len(request.CandidateNodeIDs) > 0 && !slices.Contains(request.CandidateNodeIDs, node.ID) {
 			continue
 		}
 		if len(pinned) > 0 {
@@ -115,7 +115,7 @@ func (m *ShardManager) candidates(
 	if len(candidates) == 0 {
 		return nil, nil, fmt.Errorf("%w: no healthy nodes have the managed engines required by the requested shard mode", errShardGroupUnavailable)
 	}
-	if request.Mode == shard.ModeLlamaCPPRPC && !request.allowHeadlessPlanning {
+	if request.Mode == shard.ModeLlamaCPPRPC && !request.AllowHeadlessPlanning {
 		hasHead := false
 		for _, candidate := range candidates {
 			if engineByNode[candidate.ID]["llama-server"].ID != "" {

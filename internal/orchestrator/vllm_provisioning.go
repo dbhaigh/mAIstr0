@@ -202,7 +202,7 @@ func (p *autoModelProvisioner) provisionLocalVLLM(ctx context.Context, model str
 // candidate rules and planner, without creating a group.
 func (p *autoModelProvisioner) planVLLM(ctx context.Context, model shard.ModelProfile, nodeIDs []string) (shard.ShardPlan, error) {
 	candidates, _, err := p.shards.Candidates(ctx, CreateShardGroupRequest{
-		Model: model, Mode: shard.ModeVLLMMP, candidateNodeIDs: nodeIDs,
+		Model: model, Mode: shard.ModeVLLMMP, CandidateNodeIDs: nodeIDs,
 	})
 	if err != nil {
 		return shard.ShardPlan{}, err

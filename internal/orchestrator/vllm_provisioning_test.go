@@ -327,7 +327,7 @@ func TestVLLMPlanningNeverUsesAnEngineThatReportsAnotherModel(t *testing.T) {
 	request := CreateShardGroupRequest{Mode: shard.ModeVLLMMP, Model: vllmTestProfile()}
 	ids := func(request CreateShardGroupRequest) string {
 		t.Helper()
-		candidates, _, err := f.manager.candidates(context.Background(), request)
+		candidates, _, err := f.manager.Candidates(context.Background(), request)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -343,97 +343,9 @@ func TestVLLMPlanningNeverUsesAnEngineThatReportsAnotherModel(t *testing.T) {
 	if got := ids(request); got != "reports-model,reports-nothing" {
 		t.Fatalf("candidates = %s, want every node except the one serving another model", got)
 	}
-	request.candidateNodeIDs = []string{"reports-model", "reports-other", "not-registered"}
+	request.CandidateNodeIDs = []string{"reports-model", "reports-other", "not-registered"}
 	if got := ids(request); got != "reports-model" {
 		t.Fatalf("filtered candidates = %s, want only the listed node that serves the model", got)
-	}
-}
-
-func TestShardReconcilerReplansReportedVLLMDeploymentsThroughNodeReports(t *testing.T) {
-	for _, test := range []struct {
-		name            string
-		fromNodeReports bool
-	}{
-		{name: "deployed from node reports", fromNodeReports: true},
-		{name: "created by an operator"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			f := newShardReconcilerFixture(t, availableNodesPlanner)
-			f.engines.mu.Lock()
-			for address := range f.engines.statuses {
-				f.engines.statuses[address]["vllm"] = supervisor.Status{
-					ID: "vllm", Kind: "vllm", State: "stopped", Endpoint: "http://127.0.0.1:8000",
-				}
-			}
-			f.engines.mu.Unlock()
-			f.registry.mu.Lock()
-			for id, node := range f.registry.nodes {
-				node.Hardware.NetworkLinks = []hardware.NetworkLink{{Name: "wg0", Trusted: true}}
-				f.registry.nodes[id] = node
-			}
-			f.registry.mu.Unlock()
-			request := testShardRequest()
-			request.Mode = shard.ModeVLLMMP
-			// As in production, an automatic deployment is pinned to the
-			// nodes it was planned on.
-			pinnedToHealthyNodes := func() CreateShardGroupRequest {
-				pinned := request
-				for _, node := range f.registry.All() {
-					if node.Healthy {
-						pinned.PinnedNodes = append(pinned.PinnedNodes, node.ID)
-					}
-				}
-				sort.Strings(pinned.PinnedNodes)
-				return pinned
-			}
-			f.provisioner.local = func(ctx context.Context, _ string) (ShardGroup, error) {
-				return f.manager.Create(ctx, pinnedToHealthyNodes())
-			}
-			var group ShardGroup
-			if test.fromNodeReports {
-				if err := f.reconciler.EnsureModel(context.Background(), request.Model.Name); err != nil {
-					t.Fatal(err)
-				}
-				group, _ = f.manager.GroupForModel(request.Model.Name)
-			} else {
-				created, err := f.manager.Create(context.Background(), pinnedToHealthyNodes())
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := f.reconciler.Manage(created); err != nil {
-					t.Fatal(err)
-				}
-				group = created
-			}
-			if intent := f.intent(t); intent.CatalogOnly != test.fromNodeReports || intent.Mode != shard.ModeVLLMMP {
-				t.Fatalf("intent = %+v", intent)
-			}
-			callsBefore := f.provisioner.localCalls.Load()
-
-			// Losing a member rules out a restart in place, so the deployment
-			// is planned again.
-			f.registry.setHealthy("node-2", false)
-			f.failGroup(t, group.ID)
-			if err := f.reconciler.Sweep(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			replacement, found := f.manager.GroupForModel(request.Model.Name)
-			if !found || replacement.State != ShardGroupReady || replacement.ID == group.ID {
-				t.Fatalf("replacement = %+v (found %t)", replacement, found)
-			}
-			wantCalls := callsBefore
-			if test.fromNodeReports {
-				// Only nodes that report the model may be used, so the
-				// replacement goes back through the node reports.
-				wantCalls++
-			}
-			if calls := f.provisioner.localCalls.Load(); calls != wantCalls {
-				t.Fatalf("report-based deployments = %d, want %d", calls, wantCalls)
-			}
-			if intent := f.intent(t); intent.CatalogOnly != test.fromNodeReports || intent.DeploymentID != replacement.ID {
-				t.Fatalf("intent after replacement = %+v", intent)
-			}
-		})
 	}
 }
 

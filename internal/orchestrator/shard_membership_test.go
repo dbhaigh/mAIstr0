@@ -11,8 +11,6 @@ import (
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/hardware"
 	"github.com/maistr0/maistr0/internal/shard"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 )
 
@@ -71,24 +69,6 @@ func TestShardMembershipUsesFreshFreedDeviceMemory(t *testing.T) {
 	current, err := m.Reconfigure(context.Background(), group.ID, ShardMembershipRequest{NodeIDs: []string{group.Members[len(group.Members)-1].NodeID}})
 	if err != nil || current.State != ShardGroupReady || len(current.Plan.Nodes) != 1 {
 		t.Fatalf("failed to use released memory: %+v %v", current, err)
-	}
-}
-
-func TestShardMembershipHTTPValidation(t *testing.T) {
-	m, _, _, _, _ := newTestShardManager(t, "")
-	group, err := m.Create(context.Background(), testShardRequest())
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := &Server{shards: m}
-	for _, body := range []string{`{}`, `{"node_ids":[]}`, `{"node_ids":["node-1"],"unexpected":1}`, `{"node_ids":["node-2"]}`} {
-		request := httptest.NewRequest(http.MethodPost, "/api/shards/"+group.ID+"/members", strings.NewReader(body))
-		request.SetPathValue("id", group.ID)
-		response := httptest.NewRecorder()
-		server.handleShardMembership(response, request)
-		if response.Code != http.StatusBadRequest {
-			t.Fatalf("body=%s status=%d: %s", body, response.Code, response.Body.String())
-		}
 	}
 }
 

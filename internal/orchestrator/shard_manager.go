@@ -85,19 +85,26 @@ type ShardGroupMember struct {
 // References: [request paths](../../docs/architecture.md#request-paths),
 // [shard_manager_test.go](shard_manager_test.go).
 type CreateShardGroupRequest struct {
-	Model                 shard.ModelProfile `json:"model"`
-	Mode                  shard.Mode         `json:"mode"`
-	PinnedNodes           []string           `json:"pinned_nodes,omitempty"`
-	HeadNodeID            string             `json:"head_node_id,omitempty"`
-	HeadEngineID          string             `json:"head_engine_id,omitempty"`
-	AutoManage            bool               `json:"auto_manage,omitempty"`
-	nodeSnapshots         map[string]cluster.NodeStatus
-	requireAllNodes       bool
-	allowHeadlessPlanning bool
-	// candidateNodeIDs, when set, limits planning to these nodes. Unlike
+	Model        shard.ModelProfile `json:"model"`
+	Mode         shard.Mode         `json:"mode"`
+	PinnedNodes  []string           `json:"pinned_nodes,omitempty"`
+	HeadNodeID   string             `json:"head_node_id,omitempty"`
+	HeadEngineID string             `json:"head_engine_id,omitempty"`
+	AutoManage   bool               `json:"auto_manage,omitempty"`
+	// Fields tagged json:"-" are set by callers and never decoded from a
+	// request.
+	//
+	// RequireAllNodes makes creation fail unless the plan places every pinned
+	// node.
+	RequireAllNodes bool `json:"-"`
+	// AllowHeadlessPlanning lets llama.cpp RPC planning proceed when no
+	// candidate has a llama-server head engine.
+	AllowHeadlessPlanning bool `json:"-"`
+	// CandidateNodeIDs, when set, limits planning to these nodes. Unlike
 	// PinnedNodes it is not recorded on the group and a listed node that is
 	// no longer healthy is simply not a candidate.
-	candidateNodeIDs []string
+	CandidateNodeIDs []string `json:"-"`
+	nodeSnapshots    map[string]cluster.NodeStatus
 }
 
 // ShardGroupStore is the persistence boundary owned by [ShardManager] for

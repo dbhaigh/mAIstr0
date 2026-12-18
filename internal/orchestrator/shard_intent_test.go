@@ -1,42 +1,22 @@
 package orchestrator
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"strings"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/maistr0/maistr0/internal/hardware"
 	"github.com/maistr0/maistr0/internal/memory"
+	"github.com/maistr0/maistr0/internal/nodeagent/supervisor"
 	"github.com/maistr0/maistr0/internal/scheduler"
 	"github.com/maistr0/maistr0/internal/shard"
 )
-
-type fakeShardProvisioner struct {
-	requirement func(context.Context, scheduler.Subtask) (ShardGroup, error)
-	local       func(context.Context, string) (ShardGroup, error)
-	localCalls  atomic.Int64
-}
-
-func (p *fakeShardProvisioner) provisionRequirement(ctx context.Context, subtask scheduler.Subtask) (ShardGroup, error) {
-	return p.requirement(ctx, subtask)
-}
-
-func (p *fakeShardProvisioner) provisionLocalModel(ctx context.Context, model string) (ShardGroup, error) {
-	p.localCalls.Add(1)
-	if p.local == nil {
-		return ShardGroup{}, errShardModelNotDeployable
-	}
-	return p.local(ctx, model)
-}
 
 type countingIntentStore struct {
 	ShardIntentStore
@@ -82,10 +62,10 @@ func availableNodesPlanner(model shard.ModelProfile, candidates []shard.Candidat
 
 func newShardReconcilerFixture(t *testing.T, planner ShardPlanner) *shardReconcilerFixture {
 	t.Helper()
-	manager, registry, engines, _, _ := newTestShardManager(t, "")
-	if planner != nil {
-		manager.planner = planner
+	if planner == nil {
+		planner = testShardPlanner
 	}
+	manager, registry, engines, _, _ := newTestShardManagerWithPlanner(t, "", planner)
 	store := &countingIntentStore{ShardIntentStore: memory.NewInMemoryStore().(ShardIntentStore)}
 	provisioner := &fakeShardProvisioner{}
 	reconciler, err := NewShardReconciler(store, manager, provisioner)
@@ -564,100 +544,89 @@ func TestShardReconcilerRestoresManagedIntentsAndDropsObsoleteRecords(t *testing
 	}
 }
 
-func TestInferenceRequestsReconcileOnlyWhenAModelIsNotServed(t *testing.T) {
-	srv := newTestServer(t)
-	if srv.shardIntents == nil {
-		t.Fatal("test server has no shard reconciler")
-	}
-	provisioner := &fakeShardProvisioner{}
-	srv.shardIntents.provisioner = provisioner
-	srv.registry.Upsert(routerTestNode("node", "http://node-a", 1))
-	srv.nodeClient.dispatcher.Transport = routerRoundTripper(func(r *http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusOK, Header: make(http.Header),
-			Body: io.NopCloser(strings.NewReader("{}")), Request: r,
-		}, nil
-	})
-	route := func(model string) *httptest.ResponseRecorder {
-		response := httptest.NewRecorder()
-		srv.Mux().ServeHTTP(response, httptest.NewRequest(
-			http.MethodPost, "/router/v1/chat/completions", strings.NewReader(`{"model":"`+model+`"}`),
-		))
-		return response
-	}
-
-	if response := route("demo"); response.Code != http.StatusOK {
-		t.Fatalf("served model = %d %q, want 200", response.Code, response.Body.String())
-	}
-	if provisioner.localCalls.Load() != 0 {
-		t.Fatal("a request for a model that is already served ran reconciliation")
-	}
-
-	// An unknown name keeps the router's ordinary answer and leaves no record.
-	for range 3 {
-		response := route("missing")
-		if response.Code != http.StatusServiceUnavailable ||
-			!strings.Contains(response.Body.String(), "no additional compatible inference node is available") {
-			t.Fatalf("unknown model = %d %q, want the ordinary 503", response.Code, response.Body.String())
-		}
-	}
-	if got := provisioner.localCalls.Load(); got != 1 {
-		t.Fatalf("node scans for a repeated unknown model = %d, want 1", got)
-	}
-	if intents := srv.shardIntents.Intents(); len(intents) != 0 {
-		t.Fatalf("unknown model recorded intents: %+v", intents)
-	}
-
-	generate := httptest.NewRecorder()
-	srv.Mux().ServeHTTP(generate, httptest.NewRequest(
-		http.MethodPost, "/api/generate", strings.NewReader(`{"model":"absent","prompt":"hello"}`),
-	))
-	if generate.Code != http.StatusNotFound || !strings.Contains(generate.Body.String(), "model not found on any cluster node") {
-		t.Fatalf("generate with unknown model = %d %q, want the ordinary 404", generate.Code, generate.Body.String())
-	}
-
-	// A model the cluster could deploy, but currently cannot, says why.
-	provisioner.local = func(context.Context, string) (ShardGroup, error) {
-		return ShardGroup{}, errors.New("insufficient free memory on idle nodes")
-	}
-	response := route("deployable")
-	if response.Code != http.StatusServiceUnavailable ||
-		!strings.Contains(response.Body.String(), "automatic shard deployment failed") {
-		t.Fatalf("failed deployment = %d %q, want a 503 naming the deployment failure", response.Code, response.Body.String())
-	}
-}
-
-func TestCreateShardGroupManagesOnlyOnRequest(t *testing.T) {
-	for _, autoManage := range []bool{false, true} {
-		t.Run(fmt.Sprintf("auto_manage=%v", autoManage), func(t *testing.T) {
-			f := newShardReconcilerFixture(t, nil)
-			server := &Server{shards: f.manager, shardIntents: f.reconciler}
+func TestShardReconcilerReplansReportedVLLMDeploymentsThroughNodeReports(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		fromNodeReports bool
+	}{
+		{name: "deployed from node reports", fromNodeReports: true},
+		{name: "created by an operator"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newShardReconcilerFixture(t, availableNodesPlanner)
+			f.engines.mu.Lock()
+			for address := range f.engines.statuses {
+				f.engines.statuses[address]["vllm"] = supervisor.Status{
+					ID: "vllm", Kind: "vllm", State: "stopped", Endpoint: "http://127.0.0.1:8000",
+				}
+			}
+			f.engines.mu.Unlock()
+			f.registry.mu.Lock()
+			for id, node := range f.registry.nodes {
+				node.Hardware.NetworkLinks = []hardware.NetworkLink{{Name: "wg0", Trusted: true}}
+				f.registry.nodes[id] = node
+			}
+			f.registry.mu.Unlock()
 			request := testShardRequest()
-			request.AutoManage = autoManage
-			body, err := json.Marshal(request)
-			if err != nil {
-				t.Fatal(err)
+			request.Mode = shard.ModeVLLMMP
+			// As in production, an automatic deployment is pinned to the
+			// nodes it was planned on.
+			pinnedToHealthyNodes := func() CreateShardGroupRequest {
+				pinned := request
+				for _, node := range f.registry.All() {
+					if node.Healthy {
+						pinned.PinnedNodes = append(pinned.PinnedNodes, node.ID)
+					}
+				}
+				sort.Strings(pinned.PinnedNodes)
+				return pinned
 			}
-			response := httptest.NewRecorder()
-			server.handleCreateShardGroup(response, httptest.NewRequest(http.MethodPost, "/api/shards", bytes.NewReader(body)))
-			if response.Code != http.StatusCreated {
-				t.Fatalf("create = %d %s", response.Code, response.Body.String())
+			f.provisioner.local = func(ctx context.Context, _ string) (ShardGroup, error) {
+				return f.manager.Create(ctx, pinnedToHealthyNodes())
 			}
-			var created ShardGroup
-			if err := json.Unmarshal(response.Body.Bytes(), &created); err != nil {
-				t.Fatal(err)
+			var group ShardGroup
+			if test.fromNodeReports {
+				if err := f.reconciler.EnsureModel(context.Background(), request.Model.Name); err != nil {
+					t.Fatal(err)
+				}
+				group, _ = f.manager.GroupForModel(request.Model.Name)
+			} else {
+				created, err := f.manager.Create(context.Background(), pinnedToHealthyNodes())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := f.reconciler.Manage(created); err != nil {
+					t.Fatal(err)
+				}
+				group = created
 			}
-			intents := f.reconciler.Intents()
-			if autoManage != (len(intents) == 1 && intents[0].DeploymentID == created.ID) {
-				t.Fatalf("intents = %+v, want managed=%v", intents, autoManage)
+			if intent := f.intent(t); intent.CatalogOnly != test.fromNodeReports || intent.Mode != shard.ModeVLLMMP {
+				t.Fatalf("intent = %+v", intent)
 			}
+			callsBefore := f.provisioner.localCalls.Load()
 
-			deleteRequest := httptest.NewRequest(http.MethodDelete, "/api/shards/"+created.ID, nil)
-			deleteRequest.SetPathValue("id", created.ID)
-			deleted := httptest.NewRecorder()
-			server.handleDeleteShardGroup(deleted, deleteRequest)
-			if deleted.Code != http.StatusNoContent || len(f.reconciler.Intents()) != 0 {
-				t.Fatalf("delete = %d, intents = %+v", deleted.Code, f.reconciler.Intents())
+			// Losing a member rules out a restart in place, so the deployment
+			// is planned again.
+			f.registry.setHealthy("node-2", false)
+			f.failGroup(t, group.ID)
+			if err := f.reconciler.Sweep(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			replacement, found := f.manager.GroupForModel(request.Model.Name)
+			if !found || replacement.State != ShardGroupReady || replacement.ID == group.ID {
+				t.Fatalf("replacement = %+v (found %t)", replacement, found)
+			}
+			wantCalls := callsBefore
+			if test.fromNodeReports {
+				// Only nodes that report the model may be used, so the
+				// replacement goes back through the node reports.
+				wantCalls++
+			}
+			if calls := f.provisioner.localCalls.Load(); calls != wantCalls {
+				t.Fatalf("report-based deployments = %d, want %d", calls, wantCalls)
+			}
+			if intent := f.intent(t); intent.CatalogOnly != test.fromNodeReports || intent.DeploymentID != replacement.ID {
+				t.Fatalf("intent after replacement = %+v", intent)
 			}
 		})
 	}

@@ -357,8 +357,7 @@ func BenchmarkProfileMemorySyncHTTP(b *testing.B) {
 
 func BenchmarkProfileShardLifecycle(b *testing.B) {
 	silenceBenchmarkLogs(b)
-	manager, registry, engines, capacity, store := newTestShardManager(b, "")
-	manager.planner = shard.Plan
+	manager, registry, engines, capacity, store := newTestShardManagerWithPlanner(b, "", shard.Plan)
 	engines.nodeStatuses = make(map[string]cluster.NodeStatus)
 	for id, node := range registry.nodes {
 		node.Hardware.Devices = []hardware.Device{{Kind: "gpu", Vendor: "nvidia", MemoryMB: 16 << 10, FreeMemoryMB: 12 << 10}}

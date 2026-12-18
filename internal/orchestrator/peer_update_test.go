@@ -8,7 +8,10 @@ import (
 	"github.com/maistr0/maistr0/internal/taskmgr"
 )
 
-func TestPeerUpdateWaitsForShardGroupsAndOperations(t *testing.T) {
+// Operations in progress are covered by
+// TestShardManagerIsNotIdleDuringAnOperation; UpdateIdle defers to
+// ShardManager.IsIdle for every shard condition.
+func TestPeerUpdateWaitsForActiveShardGroups(t *testing.T) {
 	manager, _, _, _, _ := newTestShardManager(t, "")
 	tasks := taskmgr.NewManager()
 	defer closeutil.Discard(tasks)
@@ -29,11 +32,4 @@ func TestPeerUpdateWaitsForShardGroupsAndOperations(t *testing.T) {
 	if !server.UpdateIdle() {
 		t.Fatal("stopped shard prevented idle update")
 	}
-	if err := manager.beginOperation(group.ID); err != nil {
-		t.Fatal(err)
-	}
-	if server.UpdateIdle() {
-		t.Fatal("shard mutation allowed an executable update")
-	}
-	manager.finishOperation(group.ID)
 }

@@ -2,12 +2,8 @@ package orchestrator
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -119,6 +115,30 @@ func TestShardGroupStopCancellationAndOperationExclusion(t *testing.T) {
 		}
 	}
 	m.finishOperation(group.ID)
+}
+
+func TestShardManagerIsNotIdleDuringAnOperation(t *testing.T) {
+	m, _, _, _, _ := newTestShardManager(t, "")
+	group, err := m.Create(context.Background(), testShardRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Stop(context.Background(), group.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !m.IsIdle() {
+		t.Fatal("stopped shard group is busy")
+	}
+	if err := m.beginOperation(group.ID); err != nil {
+		t.Fatal(err)
+	}
+	if m.IsIdle() {
+		t.Fatal("shard mutation left the manager idle")
+	}
+	m.finishOperation(group.ID)
+	if !m.IsIdle() {
+		t.Fatal("finished shard mutation left the manager busy")
+	}
 }
 
 func TestShardGroupStopWaitsForInference(t *testing.T) {
@@ -252,42 +272,5 @@ func TestShardGroupRejectsSharedManagedEngines(t *testing.T) {
 	}
 	if _, err := m.Start(context.Background(), first.ID); !errors.Is(err, errShardGroupConflict) {
 		t.Fatalf("restart hijacked other group engines: %v", err)
-	}
-}
-
-func TestShardGroupActionHandlers(t *testing.T) {
-	m, _, _, _, _ := newTestShardManager(t, "")
-	group, err := m.Create(context.Background(), testShardRequest())
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := &Server{shards: m}
-	for _, test := range []struct {
-		action, id, body string
-		code             int
-		state            ShardGroupState
-	}{
-		{"stop", group.ID, "", 200, ShardGroupStopped},
-		{"start", group.ID, "", 200, ShardGroupReady},
-		{"restart", group.ID, "", 200, ShardGroupReady},
-		{"start", group.ID, "{}", 400, ""},
-		{"unknown", group.ID, "", 404, ""},
-		{"start", "missing", "", 404, ""},
-	} {
-		t.Run(test.action+test.id+test.body, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodPost, "/api/shards/"+test.id+"/"+test.action, strings.NewReader(test.body))
-			r.SetPathValue("id", test.id)
-			w := httptest.NewRecorder()
-			s.handleShardGroupAction(w, r, test.action)
-			if w.Code != test.code {
-				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
-			}
-			if test.code == 200 {
-				var got ShardGroup
-				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.State != test.state || got.ID != group.ID {
-					t.Fatalf("response=%+v err=%v", got, err)
-				}
-			}
-		})
 	}
 }

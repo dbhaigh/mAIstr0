@@ -90,12 +90,12 @@ func (m *ShardManager) startGroup(ctx context.Context, id string, request Create
 	}
 	plan, err := m.planner(request.Model, candidates, shard.Policy{
 		Mode: request.Mode, SafetyMarginMB: managedShardSafetyMarginMB,
-		RequireAllNodes: request.requireAllNodes,
+		RequireAllNodes: request.RequireAllNodes,
 	})
 	if err != nil {
 		return m.failCreate(id, err)
 	}
-	if request.requireAllNodes {
+	if request.RequireAllNodes {
 		for _, nodeID := range request.PinnedNodes {
 			if !slices.ContainsFunc(plan.Nodes, func(node shard.NodePlan) bool { return node.NodeID == nodeID }) {
 				return m.failCreate(id, fmt.Errorf("%w: selected member %q cannot receive layers; check free device memory and plan compatibility", errShardGroupUnavailable, nodeID))

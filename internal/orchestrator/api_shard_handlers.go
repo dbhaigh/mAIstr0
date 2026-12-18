@@ -109,7 +109,7 @@ func (s *Server) handleCreateShardGroup(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	request.requireAllNodes = len(request.PinnedNodes) > 0
+	request.RequireAllNodes = len(request.PinnedNodes) > 0
 	group, err := s.shards.Create(r.Context(), request)
 	if err != nil {
 		switch {

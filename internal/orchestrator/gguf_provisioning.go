@@ -286,7 +286,7 @@ func (p *autoModelProvisioner) planGGUF(
 		pinnedNodes = append(pinnedNodes, node.ID)
 	}
 	request := CreateShardGroupRequest{
-		Mode: shard.ModeLlamaCPPRPC, PinnedNodes: pinnedNodes, allowHeadlessPlanning: true,
+		Mode: shard.ModeLlamaCPPRPC, PinnedNodes: pinnedNodes, AllowHeadlessPlanning: true,
 	}
 	candidates, _, err := p.shards.Candidates(ctx, request)
 	if err != nil {

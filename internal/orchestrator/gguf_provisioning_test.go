@@ -167,8 +167,7 @@ func TestReadyShardAdvertisesTextCapabilitiesWithoutClaimingVision(t *testing.T)
 }
 
 func TestAutomaticGGUFPlanningCombinesIdleNodeMemory(t *testing.T) {
-	manager, registry, _, _, _ := newTestShardManager(t, "")
-	manager.planner = shard.Plan
+	manager, registry, _, _, _ := newTestShardManagerWithPlanner(t, "", shard.Plan)
 	for id, node := range registry.nodes {
 		node.Hardware = hardware.Info{
 			OS: "linux", HasGPU: true,

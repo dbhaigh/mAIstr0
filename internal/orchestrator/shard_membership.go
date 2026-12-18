@@ -56,7 +56,7 @@ func (m *ShardManager) Reconfigure(ctx context.Context, id string, request Shard
 		}
 	}
 	create := CreateShardGroupRequest{Model: group.Model, Mode: group.Mode, PinnedNodes: slices.Clone(request.NodeIDs)}
-	create.requireAllNodes = true
+	create.RequireAllNodes = true
 	for _, member := range group.Members {
 		if member.Role == "head" && group.Mode == shard.ModeLlamaCPPRPC {
 			if !selected[member.NodeID] {
