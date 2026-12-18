@@ -1,4 +1,4 @@
-package orchestrator
+package compat
 
 import (
 	"net/http"
@@ -33,7 +33,7 @@ func newCompatStreamResponse(
 // Returns: the header map used to prepare the compatibility response.
 //
 // References: [request paths](../../docs/architecture.md#request-paths),
-// [compat_streaming_test.go](compat_streaming_test.go).
+// [stream_writers_test.go](stream_writers_test.go).
 func (w *compatStreamResponse) Header() http.Header {
 	if w.header != nil {
 		return w.header
@@ -47,7 +47,7 @@ func (w *compatStreamResponse) Header() http.Header {
 // Parameters: status (int) is the HTTP status code to commit.
 //
 // References: [request paths](../../docs/architecture.md#request-paths),
-// [compat_streaming_test.go](compat_streaming_test.go).
+// [stream_writers_test.go](stream_writers_test.go).
 func (w *compatStreamResponse) WriteHeader(status int) {
 	if w.status != 0 {
 		return
@@ -90,3 +90,7 @@ func (w *compatStreamResponse) write(
 func (w *compatStreamResponse) flush() {
 	w.stream.Flush()
 }
+
+// Status returns the committed status code, or 0 if the writer has not yet
+// written a status or body.
+func (w *compatStreamResponse) Status() int { return w.status }

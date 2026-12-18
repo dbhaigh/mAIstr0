@@ -120,11 +120,11 @@ jobs:
       fail-fast: false
       matrix:
         target:
-          - "FuzzDecodeCompatStreamEvent|./internal/orchestrator"
-          - "FuzzCompatStreamParserWrite|./internal/orchestrator"
-          - "FuzzDecodeCompatibilityPayloadOllamaChat|./internal/orchestrator"
-          - "FuzzDecodeCompatibilityPayloadOllamaGenerate|./internal/orchestrator"
-          - "FuzzDecodeCompatibilityPayloadAnthropic|./internal/orchestrator"
+          - "FuzzDecodeCompatStreamEvent|./internal/compat"
+          - "FuzzCompatStreamParserWrite|./internal/compat"
+          - "FuzzDecodeCompatibilityPayloadOllamaChat|./internal/compat"
+          - "FuzzDecodeCompatibilityPayloadOllamaGenerate|./internal/compat"
+          - "FuzzDecodeCompatibilityPayloadAnthropic|./internal/compat"
           - "FuzzDecodeSyncBody|./internal/memory"
           - "FuzzDecodeWatermarksHeader|./internal/memory"
           - "FuzzReadSyncHeaders|./internal/memory"

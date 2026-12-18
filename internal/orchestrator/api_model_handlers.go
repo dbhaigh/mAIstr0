@@ -15,6 +15,7 @@ import (
 	"github.com/maistr0/maistr0/internal/agent"
 	"github.com/maistr0/maistr0/internal/apperr"
 	"github.com/maistr0/maistr0/internal/cluster"
+	"github.com/maistr0/maistr0/internal/compat"
 	"github.com/maistr0/maistr0/internal/engine"
 	"github.com/maistr0/maistr0/internal/handler_utils"
 	"github.com/maistr0/maistr0/internal/httpx"
@@ -709,9 +710,9 @@ func (s *Server) handleOpenAIModels(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		now := time.Now().Unix()
-		list := make([]openAIModelObj, len(page.models))
+		list := make([]compat.OpenAIModel, len(page.models))
 		for index, model := range page.models {
-			list[index] = openAIModelObj{
+			list[index] = compat.OpenAIModel{
 				ID: model.Name, Object: "model", Created: now, OwnedBy: model.NodeID,
 			}
 		}
@@ -721,7 +722,7 @@ func (s *Server) handleOpenAIModels(w http.ResponseWriter, r *http.Request) {
 	_, backend := s.currentAgent()
 	snapshot := s.modelInventorySnapshot(backend)
 	models := filterModelInfos(snapshot.models, request.Filters)
-	list := make([]openAIModelObj, 0, len(models)+len(s.shardedModels))
+	list := make([]compat.OpenAIModel, 0, len(models)+len(s.shardedModels))
 	seen := make(map[string]bool)
 	shardedSources := make(map[string]struct{}, len(s.shardedModels))
 	for _, model := range s.shardedModels {
@@ -735,7 +736,7 @@ func (s *Server) handleOpenAIModels(w http.ResponseWriter, r *http.Request) {
 		}
 		if !seen[m.Name] {
 			seen[m.Name] = true
-			list = append(list, openAIModelObj{
+			list = append(list, compat.OpenAIModel{
 				ID:      m.Name,
 				Object:  "model",
 				Created: now,
@@ -750,7 +751,7 @@ func (s *Server) handleOpenAIModels(w http.ResponseWriter, r *http.Request) {
 		if request.Filters.source != "" || request.Filters.engine != "" {
 			continue
 		}
-		list = append(list, openAIModelObj{
+		list = append(list, compat.OpenAIModel{
 			ID: logicalID, Object: "model", Created: now, OwnedBy: "maistr0",
 		})
 	}
@@ -763,7 +764,7 @@ func (s *Server) handleOpenAIModels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Request) {
-	req, err := decodeCompatibilityRequest[openAIChatRequest](w, r, httpx.InferenceJSONBodyBytes)
+	req, err := compat.DecodeRequest[compat.OpenAIChatRequest](w, r, httpx.InferenceJSONBodyBytes)
 	if err != nil {
 		writeError(w, apperr.Invalid(err))
 		return
@@ -823,31 +824,31 @@ func (s *Server) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 	}
 
 	if req.Stream {
-		streamWriter := newOpenAIStreamWriter(w, req.Model)
+		streamWriter := compat.NewOpenAIStreamWriter(w, req.Model)
 		s.handleGenerateRequest(streamWriter, r, genReq, true, "")
-		streamWriter.finish()
+		streamWriter.Finish()
 		return
 	}
-	rec := &responseCapture{header: make(http.Header), body: new(bytes.Buffer)}
+	rec := compat.NewResponseCapture()
 	s.handleGenerateRequest(rec, r, genReq, false, "")
 
-	if rec.status >= 400 {
+	if rec.Status() >= 400 {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(rec.status)
-		_, _ = w.Write(rec.body.Bytes())
+		w.WriteHeader(rec.Status())
+		_, _ = w.Write(rec.Body())
 		return
 	}
 
 	var genResp generateAPIResponse
-	_ = json.Unmarshal(rec.body.Bytes(), &genResp)
+	_ = json.Unmarshal(rec.Body(), &genResp)
 
-	writeJSON(w, http.StatusOK, openAIChatCompletionResponse(
+	writeJSON(w, http.StatusOK, compat.OpenAIChatCompletion(
 		genResp.Model, genResp.Output, genReq.Prompt, genResp.NodeID,
 	))
 }
 
 func (s *Server) handleOpenAICompletions(w http.ResponseWriter, r *http.Request) {
-	req, err := decodeCompatibilityRequest[openAICompletionRequest](w, r, httpx.InferenceJSONBodyBytes)
+	req, err := compat.DecodeRequest[compat.OpenAICompletionRequest](w, r, httpx.InferenceJSONBodyBytes)
 	if err != nil {
 		writeError(w, apperr.Invalid(err))
 		return
@@ -873,18 +874,18 @@ func (s *Server) handleOpenAICompletions(w http.ResponseWriter, r *http.Request)
 		MaxTokens:   req.MaxTokens,
 	}
 
-	rec := &responseCapture{header: make(http.Header), body: new(bytes.Buffer)}
+	rec := compat.NewResponseCapture()
 	s.handleGenerateRequest(rec, r, genReq, false, "")
 
-	if rec.status >= 400 {
+	if rec.Status() >= 400 {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(rec.status)
-		_, _ = w.Write(rec.body.Bytes())
+		w.WriteHeader(rec.Status())
+		_, _ = w.Write(rec.Body())
 		return
 	}
 
 	var genResp generateAPIResponse
-	_ = json.Unmarshal(rec.body.Bytes(), &genResp)
+	_ = json.Unmarshal(rec.Body(), &genResp)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":      "cmpl-" + genResp.NodeID,

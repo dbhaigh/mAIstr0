@@ -12,47 +12,9 @@ import (
 
 	"github.com/maistr0/maistr0/internal/apperr"
 	"github.com/maistr0/maistr0/internal/cluster"
+	"github.com/maistr0/maistr0/internal/compat"
 	"github.com/maistr0/maistr0/internal/inferroute"
 )
-
-type ollamaOptions struct {
-	Temperature *float64 `json:"temperature"`
-	NumPredict  *int     `json:"num_predict"`
-}
-
-type ollamaMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-type ollamaChatRequest struct {
-	Model    string          `json:"model"`
-	Messages []ollamaMessage `json:"messages"`
-	Stream   *bool           `json:"stream"`
-	Options  ollamaOptions   `json:"options"`
-}
-
-type ollamaGenerateRequest struct {
-	Model   string        `json:"model"`
-	Prompt  string        `json:"prompt"`
-	System  string        `json:"system"`
-	Stream  *bool         `json:"stream"`
-	Options ollamaOptions `json:"options"`
-}
-
-type anthropicMessage struct {
-	Role    string          `json:"role"`
-	Content json.RawMessage `json:"content"`
-}
-
-type anthropicRequest struct {
-	Model       string             `json:"model"`
-	System      json.RawMessage    `json:"system"`
-	Messages    []anthropicMessage `json:"messages"`
-	MaxTokens   int                `json:"max_tokens"`
-	Temperature float64            `json:"temperature"`
-	Stream      bool               `json:"stream"`
-}
 
 func (s *Server) handleOllamaTags(w http.ResponseWriter, r *http.Request) {
 	request, err := parseModelListRequest(r, "ollama-models", true)
@@ -104,13 +66,13 @@ func (s *Server) handleOllamaTags(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOllamaChat(w http.ResponseWriter, r *http.Request) {
-	request, err := decodeCompatibilityRequest[ollamaChatRequest](w, r, 4<<20)
+	request, err := compat.DecodeRequest[compat.OllamaChatRequest](w, r, 4<<20)
 	if err != nil {
-		writeCompatError(w, apperr.Invalid(err), compatOllamaChat)
+		compat.WriteError(w, apperr.Invalid(err), compat.OllamaChat)
 		return
 	}
 	if len(request.Messages) == 0 {
-		writeCompatError(w, apperr.Invalid(errors.New("messages is required")), compatOllamaChat)
+		compat.WriteError(w, apperr.Invalid(errors.New("messages is required")), compat.OllamaChat)
 		return
 	}
 	var prompt strings.Builder
@@ -119,22 +81,22 @@ func (s *Server) handleOllamaChat(w http.ResponseWriter, r *http.Request) {
 		case "system", "user", "assistant", "tool":
 			fmt.Fprintf(&prompt, "<|im_start|>%s\n%s<|im_end|>\n", message.Role, message.Content)
 		default:
-			writeCompatError(w, apperr.Invalid(fmt.Errorf("unsupported message role: %s", message.Role)), compatOllamaChat)
+			compat.WriteError(w, apperr.Invalid(fmt.Errorf("unsupported message role: %s", message.Role)), compat.OllamaChat)
 			return
 		}
 	}
 	prompt.WriteString("<|im_start|>assistant\n")
-	temperature, maxTokens := ollamaGenerationOptions(request.Options)
+	temperature, maxTokens := compat.OllamaGenerationOptions(request.Options)
 	stream := request.Stream == nil || *request.Stream
 	s.generateCompat(w, r, generateAPIRequest{
 		Model: request.Model, Prompt: prompt.String(), Temperature: temperature, MaxTokens: maxTokens,
-	}, stream, compatOllamaChat)
+	}, stream, compat.OllamaChat)
 }
 
 func (s *Server) handleOllamaGenerate(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
 	if err != nil {
-		writeCompatError(w, apperr.Invalid(err), compatOllamaGenerate)
+		compat.WriteError(w, apperr.Invalid(err), compat.OllamaGenerate)
 		return
 	}
 	var shape map[string]json.RawMessage
@@ -150,59 +112,47 @@ func (s *Server) handleOllamaGenerate(w http.ResponseWriter, r *http.Request) {
 	_, hasSystem := shape["system"]
 	ollamaClient := strings.Contains(strings.ToLower(r.UserAgent()), "ollama")
 	if !hasStream && !hasOptions && !hasFormat && !hasKeepAlive && !hasSystem && !ollamaClient {
-		if _, err := decodeCompatibilityPayload[generateAPIRequest](raw); err != nil {
+		if _, err := compat.DecodePayload[generateAPIRequest](raw); err != nil {
 			writeJSONError(w, apperr.Invalid(err), generateAPIResponse{Error: err.Error()})
 			return
 		}
 		s.handleGenerate(w, r)
 		return
 	}
-	request, err := decodeCompatibilityPayload[ollamaGenerateRequest](raw)
+	request, err := compat.DecodePayload[compat.OllamaGenerateRequest](raw)
 	if err != nil {
-		writeCompatError(w, apperr.Invalid(err), compatOllamaGenerate)
+		compat.WriteError(w, apperr.Invalid(err), compat.OllamaGenerate)
 		return
 	}
 	if strings.TrimSpace(request.Prompt) == "" {
-		writeCompatError(w, apperr.Invalid(errors.New("prompt is required")), compatOllamaGenerate)
+		compat.WriteError(w, apperr.Invalid(errors.New("prompt is required")), compat.OllamaGenerate)
 		return
 	}
-	temperature, maxTokens := ollamaGenerationOptions(request.Options)
+	temperature, maxTokens := compat.OllamaGenerationOptions(request.Options)
 	stream := request.Stream == nil || *request.Stream
 	s.generateCompat(w, r, generateAPIRequest{
 		Model: request.Model, Prompt: request.Prompt, System: request.System,
 		Temperature: temperature, MaxTokens: maxTokens,
-	}, stream, compatOllamaGenerate)
-}
-
-func ollamaGenerationOptions(options ollamaOptions) (float64, int) {
-	temperature := 0.0
-	if options.Temperature != nil {
-		temperature = *options.Temperature
-	}
-	maxTokens := 0
-	if options.NumPredict != nil {
-		maxTokens = *options.NumPredict
-	}
-	return temperature, maxTokens
+	}, stream, compat.OllamaGenerate)
 }
 
 func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request) {
-	request, err := decodeCompatibilityRequest[anthropicRequest](w, r, 4<<20)
+	request, err := compat.DecodeRequest[compat.AnthropicRequest](w, r, 4<<20)
 	if err != nil {
-		writeCompatError(w, apperr.Invalid(err), compatAnthropic)
+		compat.WriteError(w, apperr.Invalid(err), compat.Anthropic)
 		return
 	}
 	if request.MaxTokens <= 0 {
-		writeCompatError(w, apperr.Invalid(errors.New("max_tokens must be greater than zero")), compatAnthropic)
+		compat.WriteError(w, apperr.Invalid(errors.New("max_tokens must be greater than zero")), compat.Anthropic)
 		return
 	}
-	system, err := anthropicText(request.System)
+	system, err := compat.AnthropicText(request.System)
 	if err != nil {
-		writeCompatError(w, apperr.Invalid(fmt.Errorf("system: %w", err)), compatAnthropic)
+		compat.WriteError(w, apperr.Invalid(fmt.Errorf("system: %w", err)), compat.Anthropic)
 		return
 	}
 	if len(request.Messages) == 0 {
-		writeCompatError(w, apperr.Invalid(errors.New("messages is required")), compatAnthropic)
+		compat.WriteError(w, apperr.Invalid(errors.New("messages is required")), compat.Anthropic)
 		return
 	}
 	var prompt strings.Builder
@@ -211,12 +161,12 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	}
 	for _, message := range request.Messages {
 		if message.Role != "user" && message.Role != "assistant" {
-			writeCompatError(w, apperr.Invalid(errors.New("message roles must be user or assistant")), compatAnthropic)
+			compat.WriteError(w, apperr.Invalid(errors.New("message roles must be user or assistant")), compat.Anthropic)
 			return
 		}
-		content, err := anthropicText(message.Content)
+		content, err := compat.AnthropicText(message.Content)
 		if err != nil {
-			writeCompatError(w, apperr.Invalid(err), compatAnthropic)
+			compat.WriteError(w, apperr.Invalid(err), compat.Anthropic)
 			return
 		}
 		fmt.Fprintf(&prompt, "<|im_start|>%s\n%s<|im_end|>\n", message.Role, content)
@@ -224,121 +174,48 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	prompt.WriteString("<|im_start|>assistant\n")
 	s.generateCompat(w, r, generateAPIRequest{
 		Model: request.Model, Prompt: prompt.String(), MaxTokens: request.MaxTokens, Temperature: request.Temperature,
-	}, request.Stream, compatAnthropic)
+	}, request.Stream, compat.Anthropic)
 }
 
-func anthropicText(raw json.RawMessage) (string, error) {
-	if len(raw) == 0 || string(raw) == "null" {
-		return "", nil
-	}
-	var text string
-	if err := json.Unmarshal(raw, &text); err == nil {
-		return text, nil
-	}
-	var blocks []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if err := decodeCompatibilityPayloadInto(raw, &blocks); err != nil {
-		return "", fmt.Errorf("content must be text or an array of text blocks: %w", err)
-	}
-	var out strings.Builder
-	for _, block := range blocks {
-		if block.Type != "text" {
-			return "", fmt.Errorf("unsupported content block type %q; only text is supported", block.Type)
-		}
-		out.WriteString(block.Text)
-	}
-	return out.String(), nil
-}
-
-func decodeCompatibilityRequest[T any](w http.ResponseWriter, r *http.Request, maxBytes int64) (T, error) {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBytes))
-	if err != nil {
-		var zero T
-		return zero, err
-	}
-	return decodeCompatibilityPayload[T](raw)
-}
-
-func decodeCompatibilityPayload[T any](raw []byte) (T, error) {
-	var value T
-	if err := decodeCompatibilityPayloadInto(raw, &value); err != nil {
-		return value, err
-	}
-	return value, nil
-}
-
-func decodeCompatibilityPayloadInto(raw []byte, value any) error {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(value); err != nil {
-		return err
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		if err == nil {
-			return errors.New("request must contain one JSON value")
-		}
-		return err
-	}
-	return nil
-}
-
-type compatMode int
-
-const (
-	compatOllamaChat compatMode = iota
-	compatOllamaGenerate
-	compatAnthropic
-)
-
-func (s *Server) generateCompat(w http.ResponseWriter, r *http.Request, request generateAPIRequest, stream bool, mode compatMode) {
+func (s *Server) generateCompat(w http.ResponseWriter, r *http.Request, request generateAPIRequest, stream bool, mode compat.Mode) {
 	idempotencyKey := r.Header.Get(inferroute.HeaderIdempotencyKey)
 	if err := inferroute.ValidateIdempotencyKey(idempotencyKey); err != nil {
-		writeCompatError(w, apperr.Invalid(err), mode)
+		compat.WriteError(w, apperr.Invalid(err), mode)
 		return
 	}
 	if idempotencyKey != "" && stream {
-		writeCompatError(w, apperr.Invalid(errors.New("Idempotency-Key is supported only for non-streaming generate requests")), mode)
+		compat.WriteError(w, apperr.Invalid(errors.New("Idempotency-Key is supported only for non-streaming generate requests")), mode)
 		return
 	}
 	if stream {
-		var target http.ResponseWriter
-		switch mode {
-		case compatAnthropic:
-			target = newAnthropicStreamWriter(w, request.Model)
-		default:
-			target = newOllamaStreamWriter(w, request.Model, mode == compatOllamaChat)
-		}
-		if mode == compatAnthropic {
-			adapter := target.(*anthropicStreamWriter)
+		if mode == compat.Anthropic {
+			adapter := compat.NewAnthropicStreamWriter(w, request.Model)
 			s.handleGenerateRequest(adapter, r, request, true, idempotencyKey)
-			adapter.finish()
+			adapter.Finish()
 			return
 		}
-		adapter := target.(*ollamaStreamWriter)
+		adapter := compat.NewOllamaStreamWriter(w, request.Model, mode == compat.OllamaChat)
 		s.handleGenerateRequest(adapter, r, request, true, idempotencyKey)
-		adapter.finish()
+		adapter.Finish()
 		return
 	}
 
-	recorder := &responseCapture{header: make(http.Header), body: new(bytes.Buffer)}
+	recorder := compat.NewResponseCapture()
 	s.handleGenerateRequest(recorder, r, request, false, idempotencyKey)
 	var result generateAPIResponse
-	if err := json.Unmarshal(recorder.body.Bytes(), &result); err != nil {
-		writeCompatError(w, apperr.UpstreamError(errors.New("invalid response from generation backend")), mode)
+	if err := json.Unmarshal(recorder.Body(), &result); err != nil {
+		compat.WriteError(w, apperr.UpstreamError(errors.New("invalid response from generation backend")), mode)
 		return
 	}
-	if recorder.status >= 400 || result.Error != "" {
-		status := recorder.status
+	if recorder.Status() >= 400 || result.Error != "" {
+		status := recorder.Status()
 		if status == 0 {
 			status = http.StatusInternalServerError
 		}
-		writeCompatError(w, apperr.FromStatusCode(status, errors.New(result.Error)), mode)
+		compat.WriteError(w, apperr.FromStatusCode(status, errors.New(result.Error)), mode)
 		return
 	}
-	if mode == compatAnthropic {
+	if mode == compat.Anthropic {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"id": "msg-" + result.NodeID, "type": "message", "role": "assistant", "model": result.Model,
 			"content":     []map[string]string{{"type": "text", "text": result.Output}},
@@ -347,9 +224,9 @@ func (s *Server) generateCompat(w http.ResponseWriter, r *http.Request, request 
 		})
 		return
 	}
-	if mode == compatOllamaChat {
+	if mode == compat.OllamaChat {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"model": result.Model, "created_at": time.Now().UTC(), "message": ollamaMessage{Role: "assistant", Content: result.Output},
+			"model": result.Model, "created_at": time.Now().UTC(), "message": compat.OllamaMessage{Role: "assistant", Content: result.Output},
 			"done": true, "done_reason": "stop", "total_duration": result.DurationMs * int64(time.Millisecond),
 			"eval_count": len(result.Output) / 4,
 		})
@@ -359,29 +236,4 @@ func (s *Server) generateCompat(w http.ResponseWriter, r *http.Request, request 
 		"model": result.Model, "created_at": time.Now().UTC(), "response": result.Output, "done": true, "done_reason": "stop",
 		"total_duration": result.DurationMs * int64(time.Millisecond), "eval_count": len(result.Output) / 4,
 	})
-}
-
-func writeOllamaError(w http.ResponseWriter, status int, message string) {
-	writeJSON(w, status, map[string]string{"error": message})
-}
-
-func writeAnthropicError(w http.ResponseWriter, status int, kind, message string) {
-	writeJSON(w, status, map[string]any{"type": "error", "error": map[string]string{"type": kind, "message": message}})
-}
-
-func writeCompatError(w http.ResponseWriter, err error, mode compatMode) {
-	status := apperr.StatusCode(err)
-	message := err.Error()
-	if message == "" {
-		message = http.StatusText(status)
-	}
-	if mode == compatAnthropic {
-		kind := "api_error"
-		if errors.Is(err, apperr.InvalidInput) {
-			kind = "invalid_request_error"
-		}
-		writeAnthropicError(w, status, kind, message)
-		return
-	}
-	writeOllamaError(w, status, message)
 }

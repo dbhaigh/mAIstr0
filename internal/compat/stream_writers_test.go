@@ -1,4 +1,4 @@
-package orchestrator
+package compat
 
 import (
 	"bytes"
@@ -13,7 +13,7 @@ import (
 
 type compatibilityStreamWriter interface {
 	http.ResponseWriter
-	finish()
+	Finish()
 }
 
 type compatibilityStreamWriterCase struct {
@@ -26,26 +26,26 @@ func compatibilityStreamWriterCases() []compatibilityStreamWriterCase {
 		{
 			name: "openai",
 			new: func(w http.ResponseWriter) compatibilityStreamWriter {
-				return newOpenAIStreamWriter(w, "test-model")
+				return NewOpenAIStreamWriter(w, "test-model")
 			},
 		},
 		{
 			name: "ollama",
 			new: func(w http.ResponseWriter) compatibilityStreamWriter {
-				return newOllamaStreamWriter(w, "test-model", true)
+				return NewOllamaStreamWriter(w, "test-model", true)
 			},
 		},
 		{
 			name: "anthropic",
 			new: func(w http.ResponseWriter) compatibilityStreamWriter {
-				return newAnthropicStreamWriter(w, "test-model")
+				return NewAnthropicStreamWriter(w, "test-model")
 			},
 		},
 	}
 }
 
 func TestOpenAIStreamWriterDoesNotExposeFlusher(t *testing.T) {
-	writer := newOpenAIStreamWriter(httptest.NewRecorder(), "test-model")
+	writer := NewOpenAIStreamWriter(httptest.NewRecorder(), "test-model")
 	if _, ok := any(writer).(http.Flusher); ok {
 		t.Fatal("OpenAI stream writer unexpectedly exposes Flush")
 	}
@@ -80,7 +80,7 @@ func TestCompatStreamWritersPreserveChunkBoundariesAndTerminalOutput(t *testing.
 						t.Fatalf("write returned %d bytes for %d-byte chunk", n, len(chunk))
 					}
 				}
-				writer.finish()
+				writer.Finish()
 
 				body := response.Body.String()
 				switch writerCase.name {
@@ -143,7 +143,7 @@ func TestCompatStreamWritersContinueAfterUpstreamError(t *testing.T) {
 			if n, err := writer.Write(input); err != nil || n != len(input) {
 				t.Fatalf("write upstream events = (%d, %v), want (%d, nil)", n, err, len(input))
 			}
-			writer.finish()
+			writer.Finish()
 
 			body := response.Body.String()
 			if !strings.Contains(body, "upstream failed") || !strings.Contains(body, "after") {
@@ -225,7 +225,7 @@ func BenchmarkCompatStreamWriters(b *testing.B) {
 				if _, err := writer.Write(input); err != nil {
 					b.Fatal(err)
 				}
-				writer.finish()
+				writer.Finish()
 			}
 		})
 	}

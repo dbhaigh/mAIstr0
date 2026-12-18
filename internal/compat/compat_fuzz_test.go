@@ -1,4 +1,4 @@
-package orchestrator
+package compat
 
 import (
 	"encoding/json"
@@ -120,7 +120,7 @@ func FuzzDecodeCompatibilityPayloadOllamaChat(f *testing.F) {
 	f.Add([]byte(`{"model":"m","messages":[{"role":"user","content":"hi"}],"stream":true}`))
 	f.Add([]byte(`{}`))
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		assertCompatPayloadRoundTrip[ollamaChatRequest](t, raw)
+		assertCompatPayloadRoundTrip[OllamaChatRequest](t, raw)
 	})
 }
 
@@ -129,7 +129,7 @@ func FuzzDecodeCompatibilityPayloadOllamaGenerate(f *testing.F) {
 	f.Add([]byte(`{"model":"m","prompt":"hi","stream":false}`))
 	f.Add([]byte(`{}`))
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		assertCompatPayloadRoundTrip[ollamaGenerateRequest](t, raw)
+		assertCompatPayloadRoundTrip[OllamaGenerateRequest](t, raw)
 	})
 }
 
@@ -138,7 +138,7 @@ func FuzzDecodeCompatibilityPayloadAnthropic(f *testing.F) {
 	f.Add([]byte(`{"model":"m","max_tokens":20,"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`))
 	f.Add([]byte(`{}`))
 	f.Fuzz(func(t *testing.T, raw []byte) {
-		assertCompatPayloadRoundTrip[anthropicRequest](t, raw)
+		assertCompatPayloadRoundTrip[AnthropicRequest](t, raw)
 	})
 }
 
@@ -148,7 +148,7 @@ func FuzzDecodeCompatibilityPayloadAnthropic(f *testing.F) {
 // accepted shape.
 func assertCompatPayloadRoundTrip[T any](t *testing.T, raw []byte) {
 	t.Helper()
-	value, err := decodeCompatibilityPayload[T](raw)
+	value, err := DecodePayload[T](raw)
 	if err != nil {
 		return
 	}

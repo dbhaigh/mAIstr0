@@ -4,36 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"time"
 
+	"github.com/maistr0/maistr0/internal/compat"
 	"github.com/maistr0/maistr0/internal/config"
 	"github.com/maistr0/maistr0/internal/engine"
 	"github.com/maistr0/maistr0/internal/logging"
 	"github.com/maistr0/maistr0/internal/pipeline"
 )
-
-func openAIChatCompletionResponse(model, output, prompt, identity string) map[string]any {
-	return map[string]any{
-		"id":                 "chatcmpl-" + identity,
-		"object":             "chat.completion",
-		"created":            time.Now().Unix(),
-		"model":              model,
-		"system_fingerprint": "maistr0-" + identity,
-		"choices": []map[string]any{
-			{
-				"index": 0,
-				"message": map[string]string{
-					"role": "assistant", "content": output,
-				},
-				"finish_reason": "stop",
-			},
-		},
-		"usage": map[string]int{
-			"prompt_tokens": len(prompt) / 4, "completion_tokens": len(output) / 4,
-			"total_tokens": (len(prompt) + len(output)) / 4,
-		},
-	}
-}
 
 func (s *Server) handleShardedOpenAIChatCompletion(
 	w http.ResponseWriter,
@@ -52,13 +29,13 @@ func (s *Server) handleShardedOpenAIChatCompletion(
 			writeOpenAIPipelineError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, openAIChatCompletionResponse(
+		writeJSON(w, http.StatusOK, compat.OpenAIChatCompletion(
 			model.LogicalID, output, prompt, "pipeline",
 		))
 		return
 	}
 
-	stream := newOpenAIStreamWriter(w, model.LogicalID)
+	stream := compat.NewOpenAIStreamWriter(w, model.LogicalID)
 	_, err := s.runShardedPipelineWithTimeout(r.Context(), model, prompt, options, func(token string) error {
 		payload, err := json.Marshal(map[string]string{"output": token})
 		if err != nil {
@@ -72,7 +49,7 @@ func (s *Server) handleShardedOpenAIChatCompletion(
 		if r.Context().Err() != nil {
 			return
 		}
-		if stream.status == 0 {
+		if stream.Status() == 0 {
 			writeOpenAIPipelineError(w, err)
 			return
 		}
@@ -87,10 +64,10 @@ func (s *Server) handleShardedOpenAIChatCompletion(
 		}
 		return
 	}
-	if stream.status == 0 {
+	if stream.Status() == 0 {
 		stream.WriteHeader(http.StatusOK)
 	}
-	stream.finish()
+	stream.Finish()
 }
 
 func writeOpenAIPipelineError(w http.ResponseWriter, err error) {

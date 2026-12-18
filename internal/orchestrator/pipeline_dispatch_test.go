@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/maistr0/maistr0/internal/cluster"
+	"github.com/maistr0/maistr0/internal/compat"
 	"github.com/maistr0/maistr0/internal/config"
 	"github.com/maistr0/maistr0/internal/engine"
 	"github.com/maistr0/maistr0/internal/pipeline"
@@ -51,7 +52,7 @@ func TestShardedOpenAIChatCompletionMatchesSingleNodeResponseShape(t *testing.T)
 		t.Fatalf("model list returned %d: %s", modelList.Code, modelList.Body.String())
 	}
 	var listed struct {
-		Data []openAIModelObj `json:"data"`
+		Data []compat.OpenAIModel `json:"data"`
 	}
 	if err := json.Unmarshal(modelList.Body.Bytes(), &listed); err != nil {
 		t.Fatal(err)

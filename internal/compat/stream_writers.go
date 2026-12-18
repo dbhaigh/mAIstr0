@@ -1,4 +1,4 @@
-package orchestrator
+package compat
 
 import (
 	"encoding/json"
@@ -6,15 +6,19 @@ import (
 	"time"
 )
 
-type ollamaStreamWriter struct {
+// OllamaStreamWriter translates upstream generate events into Ollama
+// newline-delimited JSON for /api/chat or /api/generate.
+type OllamaStreamWriter struct {
 	compatStreamResponse
 	model  string
 	chat   bool
 	parser compatStreamParser
 }
 
-func newOllamaStreamWriter(target http.ResponseWriter, model string, chat bool) *ollamaStreamWriter {
-	return &ollamaStreamWriter{
+// NewOllamaStreamWriter returns a writer that streams model output to target
+// in the chat format when chat is true and the generate format otherwise.
+func NewOllamaStreamWriter(target http.ResponseWriter, model string, chat bool) *OllamaStreamWriter {
+	return &OllamaStreamWriter{
 		compatStreamResponse: newCompatStreamResponse(target, nil, "application/x-ndjson", ""),
 		model:                model,
 		chat:                 chat,
@@ -29,12 +33,12 @@ func newOllamaStreamWriter(target http.ResponseWriter, model string, chat bool) 
 // the compatibility response.
 //
 // References: [request paths](../../docs/architecture.md#request-paths),
-// [compat_streaming_test.go](compat_streaming_test.go).
-func (w *ollamaStreamWriter) Write(data []byte) (int, error) {
+// [stream_writers_test.go](stream_writers_test.go).
+func (w *OllamaStreamWriter) Write(data []byte) (int, error) {
 	return w.compatStreamResponse.write(data, &w.parser, w.consume)
 }
 
-func (w *ollamaStreamWriter) consume(payload []byte) error {
+func (w *OllamaStreamWriter) consume(payload []byte) error {
 	event, err := decodeCompatStreamEvent(payload)
 	if err != nil {
 		return err
@@ -49,40 +53,46 @@ func (w *ollamaStreamWriter) consume(payload []byte) error {
 		"model": w.model, "created_at": time.Now().UTC(), "done": false,
 	}
 	if w.chat {
-		response["message"] = ollamaMessage{Role: "assistant", Content: event.Output}
+		response["message"] = OllamaMessage{Role: "assistant", Content: event.Output}
 	} else {
 		response["response"] = event.Output
 	}
 	return w.write(response)
 }
 
-func (w *ollamaStreamWriter) write(value any) error {
+func (w *OllamaStreamWriter) write(value any) error {
 	return w.stream.WriteJSONLine(value)
 }
 
-func (w *ollamaStreamWriter) finish() {
+// Finish consumes any unterminated final event and writes the done line
+// unless an error status was committed.
+func (w *OllamaStreamWriter) Finish() {
 	if w.status >= 400 {
 		return
 	}
 	_ = w.parser.flushPending(w.consume)
 	value := map[string]any{"model": w.model, "created_at": time.Now().UTC(), "done": true, "done_reason": "stop"}
 	if w.chat {
-		value["message"] = ollamaMessage{Role: "assistant", Content: ""}
+		value["message"] = OllamaMessage{Role: "assistant", Content: ""}
 	} else {
 		value["response"] = ""
 	}
 	_ = w.write(value)
 }
 
-type anthropicStreamWriter struct {
+// AnthropicStreamWriter translates upstream generate events into Anthropic
+// Messages server-sent events.
+type AnthropicStreamWriter struct {
 	compatStreamResponse
 	model   string
 	parser  compatStreamParser
 	started bool
 }
 
-func newAnthropicStreamWriter(target http.ResponseWriter, model string) *anthropicStreamWriter {
-	return &anthropicStreamWriter{
+// NewAnthropicStreamWriter returns a writer that streams model output to
+// target as Anthropic message events.
+func NewAnthropicStreamWriter(target http.ResponseWriter, model string) *AnthropicStreamWriter {
+	return &AnthropicStreamWriter{
 		compatStreamResponse: newCompatStreamResponse(target, nil, "text/event-stream", ""),
 		model:                model,
 	}
@@ -96,12 +106,12 @@ func newAnthropicStreamWriter(target http.ResponseWriter, model string) *anthrop
 // the compatibility response.
 //
 // References: [request paths](../../docs/architecture.md#request-paths),
-// [compat_streaming_test.go](compat_streaming_test.go).
-func (w *anthropicStreamWriter) Write(data []byte) (int, error) {
+// [stream_writers_test.go](stream_writers_test.go).
+func (w *AnthropicStreamWriter) Write(data []byte) (int, error) {
 	return w.compatStreamResponse.write(data, &w.parser, w.consume)
 }
 
-func (w *anthropicStreamWriter) consume(payload []byte) error {
+func (w *AnthropicStreamWriter) consume(payload []byte) error {
 	event, err := decodeCompatStreamEvent(payload)
 	if err != nil {
 		return err
@@ -137,7 +147,7 @@ func (w *anthropicStreamWriter) consume(payload []byte) error {
 	})
 }
 
-func (w *anthropicStreamWriter) writeEvent(name string, value any) error {
+func (w *AnthropicStreamWriter) writeEvent(name string, value any) error {
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return err
@@ -145,7 +155,10 @@ func (w *anthropicStreamWriter) writeEvent(name string, value any) error {
 	return w.stream.WriteSSEEvent(name, raw)
 }
 
-func (w *anthropicStreamWriter) finish() {
+// Finish consumes any unterminated final event and closes the message,
+// emitting message_start first if no output arrived, unless an error status
+// was committed.
+func (w *AnthropicStreamWriter) Finish() {
 	if w.status >= 400 {
 		return
 	}
@@ -174,15 +187,15 @@ func (w *anthropicStreamWriter) finish() {
 // Flush sends any buffered compatibility response data to the client.
 //
 // References: [request paths](../../docs/architecture.md#request-paths),
-// [compat_streaming_test.go](compat_streaming_test.go).
-func (w *anthropicStreamWriter) Flush() {
+// [stream_writers_test.go](stream_writers_test.go).
+func (w *AnthropicStreamWriter) Flush() {
 	w.compatStreamResponse.flush()
 }
 
 // Flush sends any buffered compatibility response data to the client.
 //
 // References: [request paths](../../docs/architecture.md#request-paths),
-// [compat_streaming_test.go](compat_streaming_test.go).
-func (w *ollamaStreamWriter) Flush() {
+// [stream_writers_test.go](stream_writers_test.go).
+func (w *OllamaStreamWriter) Flush() {
 	w.compatStreamResponse.flush()
 }

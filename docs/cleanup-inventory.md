@@ -438,7 +438,8 @@ The latest validation ran on Windows/amd64 with Go 1.27.3:
   in [apperr.go](../internal/apperr/apperr.go),
   [dispatcher_execution.go](../internal/orchestrator/dispatcher_execution.go),
   [dispatcher_execution_test.go](../internal/orchestrator/dispatcher_execution_test.go),
-  and [streaming.go](../internal/orchestrator/streaming.go); these edits are
+  and [streaming.go](../internal/compat/openai.go) (since moved to
+  `internal/compat/openai.go`); these edits are
   formatting-only.
 - A native Windows `go mod tidy -diff` emitted a full `go.sum` diff with
   `core.autocrlf=true`; Git reports both `go.mod` and `go.sum` unchanged.
