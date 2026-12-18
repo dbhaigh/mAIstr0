@@ -4,15 +4,17 @@ import (
 	"context"
 	"errors"
 	"strings"
+
+	"github.com/maistr0/maistr0/internal/quorum"
 )
 
 // SetQuorumMembership wires quorum consensus and the local node's trust roster
 // into the orchestrator. Call it once, after SetQuorumMode(true) and identity
 // initialization, and before Run.
 func (s *Server) SetQuorumMembership(
-	membership quorumMembershipConsensus,
+	membership quorum.Consensus,
 	localNodeID string,
-	localNodeTrust quorumPeerTrust,
+	localNodeTrust quorum.PeerTrust,
 ) error {
 	if !s.quorumMode {
 		return errors.New("quorum membership requires the staged quorum runtime")
@@ -29,7 +31,7 @@ func (s *Server) SetQuorumMembership(
 	if s.quorum != nil {
 		return errors.New("quorum membership is already configured")
 	}
-	s.quorum = newQuorumComponent(s, s.identity, membership, localNodeTrust, localNodeID)
+	s.quorum = quorum.New(s, s.identity, membership, localNodeTrust, localNodeID)
 	return nil
 }
 
@@ -39,5 +41,5 @@ func (s *Server) ReconcileQuorumMembership(ctx context.Context) error {
 	if s.quorum == nil {
 		return errors.New("quorum membership is not configured")
 	}
-	return s.quorum.reconcile(ctx)
+	return s.quorum.Reconcile(ctx)
 }

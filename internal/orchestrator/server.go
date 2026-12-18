@@ -33,6 +33,7 @@ import (
 	"github.com/maistr0/maistr0/internal/memory"
 	"github.com/maistr0/maistr0/internal/peeridentity"
 	"github.com/maistr0/maistr0/internal/piagent"
+	"github.com/maistr0/maistr0/internal/quorum"
 	"github.com/maistr0/maistr0/internal/selfupdate"
 	"github.com/maistr0/maistr0/internal/shard"
 	"github.com/maistr0/maistr0/internal/taskmgr"
@@ -76,7 +77,7 @@ type Server struct {
 	quorumMode        bool
 	quorumReadOnly    bool
 	// quorum is set once by SetQuorumMembership before Run; nil until then.
-	quorum             *quorumComponent
+	quorum             *quorum.Membership
 	orchestratorEpoch  string
 	advertiseAddr      string
 	automaticAddress   bool

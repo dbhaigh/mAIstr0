@@ -18,6 +18,7 @@ import (
 	"github.com/maistr0/maistr0/internal/handler_utils"
 	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/nodeagent/supervisor"
+	"github.com/maistr0/maistr0/internal/quorum"
 	"github.com/maistr0/maistr0/internal/version"
 )
 
@@ -45,8 +46,8 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 			writeError(w, apperr.UnavailableError(errors.New("quorum membership is unavailable")))
 			return
 		}
-		if err := s.quorum.validateRegistration(r.Context(), status.ID, r.TLS.PeerCertificates[0]); err != nil {
-			if errors.Is(err, errQuorumPeerNotMember) {
+		if err := s.quorum.ValidateRegistration(r.Context(), status.ID, r.TLS.PeerCertificates[0]); err != nil {
+			if errors.Is(err, quorum.ErrNotMember) {
 				writeError(w, apperr.ForbiddenError(err))
 			} else {
 				writeError(w, apperr.UnavailableError(err))
@@ -87,7 +88,7 @@ func (s *Server) handleEject(w http.ResponseWriter, r *http.Request) {
 			writeError(w, apperr.UnavailableError(errors.New("quorum membership is unavailable")))
 			return
 		}
-		if err := s.quorum.revokeMember(r.Context(), id); err != nil {
+		if err := s.quorum.Revoke(r.Context(), id); err != nil {
 			writeError(w, apperr.UnavailableError(fmt.Errorf("could not commit quorum membership revocation: %w", err)))
 			return
 		}

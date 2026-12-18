@@ -16,21 +16,17 @@ import (
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/consensus"
 	"github.com/maistr0/maistr0/internal/peeridentity"
+	"github.com/maistr0/maistr0/internal/quorum"
 )
 
 type fakeQuorumMembership struct {
-	mu             sync.Mutex
-	values         map[string][]byte
-	operations     map[string][sha256.Size]byte
-	configuration  raft.Configuration
-	removeCalls    []string
-	addCalls       []string
-	applyErr       error
-	addErr         error
-	prefixErr      error
-	prefixFailures int
-	prefixCalls    int
-	pendingPeers   map[string]string
+	mu            sync.Mutex
+	values        map[string][]byte
+	operations    map[string][sha256.Size]byte
+	configuration raft.Configuration
+	removeCalls   []string
+	applyErr      error
+	pendingPeers  map[string]string
 }
 
 func newFakeQuorumMembership(localNodeID string, members ...string) *fakeQuorumMembership {
@@ -64,11 +60,6 @@ func (f *fakeQuorumMembership) ListPrefix(ctx context.Context, prefix string) (m
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.prefixCalls++
-	if f.prefixFailures > 0 {
-		f.prefixFailures--
-		return nil, f.prefixErr
-	}
 	result := make(map[string][]byte)
 	for key, value := range f.values {
 		if strings.HasPrefix(key, prefix) {
@@ -133,9 +124,6 @@ func (f *fakeQuorumMembership) AddVoter(ctx context.Context, nodeID, address str
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.addErr != nil {
-		return f.addErr
-	}
 	for _, member := range f.configuration.Servers {
 		if string(member.ID) == nodeID {
 			if string(member.Address) != address {
@@ -147,7 +135,6 @@ func (f *fakeQuorumMembership) AddVoter(ctx context.Context, nodeID, address str
 	f.configuration.Servers = append(f.configuration.Servers, raft.Server{
 		ID: raft.ServerID(nodeID), Address: raft.ServerAddress(address), Suffrage: raft.Voter,
 	})
-	f.addCalls = append(f.addCalls, nodeID)
 	return nil
 }
 
@@ -196,8 +183,8 @@ func TestQuorumPairingCommitsBeforeTrustAndRetriesWithoutReusingPIN(t *testing.T
 	if first.Code != http.StatusOK {
 		t.Fatalf("first pairing returned %d: %s", first.Code, first.Body.String())
 	}
-	record, found, err := fixture.srv.quorum.readMember(context.Background(), node.ID())
-	if err != nil || !found || record.State != quorumMemberActive {
+	record, found, err := fixture.srv.quorum.Read(context.Background(), node.ID())
+	if err != nil || !found || record.State != quorum.StateActive {
 		t.Fatalf("committed membership = %#v, found %t, err %v", record, found, err)
 	}
 	if !fixture.identity.IsTrustedID(node.ID()) || localNode.TrustedPeers()[node.ID()] == "" {
@@ -223,7 +210,7 @@ func TestQuorumPairingAdmitsNewVoterBeforeConsumingPIN(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("new voter pairing returned %d, want 200: %s", response.Code, response.Body.String())
 	}
-	if !fixture.identity.IsTrustedID(node.ID()) || !hasVoter(membership.configuration, node.ID()) {
+	if !fixture.identity.IsTrustedID(node.ID()) || !quorum.HasVoter(membership.configuration, node.ID()) {
 		t.Fatal("new node was not trusted and admitted as a voter")
 	}
 	if fixture.identity.ConsumePairingPIN(fixture.pin) {
@@ -264,7 +251,7 @@ func TestQuorumPairingConsensusFailureLeavesTrustUnchanged(t *testing.T) {
 func TestQuorumEjectRemovesVoterBeforeRevokingTrust(t *testing.T) {
 	node := trustNode(t, "quorum-ejected-node")
 	fixture, localNode, membership := newQuorumMembershipFixture(t, node.ID())
-	record, err := fixture.srv.quorum.admitMember(context.Background(), node.ID(), node.CertificatePEM(), "https://node.example:7451")
+	record, err := fixture.srv.quorum.Admit(context.Background(), node.ID(), node.CertificatePEM(), "https://node.example:7451")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,8 +261,8 @@ func TestQuorumEjectRemovesVoterBeforeRevokingTrust(t *testing.T) {
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("eject returned %d: %s", response.Code, response.Body.String())
 	}
-	revoked, found, err := fixture.srv.quorum.readMember(context.Background(), node.ID())
-	if err != nil || !found || revoked.State != quorumMemberRevoked ||
+	revoked, found, err := fixture.srv.quorum.Read(context.Background(), node.ID())
+	if err != nil || !found || revoked.State != quorum.StateRevoked ||
 		revoked.Generation != record.Generation+1 {
 		t.Fatalf("revoked membership = %#v, found %t, err %v", revoked, found, err)
 	}
@@ -293,7 +280,7 @@ func TestQuorumEjectRemovesVoterBeforeRevokingTrust(t *testing.T) {
 	if retry.Code != http.StatusNoContent {
 		t.Fatalf("idempotent eject retry returned %d: %s", retry.Code, retry.Body.String())
 	}
-	again, _, err := fixture.srv.quorum.readMember(context.Background(), node.ID())
+	again, _, err := fixture.srv.quorum.Read(context.Background(), node.ID())
 	if err != nil || again.Generation != revoked.Generation {
 		t.Fatalf("repeat eject changed generation: record=%#v err=%v", again, err)
 	}
@@ -302,142 +289,26 @@ func TestQuorumEjectRemovesVoterBeforeRevokingTrust(t *testing.T) {
 func TestQuorumEjectedNodeRequiresPINToReenter(t *testing.T) {
 	node := trustNode(t, "quorum-reenter-node")
 	fixture, localNode, membership := newQuorumMembershipFixture(t, node.ID())
-	if _, err := fixture.srv.quorum.admitMember(context.Background(), node.ID(), node.CertificatePEM(), "https://node.example:7451"); err != nil {
+	if _, err := fixture.srv.quorum.Admit(context.Background(), node.ID(), node.CertificatePEM(), "https://node.example:7451"); err != nil {
 		t.Fatal(err)
 	}
-	if err := fixture.srv.quorum.revokeMember(context.Background(), node.ID()); err != nil {
+	if err := fixture.srv.quorum.Revoke(context.Background(), node.ID()); err != nil {
 		t.Fatal(err)
 	}
 	if response := trustJoin(t, fixture.srv.Mux(), nodeJoin(node, "")); response.Code != http.StatusForbidden {
 		t.Fatalf("PIN-less quorum rejoin: %d %s", response.Code, response.Body.String())
 	}
-	if hasVoter(membership.configuration, node.ID()) {
+	if quorum.HasVoter(membership.configuration, node.ID()) {
 		t.Fatal("rejected node became a voter")
 	}
 	if response := trustJoin(t, fixture.srv.Mux(), nodeJoin(node, fixture.pin)); response.Code != http.StatusOK {
 		t.Fatalf("authorized quorum rejoin: %d %s", response.Code, response.Body.String())
 	}
-	if !hasVoter(membership.configuration, node.ID()) || !fixture.identity.IsTrustedID(node.ID()) || !localNode.IsTrustedID(node.ID()) {
+	if !quorum.HasVoter(membership.configuration, node.ID()) || !fixture.identity.IsTrustedID(node.ID()) || !localNode.IsTrustedID(node.ID()) {
 		t.Fatal("authorized node was not restored to the voter and trust rosters")
 	}
 	if len(fixture.identity.BlockedNodeIDs()) != 0 || len(localNode.BlockedNodeIDs()) != 0 {
 		t.Fatal("committed reauthorization did not clear the blocklists")
-	}
-}
-
-func TestQuorumVoterPromotionIsPendingThenCommittedAndIdempotent(t *testing.T) {
-	node := trustNode(t, "quorum-promoted-node")
-	fixture, localNode, membership := newQuorumMembershipFixture(t)
-	membership.addErr = errors.New("candidate is not online")
-	err := fixture.srv.quorum.promoteVoter(
-		context.Background(), node.ID(), node.CertificatePEM(),
-		"https://node.example:7451", "192.0.2.20:7454", false,
-	)
-	if err == nil {
-		t.Fatal("promotion succeeded while the candidate was unavailable")
-	}
-	pending, found, err := fixture.srv.quorum.readMember(context.Background(), node.ID())
-	if err != nil || !found || pending.State != quorumMemberPending {
-		t.Fatalf("pending membership = %#v, found %t, err %v", pending, found, err)
-	}
-	if !fixture.identity.IsTrustedID(node.ID()) || localNode.TrustedPeers()[node.ID()] == "" {
-		t.Fatal("pending candidate was not pinned on both local trust rosters")
-	}
-	if membership.pendingPeers[node.ID()] != "192.0.2.20:7454" {
-		t.Fatalf("pending Raft peers = %v", membership.pendingPeers)
-	}
-
-	membership.mu.Lock()
-	membership.addErr = nil
-	membership.mu.Unlock()
-	if err := fixture.srv.quorum.promoteVoter(
-		context.Background(), node.ID(), node.CertificatePEM(),
-		"https://node.example:7451", "192.0.2.20:7454", false,
-	); err != nil {
-		t.Fatalf("retry promotion after candidate came online: %v", err)
-	}
-	active, found, err := fixture.srv.quorum.readMember(context.Background(), node.ID())
-	if err != nil || !found || active.State != quorumMemberActive ||
-		active.Generation != pending.Generation {
-		t.Fatalf("active membership = %#v, found %t, err %v", active, found, err)
-	}
-	if !hasVoter(membership.configuration, node.ID()) {
-		t.Fatal("candidate is not a committed voter")
-	}
-	if _, ok := membership.pendingPeers[node.ID()]; ok {
-		t.Fatal("committed voter retained a pending transport mapping")
-	}
-	if err := fixture.srv.quorum.promoteVoter(
-		context.Background(), node.ID(), node.CertificatePEM(),
-		"https://node.example:7451", "192.0.2.20:7454", false,
-	); err != nil {
-		t.Fatalf("idempotent promotion retry: %v", err)
-	}
-	if len(membership.addCalls) != 1 {
-		t.Fatalf("AddVoter calls = %v, want one", membership.addCalls)
-	}
-}
-
-func TestQuorumStartupReconcilesPendingVoterEnrollment(t *testing.T) {
-	node := trustNode(t, "quorum-pending-reconcile")
-	fixture, localNode, membership := newQuorumMembershipFixture(t)
-	record := quorumPeerMembership{
-		Version: quorumMembershipVersion, NodeID: node.ID(), Generation: 1,
-		State: quorumMemberPending, CertificatePEM: node.CertificatePEM(),
-		Role: "node", Address: "https://node.example:7451", RaftAddress: "192.0.2.21:7454",
-	}
-	if err := membership.seedRecord(record); err != nil {
-		t.Fatal(err)
-	}
-	if err := fixture.srv.ReconcileQuorumMembership(context.Background()); err != nil {
-		t.Fatalf("reconcile pending enrollment: %v", err)
-	}
-	if !fixture.identity.IsTrustedID(node.ID()) || localNode.TrustedPeers()[node.ID()] == "" {
-		t.Fatal("startup did not restore pending candidate trust")
-	}
-	if membership.pendingPeers[node.ID()] != record.RaftAddress {
-		t.Fatalf("restored pending peers = %v", membership.pendingPeers)
-	}
-	if hasVoter(membership.configuration, node.ID()) {
-		t.Fatal("startup promoted a pending voter without explicit operator approval")
-	}
-}
-
-func TestQuorumStartupReconcilesCommittedTrustAndRejectsLegacyPins(t *testing.T) {
-	node := trustNode(t, "quorum-reconcile-node")
-	fixture, localNode, _ := newQuorumMembershipFixture(t, node.ID())
-	record := quorumPeerMembership{
-		Version: quorumMembershipVersion, NodeID: node.ID(), Generation: 1,
-		State: quorumMemberActive, CertificatePEM: node.CertificatePEM(), Role: "node",
-	}
-	if err := fixture.srv.quorum.applyMembership(context.Background(), record); err != nil {
-		t.Fatal(err)
-	}
-	if err := fixture.srv.ReconcileQuorumMembership(context.Background()); err != nil {
-		t.Fatalf("reconcile committed membership: %v", err)
-	}
-	if !fixture.identity.IsTrustedID(node.ID()) || localNode.TrustedPeers()[node.ID()] == "" {
-		t.Fatal("startup did not restore committed peer trust")
-	}
-
-	legacy := trustNode(t, "quorum-legacy-pin")
-	if err := fixture.identity.TrustPeer(legacy.ID(), legacy.CertificatePEM()); err != nil {
-		t.Fatal(err)
-	}
-	if err := fixture.srv.ReconcileQuorumMembership(context.Background()); err == nil {
-		t.Fatal("startup accepted an unmanaged legacy peer pin")
-	}
-}
-
-func TestQuorumStartupRetriesUntilCommittedMembershipIsReadable(t *testing.T) {
-	fixture, _, membership := newQuorumMembershipFixture(t)
-	membership.prefixErr = consensus.ErrNotLeader
-	membership.prefixFailures = 2
-	if err := fixture.srv.ReconcileQuorumMembership(context.Background()); err != nil {
-		t.Fatalf("reconcile after transient leadership errors: %v", err)
-	}
-	if membership.prefixCalls < 3 {
-		t.Fatalf("membership reads = %d, want at least 3 after retries", membership.prefixCalls)
 	}
 }
 
@@ -458,7 +329,7 @@ func TestQuorumRegistrationRequiresCommittedMatchingMembership(t *testing.T) {
 		t.Fatalf("registration without committed membership returned %d, want 403: %s", response.Code, response.Body.String())
 	}
 
-	if _, err := fixture.srv.quorum.admitMember(
+	if _, err := fixture.srv.quorum.Admit(
 		context.Background(), node.ID(), node.CertificatePEM(), "https://node.example:7451",
 	); err != nil {
 		t.Fatal(err)
@@ -500,36 +371,5 @@ func TestQuorumModeWithoutMembershipRejectsMembershipChanges(t *testing.T) {
 	eject := serveNodeHandlerRequest(fixture.srv, http.MethodPost, "/api/nodes/"+node.ID()+"/eject", "")
 	if eject.Code != http.StatusServiceUnavailable {
 		t.Fatalf("eject without quorum membership returned %d, want 503: %s", eject.Code, eject.Body.String())
-	}
-}
-
-func (f *fakeQuorumMembership) seedRecord(record quorumPeerMembership) error {
-	raw, err := json.Marshal(record)
-	if err != nil {
-		return err
-	}
-	f.values[quorumMembershipKey(record.NodeID)] = raw
-	return nil
-}
-
-func TestDecodeQuorumMembershipRejectsKeyMismatch(t *testing.T) {
-	raw, err := json.Marshal(quorumPeerMembership{
-		Version: quorumMembershipVersion, NodeID: "node-a", Generation: 1,
-		State: quorumMemberRevoked,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := decodeQuorumPeerMembership(quorumMembershipKey("node-b"), raw); err == nil {
-		t.Fatal("decoder accepted a record stored under another node's key")
-	}
-}
-
-func TestNextMembershipGenerationDetectsOverflow(t *testing.T) {
-	if _, err := nextMembershipGeneration(^uint64(0)); err == nil {
-		t.Fatal("generation overflow was accepted")
-	}
-	if got, err := nextMembershipGeneration(2); err != nil || got != 3 {
-		t.Fatalf("next generation = %d, err = %v", got, err)
 	}
 }

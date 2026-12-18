@@ -11,10 +11,12 @@ trust and membership, and uses the limits recorded in
 - Every quorum node runs Raft (`internal/consensus`). Membership records are
   stored under `orchestrator/membership/v1/` and voter changes go through the
   committed Raft configuration.
-- The leader-side logic is written and unit tested: `promoteQuorumVoter`
-  commits a pending record, pins the peer, adds the voter, and commits the
-  active record; `revokeQuorumMember` removes the voter and commits the
-  revocation; `reconcileQuorumMember` repairs an interrupted sequence.
+- The leader-side logic is written and unit tested in `internal/quorum`:
+  `Membership.PromoteVoter` commits a pending record, pins the peer, adds the
+  voter, and commits the active record; `Membership.Revoke` removes the voter
+  and commits the revocation; `Membership.ReconcileMember` repairs an
+  interrupted sequence. The orchestrator's pairing, registration, and eject
+  handlers delegate to it.
 - None of it is reachable in a running process. `fenceStateChangingRequests`
   answers every `POST`, `PUT`, `PATCH`, and `DELETE` with `503` while
   `quorumReadOnly` is set, including `/api/pairing/join` and
@@ -22,18 +24,19 @@ trust and membership, and uses the limits recorded in
 
 ## Gaps between "replicated" and "replicated and fenced end to end"
 
-1. Only the leader's process applies membership to trust. `applyQuorumPeerTrust`
-   and `removeQuorumPeerTrust` run inside the handler on the node that served
-   the request. A follower learns the roster once, from the pairing response,
-   and never hears about a later admission or revocation. Two followers
-   therefore do not pin each other, so Raft transport between them fails
-   exactly when it is needed, after the leader is lost.
+1. Only the leader's process applies membership to trust. `Membership`'s
+   `applyPeerTrust` and `removePeerTrust` run inside the handler on the node
+   that served the request. A follower learns the roster once, from the
+   pairing response, and never hears about a later admission or revocation.
+   Two followers therefore do not pin each other, so Raft transport between
+   them fails exactly when it is needed, after the leader is lost.
 2. Committed state can be read only by the leader. `Node.Read`,
    `Node.ListPrefix`, and `Node.Configuration` call `VerifyLeader`. A follower
    has no way to act on what it has applied.
-3. Startup reconciliation needs leadership. `ReconcileQuorumMembership` uses
-   those reads, retries for ten seconds, and then exits the process. A voter
-   that restarts as a follower cannot start its orchestrator.
+3. Startup reconciliation needs leadership. `ReconcileQuorumMembership`
+   (which delegates to `Membership.Reconcile`) uses those reads, retries for
+   ten seconds, and then exits the process. A voter that restarts as a
+   follower cannot start its orchestrator.
 4. The coordinator does not follow leadership. Only the bootstrap node runs an
    orchestrator (role `both`); joining nodes run role `node`, and failover
    promotion is disabled in quorum mode. If leadership moves, the leader has
@@ -108,11 +111,11 @@ Tests:
 
 ### Step 3. Startup reconciliation without leadership
 
-Replace the quorum reads in `ReconcileQuorumMembership` with checks against
+Replace the quorum reads in `Membership.Reconcile` with checks against
 the committed view: every committed voter has an active record, every active
 record is a voter, and no pin exists outside replicated membership. Keep
 failing closed on an inconsistency. Keep the leader-only repair
-(`reconcileQuorumMember`) for the leader.
+(`Membership.ReconcileMember`) for the leader.
 
 Tests:
 
