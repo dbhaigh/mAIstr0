@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -66,40 +67,61 @@ type quorumPeerMembership struct {
 	RaftAddress    string `json:"raft_address,omitempty"`
 }
 
-func (s *Server) SetQuorumMembership(
-	membership quorumMembershipConsensus,
-	localNodeID string,
-	localNodeTrust quorumPeerTrust,
-) error {
-	if !s.quorumMode {
-		return errors.New("quorum membership requires the staged quorum runtime")
-	}
-	if membership == nil || localNodeTrust == nil || strings.TrimSpace(localNodeID) == "" {
-		return errors.New("quorum membership requires consensus, local node trust, and a node ID")
-	}
-	if localNodeID == s.SelfID() {
-		return errors.New("quorum node ID must differ from the orchestrator ID")
-	}
-	if s.identity == nil {
-		return errors.New("orchestrator identity is not initialized")
-	}
-	if s.quorumConsensus != nil {
-		return errors.New("quorum membership is already configured")
-	}
-	s.quorumConsensus = membership
-	s.quorumNodeTrust = localNodeTrust
-	s.quorumLocalNodeID = localNodeID
-	return nil
+// quorumHost is the narrow view of [Server] the quorum component needs. SelfID
+// is read on every call so the component never caches a stale identity.
+type quorumHost interface {
+	SelfID() string
 }
 
-func (s *Server) ReconcileQuorumMembership(ctx context.Context) error {
-	if s.quorumConsensus == nil || s.quorumNodeTrust == nil || s.identity == nil {
-		return errors.New("quorum membership is not configured")
+// quorumIdentity is the orchestrator trust roster that committed quorum
+// membership is applied to.
+type quorumIdentity interface {
+	ValidatePeer(string, string) error
+	TrustedPeers() map[string]string
+	TrustPeerForPairing(string, string, string, string, bool) error
+	EjectNode(string) error
+}
+
+// quorumComponent replicates node membership through quorum consensus and
+// applies each committed record to the orchestrator and local-node trust
+// rosters. [Server] constructs it once in SetQuorumMembership; handlers keep
+// their routes and delegate membership changes here.
+type quorumComponent struct {
+	host        quorumHost
+	identity    quorumIdentity
+	consensus   quorumMembershipConsensus
+	nodeTrust   quorumPeerTrust
+	localNodeID string
+	// admissionMu protects the per-node admission flight map only;
+	// consensus, persistence, and network operations run without it held.
+	admissionMu       sync.Mutex
+	admissionInFlight map[string]chan struct{}
+}
+
+func newQuorumComponent(
+	host quorumHost,
+	identity quorumIdentity,
+	consensus quorumMembershipConsensus,
+	nodeTrust quorumPeerTrust,
+	localNodeID string,
+) *quorumComponent {
+	return &quorumComponent{
+		host: host, identity: identity, consensus: consensus,
+		nodeTrust: nodeTrust, localNodeID: localNodeID,
 	}
+}
+
+func (q *quorumComponent) clusterID() string {
+	return q.consensus.ClusterID()
+}
+
+// reconcile retries committed-membership reconciliation until it succeeds, a
+// non-retryable error occurs, or the startup readiness timeout expires.
+func (q *quorumComponent) reconcile(ctx context.Context) error {
 	startupCtx, cancel := context.WithTimeout(ctx, quorumMembershipReadyTimeout)
 	defer cancel()
 	for {
-		err := s.reconcileQuorumMembershipOnce(startupCtx)
+		err := q.reconcileOnce(startupCtx)
 		if err == nil {
 			return nil
 		}
@@ -116,8 +138,8 @@ func (s *Server) ReconcileQuorumMembership(ctx context.Context) error {
 	}
 }
 
-func (s *Server) reconcileQuorumMembershipOnce(ctx context.Context) error {
-	records, err := s.quorumConsensus.ListPrefix(ctx, quorumMembershipPrefix)
+func (q *quorumComponent) reconcileOnce(ctx context.Context) error {
+	records, err := q.consensus.ListPrefix(ctx, quorumMembershipPrefix)
 	if err != nil {
 		return fmt.Errorf("read committed membership: %w", err)
 	}
@@ -131,15 +153,15 @@ func (s *Server) reconcileQuorumMembershipOnce(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if record.NodeID == s.quorumLocalNodeID || record.NodeID == s.SelfID() {
+		if record.NodeID == q.localNodeID || record.NodeID == q.host.SelfID() {
 			return fmt.Errorf("quorum membership contains a reserved local identity %q", record.NodeID)
 		}
-		if _, err := s.reconcileQuorumMember(ctx, record.NodeID); err != nil {
+		if _, err := q.reconcileMember(ctx, record.NodeID); err != nil {
 			return fmt.Errorf("reconcile quorum member %q: %w", record.NodeID, err)
 		}
 	}
 
-	latest, err := s.quorumConsensus.ListPrefix(ctx, quorumMembershipPrefix)
+	latest, err := q.consensus.ListPrefix(ctx, quorumMembershipPrefix)
 	if err != nil {
 		return fmt.Errorf("verify committed membership: %w", err)
 	}
@@ -158,12 +180,12 @@ func (s *Server) reconcileQuorumMembershipOnce(ctx context.Context) error {
 			known[record.NodeID] = true
 		}
 	}
-	configuration, err := s.quorumConsensus.Configuration(ctx)
+	configuration, err := q.consensus.Configuration(ctx)
 	if err != nil {
 		return fmt.Errorf("read committed voter configuration: %w", err)
 	}
 	for _, member := range configuration.Servers {
-		if member.Suffrage != raft.Voter || string(member.ID) == s.quorumLocalNodeID {
+		if member.Suffrage != raft.Voter || string(member.ID) == q.localNodeID {
 			continue
 		}
 		if !active[string(member.ID)] {
@@ -175,13 +197,13 @@ func (s *Server) reconcileQuorumMembershipOnce(ctx context.Context) error {
 			return fmt.Errorf("active replicated member %q is not a committed voter", id)
 		}
 	}
-	for id := range s.identity.TrustedPeers() {
-		if id != s.quorumLocalNodeID && !known[id] {
+	for id := range q.identity.TrustedPeers() {
+		if id != q.localNodeID && !known[id] {
 			return fmt.Errorf("trusted orchestrator peer %q is absent from replicated membership", id)
 		}
 	}
-	for id := range s.quorumNodeTrust.TrustedPeers() {
-		if id != s.SelfID() && id != s.quorumLocalNodeID && !known[id] {
+	for id := range q.nodeTrust.TrustedPeers() {
+		if id != q.host.SelfID() && id != q.localNodeID && !known[id] {
 			return fmt.Errorf("trusted local-node peer %q is absent from replicated membership", id)
 		}
 	}
@@ -195,9 +217,9 @@ func retryableQuorumMembershipError(err error) bool {
 		errors.Is(err, raft.ErrNotLeader)
 }
 
-func (s *Server) readQuorumMember(ctx context.Context, nodeID string) (quorumPeerMembership, bool, error) {
+func (q *quorumComponent) readMember(ctx context.Context, nodeID string) (quorumPeerMembership, bool, error) {
 	key := quorumMembershipKey(nodeID)
-	raw, found, err := s.quorumConsensus.Read(ctx, key)
+	raw, found, err := q.consensus.Read(ctx, key)
 	if err != nil || !found {
 		return quorumPeerMembership{}, found, err
 	}
@@ -205,24 +227,24 @@ func (s *Server) readQuorumMember(ctx context.Context, nodeID string) (quorumPee
 	return record, err == nil, err
 }
 
-func (s *Server) admitQuorumMember(
+func (q *quorumComponent) admitMember(
 	ctx context.Context,
 	nodeID, certificatePEM, address string,
 ) (quorumPeerMembership, error) {
-	if nodeID == s.quorumLocalNodeID || nodeID == s.SelfID() {
+	if nodeID == q.localNodeID || nodeID == q.host.SelfID() {
 		return quorumPeerMembership{}, errors.New("cannot admit a local quorum identity as a peer")
 	}
 	if len(certificatePEM) > 64<<10 {
 		return quorumPeerMembership{}, errors.New("peer certificate exceeds the quorum membership size limit")
 	}
-	if err := s.identity.ValidatePeer(nodeID, certificatePEM); err != nil {
+	if err := q.identity.ValidatePeer(nodeID, certificatePEM); err != nil {
 		return quorumPeerMembership{}, err
 	}
 	address, err := normalizeQuorumPeerAddress(address)
 	if err != nil {
 		return quorumPeerMembership{}, err
 	}
-	current, found, err := s.readQuorumMember(ctx, nodeID)
+	current, found, err := q.readMember(ctx, nodeID)
 	if err != nil {
 		return quorumPeerMembership{}, fmt.Errorf("read current membership: %w", err)
 	}
@@ -236,10 +258,10 @@ func (s *Server) admitQuorumMember(
 			return quorumPeerMembership{}, err
 		}
 		if currentFingerprint == requestFingerprint {
-			return s.reconcileQuorumMember(ctx, nodeID)
+			return q.reconcileMember(ctx, nodeID)
 		}
 	}
-	voter, err := hasVoterConfig(ctx, s.quorumConsensus, nodeID)
+	voter, err := hasVoterConfig(ctx, q.consensus, nodeID)
 	if err != nil {
 		return quorumPeerMembership{}, fmt.Errorf("read committed voter configuration: %w", err)
 	}
@@ -257,10 +279,10 @@ func (s *Server) admitQuorumMember(
 		Version: quorumMembershipVersion, NodeID: nodeID, Generation: generation,
 		State: quorumMemberActive, CertificatePEM: certificatePEM, Role: "node", Address: address,
 	}
-	if err := s.applyQuorumMembership(ctx, record); err != nil {
+	if err := q.applyMembership(ctx, record); err != nil {
 		return quorumPeerMembership{}, fmt.Errorf("commit membership before changing trust: %w", err)
 	}
-	latest, err := s.reconcileQuorumMember(ctx, nodeID)
+	latest, err := q.reconcileMember(ctx, nodeID)
 	if err != nil {
 		return quorumPeerMembership{}, err
 	}
@@ -281,18 +303,18 @@ func (s *Server) admitQuorumMember(
 	return latest, nil
 }
 
-func (s *Server) promoteQuorumVoter(
+func (q *quorumComponent) promoteVoter(
 	ctx context.Context,
 	nodeID, certificatePEM, address, raftAddress string,
 	allowRevoked bool,
 ) error {
-	if nodeID == s.quorumLocalNodeID || nodeID == s.SelfID() {
+	if nodeID == q.localNodeID || nodeID == q.host.SelfID() {
 		return errors.New("cannot admit a local quorum identity as a peer")
 	}
 	if len(certificatePEM) > 64<<10 {
 		return errors.New("peer certificate exceeds the quorum membership size limit")
 	}
-	if err := s.identity.ValidatePeer(nodeID, certificatePEM); err != nil {
+	if err := q.identity.ValidatePeer(nodeID, certificatePEM); err != nil {
 		return err
 	}
 	address, err := normalizeQuorumPeerAddress(address)
@@ -303,13 +325,13 @@ func (s *Server) promoteQuorumVoter(
 		return err
 	}
 
-	releaseAdmission, err := s.acquireQuorumAdmission(ctx, nodeID)
+	releaseAdmission, err := q.acquireAdmission(ctx, nodeID)
 	if err != nil {
 		return err
 	}
 	defer releaseAdmission()
 
-	current, found, err := s.readQuorumMember(ctx, nodeID)
+	current, found, err := q.readMember(ctx, nodeID)
 	if err != nil {
 		return fmt.Errorf("read current membership: %w", err)
 	}
@@ -322,7 +344,7 @@ func (s *Server) promoteQuorumVoter(
 			return fmt.Errorf("validate committed peer certificate: %w", err)
 		}
 		if matches && current.Address == address && current.RaftAddress == raftAddress {
-			if err := s.requireQuorumVoter(ctx, nodeID); err != nil {
+			if err := q.requireVoter(ctx, nodeID); err != nil {
 				return err
 			}
 			return nil
@@ -352,22 +374,22 @@ func (s *Server) promoteQuorumVoter(
 			}
 		}
 	}
-	if err := s.quorumConsensus.SetPendingPeer(nodeID, raftAddress); err != nil {
+	if err := q.consensus.SetPendingPeer(nodeID, raftAddress); err != nil {
 		return fmt.Errorf("authorize pending Raft peer address: %w", err)
 	}
 	if pending != current || !found || current.State != quorumMemberPending {
-		if err := s.applyQuorumMembership(ctx, pending); err != nil {
-			s.quorumConsensus.RemovePendingPeer(nodeID, raftAddress)
+		if err := q.applyMembership(ctx, pending); err != nil {
+			q.consensus.RemovePendingPeer(nodeID, raftAddress)
 			return fmt.Errorf("commit pending voter admission: %w", err)
 		}
 	}
-	if err := s.applyQuorumPeerTrust(pending); err != nil {
+	if err := q.applyPeerTrust(pending); err != nil {
 		return err
 	}
-	if err := s.quorumConsensus.AddVoter(ctx, nodeID, raftAddress); err != nil {
+	if err := q.consensus.AddVoter(ctx, nodeID, raftAddress); err != nil {
 		return fmt.Errorf("add voter from committed pending admission: %w", err)
 	}
-	if err := s.applyQuorumMembership(ctx, quorumPeerMembership{
+	if err := q.applyMembership(ctx, quorumPeerMembership{
 		Version: quorumMembershipVersion, NodeID: nodeID,
 		Generation: pending.Generation, State: quorumMemberActive,
 		CertificatePEM: pending.CertificatePEM, Role: pending.Role,
@@ -375,8 +397,8 @@ func (s *Server) promoteQuorumVoter(
 	}); err != nil {
 		return fmt.Errorf("commit active voter membership: %w", err)
 	}
-	s.quorumConsensus.RemovePendingPeer(nodeID, raftAddress)
-	latest, err := s.reconcileQuorumMember(ctx, nodeID)
+	q.consensus.RemovePendingPeer(nodeID, raftAddress)
+	latest, err := q.reconcileMember(ctx, nodeID)
 	if err != nil {
 		return err
 	}
@@ -386,17 +408,17 @@ func (s *Server) promoteQuorumVoter(
 	return nil
 }
 
-func (s *Server) acquireQuorumAdmission(
+func (q *quorumComponent) acquireAdmission(
 	ctx context.Context,
 	nodeID string,
 ) (func(), error) {
 	for {
-		s.quorumAdmissionMu.Lock()
-		if s.quorumAdmissionInFlight == nil {
-			s.quorumAdmissionInFlight = make(map[string]chan struct{})
+		q.admissionMu.Lock()
+		if q.admissionInFlight == nil {
+			q.admissionInFlight = make(map[string]chan struct{})
 		}
-		if done := s.quorumAdmissionInFlight[nodeID]; done != nil {
-			s.quorumAdmissionMu.Unlock()
+		if done := q.admissionInFlight[nodeID]; done != nil {
+			q.admissionMu.Unlock()
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
@@ -405,21 +427,21 @@ func (s *Server) acquireQuorumAdmission(
 			}
 		}
 		done := make(chan struct{})
-		s.quorumAdmissionInFlight[nodeID] = done
-		s.quorumAdmissionMu.Unlock()
+		q.admissionInFlight[nodeID] = done
+		q.admissionMu.Unlock()
 		return func() {
-			s.quorumAdmissionMu.Lock()
-			if s.quorumAdmissionInFlight[nodeID] == done {
-				delete(s.quorumAdmissionInFlight, nodeID)
+			q.admissionMu.Lock()
+			if q.admissionInFlight[nodeID] == done {
+				delete(q.admissionInFlight, nodeID)
 				close(done)
 			}
-			s.quorumAdmissionMu.Unlock()
+			q.admissionMu.Unlock()
 		}, nil
 	}
 }
 
-func (s *Server) requireQuorumVoter(ctx context.Context, nodeID string) error {
-	voter, err := hasVoterConfig(ctx, s.quorumConsensus, nodeID)
+func (q *quorumComponent) requireVoter(ctx context.Context, nodeID string) error {
+	voter, err := hasVoterConfig(ctx, q.consensus, nodeID)
 	if err != nil {
 		return fmt.Errorf("read committed voter configuration: %w", err)
 	}
@@ -429,7 +451,7 @@ func (s *Server) requireQuorumVoter(ctx context.Context, nodeID string) error {
 	return nil
 }
 
-func (s *Server) validateQuorumRegistration(
+func (q *quorumComponent) validateRegistration(
 	ctx context.Context,
 	nodeID string,
 	certificate *x509.Certificate,
@@ -437,7 +459,7 @@ func (s *Server) validateQuorumRegistration(
 	if certificate == nil || certificate.Subject.CommonName != nodeID {
 		return fmt.Errorf("%w: registration identity does not match the client certificate", errQuorumPeerNotMember)
 	}
-	record, found, err := s.readQuorumMember(ctx, nodeID)
+	record, found, err := q.readMember(ctx, nodeID)
 	if err != nil {
 		return fmt.Errorf("read quorum membership: %w", err)
 	}
@@ -452,7 +474,7 @@ func (s *Server) validateQuorumRegistration(
 	if !matches {
 		return fmt.Errorf("%w: client certificate differs from committed membership", errQuorumPeerNotMember)
 	}
-	voter, err := hasVoterConfig(ctx, s.quorumConsensus, nodeID)
+	voter, err := hasVoterConfig(ctx, q.consensus, nodeID)
 	if err != nil {
 		return fmt.Errorf("read committed voter configuration: %w", err)
 	}
@@ -462,24 +484,24 @@ func (s *Server) validateQuorumRegistration(
 	return nil
 }
 
-func (s *Server) revokeQuorumMember(ctx context.Context, nodeID string) error {
-	if nodeID == s.quorumLocalNodeID || nodeID == s.SelfID() {
+func (q *quorumComponent) revokeMember(ctx context.Context, nodeID string) error {
+	if nodeID == q.localNodeID || nodeID == q.host.SelfID() {
 		return errors.New("cannot eject the local quorum identity")
 	}
-	releaseAdmission, err := s.acquireQuorumAdmission(ctx, nodeID)
+	releaseAdmission, err := q.acquireAdmission(ctx, nodeID)
 	if err != nil {
 		return err
 	}
 	defer releaseAdmission()
-	if err := s.removeQuorumVoter(ctx, nodeID); err != nil {
+	if err := q.removeVoter(ctx, nodeID); err != nil {
 		return fmt.Errorf("remove voter before revoking trust: %w", err)
 	}
-	current, found, err := s.readQuorumMember(ctx, nodeID)
+	current, found, err := q.readMember(ctx, nodeID)
 	if err != nil {
 		return fmt.Errorf("read current membership: %w", err)
 	}
 	if found && current.State == quorumMemberRevoked {
-		_, err := s.reconcileQuorumMember(ctx, nodeID)
+		_, err := q.reconcileMember(ctx, nodeID)
 		return err
 	}
 	generation := uint64(1)
@@ -492,10 +514,10 @@ func (s *Server) revokeQuorumMember(ctx context.Context, nodeID string) error {
 	record := quorumPeerMembership{
 		Version: quorumMembershipVersion, NodeID: nodeID, Generation: generation, State: quorumMemberRevoked,
 	}
-	if err := s.applyQuorumMembership(ctx, record); err != nil {
+	if err := q.applyMembership(ctx, record); err != nil {
 		return fmt.Errorf("commit membership revocation: %w", err)
 	}
-	latest, err := s.reconcileQuorumMember(ctx, nodeID)
+	latest, err := q.reconcileMember(ctx, nodeID)
 	if err != nil {
 		return err
 	}
@@ -505,16 +527,16 @@ func (s *Server) revokeQuorumMember(ctx context.Context, nodeID string) error {
 	return nil
 }
 
-func (s *Server) reconcileQuorumMember(ctx context.Context, nodeID string) (quorumPeerMembership, error) {
+func (q *quorumComponent) reconcileMember(ctx context.Context, nodeID string) (quorumPeerMembership, error) {
 	for {
-		record, found, err := s.readQuorumMember(ctx, nodeID)
+		record, found, err := q.readMember(ctx, nodeID)
 		if err != nil {
 			return quorumPeerMembership{}, err
 		}
 		if !found {
 			return quorumPeerMembership{}, fmt.Errorf("committed membership for %q is missing", nodeID)
 		}
-		configuration, err := s.quorumConsensus.Configuration(ctx)
+		configuration, err := q.consensus.Configuration(ctx)
 		if err != nil {
 			return quorumPeerMembership{}, err
 		}
@@ -530,13 +552,13 @@ func (s *Server) reconcileQuorumMember(ctx context.Context, nodeID string) (quor
 					Version: quorumMembershipVersion, NodeID: nodeID,
 					Generation: generation, State: quorumMemberRevoked,
 				}
-				if err := s.applyQuorumMembership(ctx, record); err != nil {
+				if err := q.applyMembership(ctx, record); err != nil {
 					return quorumPeerMembership{}, fmt.Errorf("revoke non-voter membership: %w", err)
 				}
 				continue
 			}
-			s.quorumConsensus.RemovePendingPeer(nodeID, record.RaftAddress)
-			if err := s.applyQuorumPeerTrust(record); err != nil {
+			q.consensus.RemovePendingPeer(nodeID, record.RaftAddress)
+			if err := q.applyPeerTrust(record); err != nil {
 				return quorumPeerMembership{}, err
 			}
 		case quorumMemberPending:
@@ -547,40 +569,40 @@ func (s *Server) reconcileQuorumMember(ctx context.Context, nodeID string) (quor
 				}
 				record.State = quorumMemberActive
 				record.Generation = generation
-				if err := s.applyQuorumMembership(ctx, record); err != nil {
+				if err := q.applyMembership(ctx, record); err != nil {
 					return quorumPeerMembership{}, fmt.Errorf("commit recovered active voter membership: %w", err)
 				}
 				continue
 			}
-			if err := s.applyQuorumPeerTrust(record); err != nil {
+			if err := q.applyPeerTrust(record); err != nil {
 				return quorumPeerMembership{}, err
 			}
-			if err := s.quorumConsensus.SetPendingPeer(nodeID, record.RaftAddress); err != nil {
+			if err := q.consensus.SetPendingPeer(nodeID, record.RaftAddress); err != nil {
 				return quorumPeerMembership{}, fmt.Errorf("restore pending Raft peer address: %w", err)
 			}
 		case quorumMemberRevoked:
 			if voter {
-				if err := s.removeQuorumVoter(ctx, nodeID); err != nil {
+				if err := q.removeVoter(ctx, nodeID); err != nil {
 					return quorumPeerMembership{}, err
 				}
 				continue
 			}
-			s.quorumConsensus.RemovePendingPeer(nodeID, record.RaftAddress)
-			if err := s.removeQuorumPeerTrust(nodeID); err != nil {
+			q.consensus.RemovePendingPeer(nodeID, record.RaftAddress)
+			if err := q.removePeerTrust(nodeID); err != nil {
 				return quorumPeerMembership{}, err
 			}
 		default:
 			return quorumPeerMembership{}, fmt.Errorf("invalid committed membership state for %q", nodeID)
 		}
 
-		latest, exists, err := s.readQuorumMember(ctx, nodeID)
+		latest, exists, err := q.readMember(ctx, nodeID)
 		if err != nil {
 			return quorumPeerMembership{}, err
 		}
 		if !exists {
 			continue
 		}
-		latestConfiguration, err := s.quorumConsensus.Configuration(ctx)
+		latestConfiguration, err := q.consensus.Configuration(ctx)
 		if err != nil {
 			return quorumPeerMembership{}, err
 		}
@@ -591,13 +613,13 @@ func (s *Server) reconcileQuorumMember(ctx context.Context, nodeID string) (quor
 	}
 }
 
-func (s *Server) applyQuorumPeerTrust(record quorumPeerMembership) error {
-	if err := s.identity.TrustPeerForPairing(
+func (q *quorumComponent) applyPeerTrust(record quorumPeerMembership) error {
+	if err := q.identity.TrustPeerForPairing(
 		record.NodeID, record.CertificatePEM, record.Role, record.Address, true,
 	); err != nil {
 		return fmt.Errorf("apply committed membership to orchestrator trust: %w", err)
 	}
-	if err := s.quorumNodeTrust.TrustPeerForPairing(
+	if err := q.nodeTrust.TrustPeerForPairing(
 		record.NodeID, record.CertificatePEM, record.Role, record.Address, true,
 	); err != nil {
 		return fmt.Errorf("apply committed membership to local node trust: %w", err)
@@ -605,31 +627,31 @@ func (s *Server) applyQuorumPeerTrust(record quorumPeerMembership) error {
 	return nil
 }
 
-func (s *Server) removeQuorumPeerTrust(nodeID string) error {
-	if err := s.identity.EjectNode(nodeID); err != nil {
+func (q *quorumComponent) removePeerTrust(nodeID string) error {
+	if err := q.identity.EjectNode(nodeID); err != nil {
 		return fmt.Errorf("apply committed revocation to orchestrator trust: %w", err)
 	}
-	if err := s.quorumNodeTrust.EjectNode(nodeID); err != nil {
+	if err := q.nodeTrust.EjectNode(nodeID); err != nil {
 		return fmt.Errorf("apply committed revocation to local node trust: %w", err)
 	}
 	return nil
 }
 
-func (s *Server) removeQuorumVoter(ctx context.Context, nodeID string) error {
-	configuration, err := s.quorumConsensus.Configuration(ctx)
+func (q *quorumComponent) removeVoter(ctx context.Context, nodeID string) error {
+	configuration, err := q.consensus.Configuration(ctx)
 	if err != nil {
 		return err
 	}
 	if !hasVoter(configuration, nodeID) {
 		return nil
 	}
-	if nodeID == s.quorumLocalNodeID {
+	if nodeID == q.localNodeID {
 		return consensus.ErrLastVoter
 	}
-	return s.quorumConsensus.RemoveVoter(ctx, nodeID)
+	return q.consensus.RemoveVoter(ctx, nodeID)
 }
 
-func (s *Server) applyQuorumMembership(ctx context.Context, record quorumPeerMembership) error {
+func (q *quorumComponent) applyMembership(ctx context.Context, record quorumPeerMembership) error {
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return fmt.Errorf("encode membership record: %w", err)
@@ -637,7 +659,7 @@ func (s *Server) applyQuorumMembership(ctx context.Context, record quorumPeerMem
 	key := quorumMembershipKey(record.NodeID)
 	digest := sha256.Sum256(append(append([]byte(key), 0), raw...))
 	operationID := "membership:" + hex.EncodeToString(digest[:])
-	_, err = s.quorumConsensus.Apply(ctx, consensus.Mutation{
+	_, err = q.consensus.Apply(ctx, consensus.Mutation{
 		OperationID: operationID,
 		Kind:        consensus.MutationPut,
 		Key:         key,

@@ -75,20 +75,15 @@ type Server struct {
 	identity          *peeridentity.Identity
 	quorumMode        bool
 	quorumReadOnly    bool
-	quorumConsensus   quorumMembershipConsensus
-	quorumNodeTrust   quorumPeerTrust
-	quorumLocalNodeID string
-	// quorumAdmissionMu protects the per-node admission flight map only;
-	// consensus, persistence, and network operations run without it held.
-	quorumAdmissionMu       sync.Mutex
-	quorumAdmissionInFlight map[string]chan struct{}
-	orchestratorEpoch       string
-	advertiseAddr           string
-	automaticAddress        bool
-	localNodeDashboard      string
-	mode                    string
-	syncMaxBytes            int64
-	syncTimeout             time.Duration
+	// quorum is set once by SetQuorumMembership before Run; nil until then.
+	quorum             *quorumComponent
+	orchestratorEpoch  string
+	advertiseAddr      string
+	automaticAddress   bool
+	localNodeDashboard string
+	mode               string
+	syncMaxBytes       int64
+	syncTimeout        time.Duration
 	// router component owns timeouts, limiters, breakers, and event log
 	// pairingPolicyMu protects the cluster-wide enrollment policy.
 	pairingPolicyMu            sync.RWMutex

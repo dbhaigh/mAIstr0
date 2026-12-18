@@ -41,7 +41,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 			writeError(w, apperr.ForbiddenError(errors.New("quorum node registration requires an authenticated client certificate")))
 			return
 		}
-		if err := s.validateQuorumRegistration(r.Context(), status.ID, r.TLS.PeerCertificates[0]); err != nil {
+		if s.quorum == nil {
+			writeError(w, apperr.UnavailableError(errors.New("quorum membership is unavailable")))
+			return
+		}
+		if err := s.quorum.validateRegistration(r.Context(), status.ID, r.TLS.PeerCertificates[0]); err != nil {
 			if errors.Is(err, errQuorumPeerNotMember) {
 				writeError(w, apperr.ForbiddenError(err))
 			} else {
@@ -79,7 +83,11 @@ func (s *Server) handleEject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.quorumMode {
-		if err := s.revokeQuorumMember(r.Context(), id); err != nil {
+		if s.quorum == nil {
+			writeError(w, apperr.UnavailableError(errors.New("quorum membership is unavailable")))
+			return
+		}
+		if err := s.quorum.revokeMember(r.Context(), id); err != nil {
 			writeError(w, apperr.UnavailableError(fmt.Errorf("could not commit quorum membership revocation: %w", err)))
 			return
 		}

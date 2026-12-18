@@ -216,7 +216,7 @@ func (s *Server) handlePairingJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	var existingQuorumMember *quorumPeerMembership
 	if s.quorumMode {
-		if s.quorumConsensus == nil {
+		if s.quorum == nil {
 			writeError(w, apperr.UnavailableError(errors.New("quorum membership is unavailable")))
 			return
 		}
@@ -224,11 +224,11 @@ func (s *Server) handlePairingJoin(w http.ResponseWriter, r *http.Request) {
 			writeError(w, apperr.Invalid(errors.New("quorum enrollment requires cluster_id and raft_address")))
 			return
 		}
-		if request.ClusterID != s.quorumConsensus.ClusterID() {
+		if request.ClusterID != s.quorum.clusterID() {
 			writeError(w, apperr.ConflictError(errors.New("quorum cluster identity does not match this orchestrator")))
 			return
 		}
-		record, found, err := s.readQuorumMember(r.Context(), request.ID)
+		record, found, err := s.quorum.readMember(r.Context(), request.ID)
 		if err != nil {
 			writeError(w, apperr.UnavailableError(fmt.Errorf("read quorum membership: %w", err)))
 			return
@@ -288,16 +288,16 @@ func (s *Server) handlePairingJoin(w http.ResponseWriter, r *http.Request) {
 		var record quorumPeerMembership
 		switch {
 		case existingQuorumMember != nil && existingQuorumMember.State == quorumMemberActive:
-			record, err = s.reconcileQuorumMember(r.Context(), request.ID)
+			record, err = s.quorum.reconcileMember(r.Context(), request.ID)
 			if err == nil && (record.State != quorumMemberActive || record.CertificatePEM != existingQuorumMember.CertificatePEM) {
 				err = errors.New("membership changed while pairing; refresh cluster membership and retry")
 			}
 		default:
-			err = s.promoteQuorumVoter(
+			err = s.quorum.promoteVoter(
 				r.Context(), request.ID, request.CertificatePEM, peerAddr, request.RaftAddress, pinValid,
 			)
 			if err == nil {
-				record, _, err = s.readQuorumMember(r.Context(), request.ID)
+				record, _, err = s.quorum.readMember(r.Context(), request.ID)
 			}
 		}
 		if errors.Is(err, peeridentity.ErrPeerBlocked) {
