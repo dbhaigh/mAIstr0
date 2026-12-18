@@ -997,10 +997,6 @@ func TestPartitionedMinorityCannotCommitMutations(t *testing.T) {
 	}
 }
 
-// removeVoterTolerantOfLeaderChange removes id through the current leader.
-// Slow runners can lose leadership while the configuration change commits, so
-// the outcome is unknown; retry through the new leader, and accept
-// ErrMemberNotFound once an earlier ambiguous attempt may have committed.
 // addVotersTolerantOfLeaderChange adds every follower as a voter. Membership
 // changes can briefly cost the leader its lease on a loaded host; AddVoter is
 // idempotent, so the request is retried against the current leader.
@@ -1025,6 +1021,10 @@ func addVotersTolerantOfLeaderChange(t *testing.T, nodes []*Node, addresses []ra
 	}
 }
 
+// removeVoterTolerantOfLeaderChange removes id through the current leader.
+// Slow runners can lose leadership while the configuration change commits, so
+// the outcome is unknown; retry through the new leader, and accept
+// ErrMemberNotFound once an earlier ambiguous attempt may have committed.
 func removeVoterTolerantOfLeaderChange(t *testing.T, nodes []*Node, id string) *Node {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -1049,6 +1049,25 @@ func removeVoterTolerantOfLeaderChange(t *testing.T, nodes []*Node, id string) *
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("remove voter %s: leadership kept changing: %v", id, err)
+		}
+	}
+}
+
+// applyOnLeaderTolerantOfChange runs apply on the current leader, retrying
+// through the next leader while the attempt fails only because leadership
+// moved. apply must be safe to repeat after an unknown outcome and must not
+// call t.Fatal itself; the final error is returned for the caller to assert.
+func applyOnLeaderTolerantOfChange(t *testing.T, nodes []*Node, apply func(leader *Node) error) error {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		err := apply(waitForClusterLeader(t, nodes))
+		if !errors.Is(err, raft.ErrLeadershipLost) && !errors.Is(err, ErrNotLeader) &&
+			!errors.Is(err, raft.ErrLeadershipTransferInProgress) {
+			return err
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("leadership kept changing: %v", err)
 		}
 	}
 }

@@ -574,24 +574,37 @@ func TestWorkerFenceRejectsNonVoterAndRemovedVoter(t *testing.T) {
 	if worker == nil {
 		t.Fatal("no follower available")
 	}
-	if _, err := leader.AuthorizeWorkerEffect(context.Background(), worker.ID(), "before-removal", digest); err != nil {
+	// Authorizations are deduplicated by operation ID and a challenge only
+	// overwrites its effect's challenge key, so both can be retried after an
+	// ambiguous leadership loss. Each challenge names the leader submitting it.
+	authorize := func(operationID string) error {
+		return applyOnLeaderTolerantOfChange(t, nodes, func(leader *Node) error {
+			_, err := leader.AuthorizeWorkerEffect(context.Background(), worker.ID(), operationID, digest)
+			return err
+		})
+	}
+	commitChallenge := func(nonce byte) error {
+		return applyOnLeaderTolerantOfChange(t, nodes, func(leader *Node) error {
+			challenge := WorkerChallenge{
+				Effect:        WorkerEffect{ClusterID: leader.clusterID, WorkerID: worker.ID(), OperationID: "before-removal", RequestDigest: digest},
+				CoordinatorID: leader.ID(),
+				Nonce:         [sha256.Size]byte{nonce},
+			}
+			_, err := leader.CommitWorkerChallenge(context.Background(), fenceTestPeer(worker.ID()), validateFenceTestPeer, challenge)
+			return err
+		})
+	}
+	if err := authorize("before-removal"); err != nil {
 		t.Fatal(err)
 	}
-	challenge := WorkerChallenge{
-		Effect:        WorkerEffect{ClusterID: leader.clusterID, WorkerID: worker.ID(), OperationID: "before-removal", RequestDigest: digest},
-		CoordinatorID: leader.ID(),
-		Nonce:         [sha256.Size]byte{1},
-	}
-	if _, err := leader.CommitWorkerChallenge(context.Background(), fenceTestPeer(worker.ID()), validateFenceTestPeer, challenge); err != nil {
+	if err := commitChallenge(1); err != nil {
 		t.Fatalf("voter challenge: %v", err)
 	}
-	leader = removeVoterTolerantOfLeaderChange(t, nodes, worker.ID())
-	challenge.CoordinatorID = leader.ID()
-	challenge.Nonce[0] = 2
-	if _, err := leader.CommitWorkerChallenge(context.Background(), fenceTestPeer(worker.ID()), validateFenceTestPeer, challenge); !errors.Is(err, ErrWorkerEffectNotAuthorized) {
+	removeVoterTolerantOfLeaderChange(t, nodes, worker.ID())
+	if err := commitChallenge(2); !errors.Is(err, ErrWorkerEffectNotAuthorized) {
 		t.Fatalf("removed voter challenge error = %v", err)
 	}
-	if _, err := leader.AuthorizeWorkerEffect(context.Background(), worker.ID(), "after-removal", digest); !errors.Is(err, ErrWorkerEffectNotAuthorized) {
+	if err := authorize("after-removal"); !errors.Is(err, ErrWorkerEffectNotAuthorized) {
 		t.Fatalf("removed voter authorization error = %v", err)
 	}
 }
