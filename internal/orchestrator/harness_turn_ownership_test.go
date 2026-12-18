@@ -44,12 +44,12 @@ func TestHarnessWriteFailureCancelsAndJoinsBackend(t *testing.T) {
 			srv := newTestServer(t)
 			base := newControlledHarnessBackend("session")
 			backend := &cancellationStreamingBackend{controlledHarnessBackend: base, finished: make(chan struct{}), event: tt.event}
-			if err := srv.harness.registry.Register(agent.BackendRegistration{
+			if err := srv.harness.Registry().Register(agent.BackendRegistration{
 				Backend: backend, Capabilities: agent.Capabilities{Streaming: true, Cancellation: true},
 			}); err != nil {
 				t.Fatal(err)
 			}
-			srv.harness.setSessionHarness("session", "controlled")
+			srv.harness.SetSessionHarness("session", "controlled")
 			ctx, cancel := context.WithCancel(context.Background())
 			req := httptest.NewRequest(http.MethodPost, "/api/agent/sessions/session/messages?stream=true",
 				strings.NewReader(`{"content":"hello"}`)).WithContext(ctx)
@@ -154,12 +154,12 @@ func (b *controlledHarnessBackend) ExecuteTool(context.Context, string, string, 
 func installControlledHarness(t *testing.T, srv *Server, sessionID string) *controlledHarnessBackend {
 	t.Helper()
 	backend := newControlledHarnessBackend(sessionID)
-	if err := srv.harness.registry.Register(agent.BackendRegistration{
+	if err := srv.harness.Registry().Register(agent.BackendRegistration{
 		Backend: backend, Capabilities: agent.Capabilities{Streaming: true, Cancellation: true},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	srv.harness.setSessionHarness(sessionID, "controlled")
+	srv.harness.SetSessionHarness(sessionID, "controlled")
 	return backend
 }
 

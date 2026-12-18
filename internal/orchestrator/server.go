@@ -30,6 +30,7 @@ import (
 	"github.com/maistr0/maistr0/internal/discovery"
 	"github.com/maistr0/maistr0/internal/election"
 	"github.com/maistr0/maistr0/internal/hardware"
+	"github.com/maistr0/maistr0/internal/harnessmgr"
 	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/hub"
 	"github.com/maistr0/maistr0/internal/memory"
@@ -64,7 +65,7 @@ type Server struct {
 	election          *election.Component
 	events            *hub.Hub
 	router            *router.Component
-	harness           *harnessManager
+	harness           *harnessmgr.Manager
 	syncer            syncerAPI
 	metrics           *operationalMetrics
 	mem               memory.Store
@@ -336,7 +337,7 @@ func NewWithConfig(cfg config.OrchestratorConfig) (*Server, error) {
 		return server, err
 	}
 	if server.harness != nil {
-		server.harness.setBackendCatalog(externalHarnessCatalog())
+		server.harness.SetBackendCatalog(externalHarnessCatalog())
 	}
 	return server, nil
 }
@@ -358,7 +359,7 @@ func NewWithConfigAndBackends(cfg config.OrchestratorConfig, additional ...agent
 	srv.protectedIdentity = cfg.ProtectedIdentity
 	srv.configureRouter(cfg)
 	if srv.harness != nil {
-		srv.harness.setBackendCatalog(externalHarnessCatalog())
+		srv.harness.SetBackendCatalog(externalHarnessCatalog())
 	}
 	return srv, nil
 }
@@ -505,8 +506,7 @@ func newWithMemoryHarnessAndConcurrency(
 			}
 			return nil, fmt.Errorf("orchestrator: register Pi backend: %w", err)
 		}
-		harness := newHarnessManager(backendRegistry, harnessName, store)
-		srv.harness = harness
+		srv.harness = harnessmgr.New(backendRegistry, harnessName, store)
 		deepseekBackend.SetWorkflowExecutor(srv.executeWorkflow)
 		for _, registration := range additionalBackends {
 			if err := backendRegistry.Register(registration); err != nil {
@@ -552,7 +552,7 @@ func newWithMemoryHarnessAndConcurrency(
 		provisioner.reconciler = srv.shardIntents
 	}
 	if srv.harness != nil {
-		if err := srv.harness.restoreAgentSessions(); err != nil {
+		if err := srv.harness.RestoreAgentSessions(); err != nil {
 			if closeErr := srv.Close(); closeErr != nil {
 				logging.Errorf("orchestrator", "orchestrator: cleanup after session restore failure: %v", closeErr)
 			}
@@ -594,7 +594,7 @@ func (s *Server) Close() error {
 		cancel()
 	}
 	if s.harness != nil {
-		if err := s.harnessPort().close(); agentErr == nil {
+		if err := s.harnessPort().Close(); agentErr == nil {
 			agentErr = err
 		}
 	}

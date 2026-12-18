@@ -13,6 +13,7 @@ import (
 	"github.com/maistr0/maistr0/internal/agent"
 	"github.com/maistr0/maistr0/internal/apperr"
 	"github.com/maistr0/maistr0/internal/handler_utils"
+	"github.com/maistr0/maistr0/internal/harnessmgr"
 	"github.com/maistr0/maistr0/internal/httpx"
 )
 
@@ -62,7 +63,7 @@ func (s *Server) handleAgentSessionsCreate(w http.ResponseWriter, r *http.Reques
 		writeError(w, apperr.UnavailableError(fmt.Errorf("configured agent backend %q is unavailable; no session was created", harness)))
 		return
 	}
-	registration, _ := s.harnessPort().backendRegistration(harness)
+	registration, _ := s.harnessPort().BackendRegistration(harness)
 	if req.CoordinatorModel != "" && !registration.Capabilities.ModelSelection {
 		writeError(w, apperr.NotImplementedError(fmt.Errorf("agent backend %q does not support model selection", harness)))
 		return
@@ -93,9 +94,9 @@ func (s *Server) handleAgentSessionsCreate(w http.ResponseWriter, r *http.Reques
 		writeError(w, apperr.InternalError(fmt.Errorf("could not persist agent session: %w", err)))
 		return
 	}
-	s.harnessPort().setSessionHarness(session.ID, harness)
+	s.harnessPort().SetSessionHarness(session.ID, harness)
 	s.publishSnapshot()
-	writeJSON(w, http.StatusCreated, agentSessionView{Session: session, Available: true})
+	writeJSON(w, http.StatusCreated, harnessmgr.SessionView{Session: session, Available: true})
 }
 
 func (s *Server) handleAgentSessionGet(w http.ResponseWriter, r *http.Request) {
@@ -121,11 +122,11 @@ func (s *Server) handleAgentSessionDelete(w http.ResponseWriter, r *http.Request
 		writeError(w, apperr.NotFoundError(errors.New("session not found")))
 		return
 	}
-	if err := s.harnessPort().deletePersistedSession(harness, id); err != nil {
+	if err := s.harnessPort().DeletePersistedSession(harness, id); err != nil {
 		writeError(w, apperr.InternalError(fmt.Errorf("could not delete persisted agent session: %w", err)))
 		return
 	}
-	s.harnessPort().removeSessionHarness(id, harness)
+	s.harnessPort().RemoveSessionHarness(id, harness)
 	s.publishSnapshot()
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -141,7 +142,7 @@ func (s *Server) handleAgentMessagePost(w http.ResponseWriter, r *http.Request) 
 		writeError(w, apperr.NotFoundError(errors.New("session not found")))
 		return
 	}
-	registration, registered := s.harnessPort().backendRegistration(harness)
+	registration, registered := s.harnessPort().BackendRegistration(harness)
 	if !registered {
 		writeError(w, apperr.UnavailableError(fmt.Errorf("session harness %q is unavailable", harness)))
 		return
@@ -167,7 +168,7 @@ func (s *Server) handleAgentMessagePost(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	turnCtx, turnCancel := context.WithCancel(r.Context())
-	defer s.harnessPort().registerTurnCancel(id, registration.Capabilities.Cancellation, turnCancel)()
+	defer s.harnessPort().RegisterTurnCancel(id, registration.Capabilities.Cancellation, turnCancel)()
 
 	if isStream {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -287,7 +288,7 @@ func (s *Server) handleAgentToolsList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apperr.UnavailableError(fmt.Errorf("configured agent backend %q is unavailable", name)))
 		return
 	}
-	registration, _ := s.harnessPort().backendRegistration(name)
+	registration, _ := s.harnessPort().BackendRegistration(name)
 	if !registration.Capabilities.ToolAccess {
 		writeError(w, apperr.NotImplementedError(fmt.Errorf("agent backend %q does not support tool access", name)))
 		return
@@ -301,7 +302,7 @@ func (s *Server) handleAgentModelsList(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apperr.UnavailableError(fmt.Errorf("configured agent backend %q is unavailable", name)))
 		return
 	}
-	registration, _ := s.harnessPort().backendRegistration(name)
+	registration, _ := s.harnessPort().BackendRegistration(name)
 	if !registration.Capabilities.ModelSelection {
 		writeError(w, apperr.NotImplementedError(fmt.Errorf("agent backend %q does not support model selection", name)))
 		return
@@ -317,7 +318,7 @@ func (s *Server) handleAgentBackendGet(w http.ResponseWriter, r *http.Request) {
 	harness, backend := s.currentAgent()
 	var capabilities *agent.Capabilities
 	if backend != nil {
-		if registration, ok := s.harnessPort().backendRegistration(harness); ok {
+		if registration, ok := s.harnessPort().BackendRegistration(harness); ok {
 			value := registration.Capabilities
 			capabilities = &value
 		}

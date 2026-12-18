@@ -152,7 +152,7 @@ TTL/generation rules, last-good inventory, and lifecycle ownership are unchanged
 
 Other reviewed complexity is deliberately retained:
 
-- The orchestrator's [harness owner](../internal/orchestrator/harness_component.go)
+- The orchestrator's [harness owner](../internal/harnessmgr/manager.go)
   coordinates sessions and turn cancellation through existing backend/store
   boundaries. Splitting these by file size would not establish a new owner.
 - [Shard lifecycle](../internal/shardgroup/shard_manager_lifecycle.go) must

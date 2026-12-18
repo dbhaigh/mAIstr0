@@ -527,7 +527,7 @@ func TestPiExecutesClusterToolsAndReceivesResults(t *testing.T) {
 		Models:       []engine.Model{{Name: "local-model", Tags: []string{"general"}}},
 		DefaultModel: "local-model",
 	})
-	backend := srv.harness.backend("pi")
+	backend := srv.harness.Backend("pi")
 	toolSet := make(map[string]bool)
 	for _, tool := range backend.ListTools() {
 		toolNames = append(toolNames, tool.Name)
@@ -544,10 +544,10 @@ func TestPiExecutesClusterToolsAndReceivesResults(t *testing.T) {
 			t.Errorf("Pi tool catalog is missing %q", name)
 		}
 	}
-	if piTools, deepSeekTools := backend.ListTools(), srv.harness.backend("deepseek").ListTools(); !reflect.DeepEqual(piTools, deepSeekTools) {
+	if piTools, deepSeekTools := backend.ListTools(), srv.harness.Backend("deepseek").ListTools(); !reflect.DeepEqual(piTools, deepSeekTools) {
 		t.Fatalf("Pi tools differ from DeepSeek tools:\nPi: %#v\nDeepSeek: %#v", piTools, deepSeekTools)
 	}
-	if piTools, deepSeekTools := backend.ListTools(), srv.harness.backend("deepseek").ListTools(); !reflect.DeepEqual(piTools, deepSeekTools) {
+	if piTools, deepSeekTools := backend.ListTools(), srv.harness.Backend("deepseek").ListTools(); !reflect.DeepEqual(piTools, deepSeekTools) {
 		t.Fatalf("Pi tools differ from DeepSeek tools:\nPi: %#v\nDeepSeek: %#v", piTools, deepSeekTools)
 	}
 	session, err := backend.CreateSession("tool access", agent.SessionConfig{CoordinatorModel: "local-model"})

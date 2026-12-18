@@ -12,6 +12,7 @@ import (
 
 	"github.com/maistr0/maistr0/internal/agent"
 	"github.com/maistr0/maistr0/internal/config"
+	"github.com/maistr0/maistr0/internal/harnessmgr"
 )
 
 type namedControlledHarness struct {
@@ -59,7 +60,7 @@ func TestOptionalBackendSelectionHonorsDeclaredCapabilities(t *testing.T) {
 		Isolation:           "Workspace-scoped; not an OS sandbox.",
 		ApprovalLimitations: "No approval interaction.",
 	}
-	if err := srv.harness.registry.Register(agent.BackendRegistration{
+	if err := srv.harness.Registry().Register(agent.BackendRegistration{
 		Backend: backend, Capabilities: capabilities, Execution: execution,
 	}); err != nil {
 		t.Fatal(err)
@@ -72,10 +73,10 @@ func TestOptionalBackendSelectionHonorsDeclaredCapabilities(t *testing.T) {
 		t.Fatalf("select optional backend returned %d: %s", response.Code, response.Body.String())
 	}
 	var status struct {
-		Name         string             `json:"name"`
-		Available    bool               `json:"available"`
-		Capabilities agent.Capabilities `json:"capabilities"`
-		Backends     []agentBackendView `json:"backends"`
+		Name         string                   `json:"name"`
+		Available    bool                     `json:"available"`
+		Capabilities agent.Capabilities       `json:"capabilities"`
+		Backends     []harnessmgr.BackendView `json:"backends"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &status); err != nil {
 		t.Fatal(err)
@@ -167,7 +168,7 @@ func TestBackendDeleteFailurePreservesPersistedSession(t *testing.T) {
 		name:                     "external",
 		deleteFails:              true,
 	}
-	if err := srv.harness.registry.Register(agent.BackendRegistration{Backend: backend}); err != nil {
+	if err := srv.harness.Registry().Register(agent.BackendRegistration{Backend: backend}); err != nil {
 		t.Fatal(err)
 	}
 	selectBackend := httptest.NewRecorder()
@@ -232,7 +233,7 @@ func TestMissingOptionalBackendRetainsReadableSessionAndOwnership(t *testing.T) 
 	if err := first.persistAgentSession(session); err != nil {
 		t.Fatalf("persist optional-backend session: %v", err)
 	}
-	first.harness.setSessionHarness(session.ID, session.Harness)
+	first.harness.SetSessionHarness(session.ID, session.Harness)
 	if err := first.Close(); err != nil {
 		t.Fatalf("close first orchestrator: %v", err)
 	}
@@ -249,7 +250,7 @@ func TestMissingOptionalBackendRetainsReadableSessionAndOwnership(t *testing.T) 
 
 	list := httptest.NewRecorder()
 	restarted.Mux().ServeHTTP(list, httptest.NewRequest(http.MethodGet, "/api/agent/sessions", nil))
-	var sessions []agentSessionView
+	var sessions []harnessmgr.SessionView
 	if err := json.Unmarshal(list.Body.Bytes(), &sessions); err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +309,7 @@ func TestExternalHarnessCatalogIsBuiltIn(t *testing.T) {
 	response := httptest.NewRecorder()
 	srv.Mux().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/agent/backend", nil))
 	var status struct {
-		Backends []agentBackendView `json:"backends"`
+		Backends []harnessmgr.BackendView `json:"backends"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &status); err != nil {
 		t.Fatal(err)
@@ -356,7 +357,7 @@ func TestBackendWithoutResumeRetainsSessionAsUnavailable(t *testing.T) {
 	if err := first.persistAgentSession(session); err != nil {
 		t.Fatal(err)
 	}
-	first.harness.setSessionHarness(session.ID, session.Harness)
+	first.harness.SetSessionHarness(session.ID, session.Harness)
 	if err := first.Close(); err != nil {
 		t.Fatal(err)
 	}

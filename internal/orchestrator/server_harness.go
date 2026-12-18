@@ -1,10 +1,33 @@
 package orchestrator
 
 import (
+	"context"
 	"errors"
 
 	"github.com/maistr0/maistr0/internal/agent"
+	"github.com/maistr0/maistr0/internal/harnessmgr"
 )
+
+// harnessAPI is the Server's port onto [harnessmgr.Manager].
+type harnessAPI interface {
+	HarnessName() string
+	CurrentAgent() (string, agent.Backend)
+	BackendRegistration(string) (agent.BackendRegistration, bool)
+	AgentForSession(string) (string, agent.Backend, bool)
+	Session(string) (harnessmgr.SessionView, bool)
+	SelectHarness(string) bool
+	SetSessionHarness(string, string)
+	RemoveSessionHarness(string, string)
+	ListAgentSessions() []harnessmgr.SessionView
+	BackendViews() []harnessmgr.BackendView
+	RestoreAgentSessions() error
+	PersistAgentSession(*agent.Session) error
+	AgentStats() agent.AgentStats
+	RegisterTurnCancel(string, bool, context.CancelFunc) func()
+	InterruptSession(string) bool
+	DeletePersistedSession(string, string) error
+	Close() error
+}
 
 // HarnessName returns the name of the active agent harness, if enabled.
 //
@@ -17,63 +40,63 @@ func (s *Server) HarnessName() string {
 	if s.harness == nil {
 		return ""
 	}
-	return s.harnessPort().harnessName()
+	return s.harnessPort().HarnessName()
 }
 
 func (s *Server) currentAgent() (string, agent.Backend) {
 	if s.harness == nil {
 		return "", nil
 	}
-	return s.harnessPort().currentAgent()
+	return s.harnessPort().CurrentAgent()
 }
 
 func (s *Server) agentForSession(id string) (string, agent.Backend, bool) {
 	if s.harness == nil {
 		return "", nil, false
 	}
-	return s.harnessPort().agentForSession(id)
+	return s.harnessPort().AgentForSession(id)
 }
 
-func (s *Server) agentSession(id string) (agentSessionView, bool) {
+func (s *Server) agentSession(id string) (harnessmgr.SessionView, bool) {
 	if s.harness == nil {
-		return agentSessionView{}, false
+		return harnessmgr.SessionView{}, false
 	}
-	return s.harnessPort().session(id)
+	return s.harnessPort().Session(id)
 }
 
 func (s *Server) selectHarness(name string) bool {
 	if s.harness == nil {
 		return false
 	}
-	return s.harnessPort().selectHarness(name)
+	return s.harnessPort().SelectHarness(name)
 }
 
-func (s *Server) listAgentSessions() []agentSessionView {
+func (s *Server) listAgentSessions() []harnessmgr.SessionView {
 	if s.harness == nil {
 		return nil
 	}
-	return s.harnessPort().listAgentSessions()
+	return s.harnessPort().ListAgentSessions()
 }
 
-func (s *Server) agentBackendViews() []agentBackendView {
+func (s *Server) agentBackendViews() []harnessmgr.BackendView {
 	if s.harness == nil {
 		return nil
 	}
-	return s.harnessPort().backendViews()
+	return s.harnessPort().BackendViews()
 }
 
 func (s *Server) persistAgentSession(session *agent.Session) error {
 	if s.harness == nil {
 		return errors.New("agent harness is disabled")
 	}
-	return s.harnessPort().persistAgentSession(session)
+	return s.harnessPort().PersistAgentSession(session)
 }
 
 func (s *Server) agentStats() agent.AgentStats {
 	if s.harness == nil {
 		return agent.AgentStats{}
 	}
-	return s.harnessPort().agentStats()
+	return s.harnessPort().AgentStats()
 }
 
 // InterruptSession cancels an in-flight message turn for the given session ID.
@@ -87,5 +110,5 @@ func (s *Server) InterruptSession(id string) bool {
 	if s.harness == nil {
 		return false
 	}
-	return s.harnessPort().interruptSession(id)
+	return s.harnessPort().InterruptSession(id)
 }

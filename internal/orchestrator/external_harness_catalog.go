@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/maistr0/maistr0/internal/agent"
+	"github.com/maistr0/maistr0/internal/harnessmgr"
 )
 
 type externalHarnessDefinition struct {
@@ -15,7 +16,7 @@ type externalHarnessDefinition struct {
 	execution    agent.ExecutionProfile
 }
 
-func externalHarnessCatalog() []agentBackendView {
+func externalHarnessCatalog() []harnessmgr.BackendView {
 	definitions := []externalHarnessDefinition{
 		{
 			name: "claude-code", command: "claude",
@@ -96,7 +97,7 @@ func externalHarnessCatalog() []agentBackendView {
 		},
 	}
 
-	catalog := make([]agentBackendView, 0, len(definitions))
+	catalog := make([]harnessmgr.BackendView, 0, len(definitions))
 	for _, definition := range definitions {
 		_, discovered := agent.DiscoverExecutable(definition.command)
 		if definition.command == "" {
@@ -109,7 +110,7 @@ func externalHarnessCatalog() []agentBackendView {
 		if discovered && definition.command != "" {
 			reason = "Installed CLI discovered. Complete the required environment configuration and restart mAIstr0."
 		}
-		catalog = append(catalog, agentBackendView{
+		catalog = append(catalog, harnessmgr.BackendView{
 			Name: definition.name, Discovered: discovered, Reason: reason,
 			RequiredEnv: append([]string(nil), definition.requiredEnv...),
 			Execution:   execution,
