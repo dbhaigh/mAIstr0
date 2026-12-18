@@ -65,6 +65,7 @@ type Server struct {
 	metrics           *operationalMetrics
 	mem               memory.Store
 	shards            *ShardManager
+	shardRequests     shardRequestGate
 	shardIntents      *ShardReconciler
 	modelProvisioner  *autoModelProvisioner
 	modelCache        modelInventoryCache
@@ -93,6 +94,10 @@ type Server struct {
 	pairingPolicyMu            sync.RWMutex
 	requirePairingVerification bool
 	pairingPolicyUpdater       func(bool) error
+}
+
+type shardRequestGate interface {
+	AcquireRequestContext(context.Context, string) (context.Context, func(), error)
 }
 
 // SessionStore is the persistence boundary owned by [Server] for serialized
@@ -536,6 +541,7 @@ func newWithMemoryHarnessAndConcurrency(
 			}
 			return nil, fmt.Errorf("orchestrator: initialize shard manager: %w", err)
 		}
+		srv.shardRequests = srv.shards
 		nodeClient.shards = srv.shards
 		dispatcher.shards = srv.shards
 		dispatcher.shardModel = nodeClient

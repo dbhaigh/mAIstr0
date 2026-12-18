@@ -245,7 +245,7 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 		// group stays degraded past its grace period.
 		attemptParent := ctx
 		if isShardGroup {
-			shardCtx, releaseRequest, err := s.shards.AcquireRequestContext(ctx, shardGroupID)
+			shardCtx, releaseRequest, err := s.shardRequests.AcquireRequestContext(ctx, shardGroupID)
 			if err != nil {
 				// AcquireRequestContext returns no release callback on error.
 				s.routerPort().releaseProbe(assignment.NodeID, assignment.Model)

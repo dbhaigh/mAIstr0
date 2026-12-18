@@ -1,4 +1,4 @@
-package orchestrator
+package shardgroup
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/shard"
 )
 
@@ -144,6 +145,11 @@ func (m *ShardManager) LastActivity(id string) (time.Time, bool) {
 	at, ok := m.activity[id]
 	m.activityMu.Unlock()
 	return at, ok
+}
+
+// NodeStatus returns the current registry snapshot for id.
+func (m *ShardManager) NodeStatus(id string) (cluster.NodeStatus, bool) {
+	return m.registry.Get(id)
 }
 
 // RequestInFlight reports whether a request currently holds the group's

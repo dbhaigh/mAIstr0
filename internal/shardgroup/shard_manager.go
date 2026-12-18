@@ -1,4 +1,4 @@
-package orchestrator
+package shardgroup
 
 import (
 	"context"
@@ -34,7 +34,10 @@ const (
 	ShardGroupStopped         ShardGroupState = "stopped"
 )
 
-const managedShardSafetyMarginMB = 2048
+const (
+	managedShardSafetyMarginMB = 2048
+	ManagedSafetyMarginMB      = managedShardSafetyMarginMB
+)
 
 // ShardGroup is the persisted and API-facing snapshot owned by [ShardManager].
 // Its [ShardGroupMember] values, plan, state, and timestamps describe one
@@ -309,6 +312,15 @@ var (
 	// errShardGroupDegraded is the cancellation cause of a request stopped
 	// because its group stayed degraded past shardDegradedRequestGrace.
 	errShardGroupDegraded = errors.New("a shard group member was lost and the request was cancelled after the grace period")
+)
+
+var (
+	ErrGroupInvalid     = errShardGroupInvalid
+	ErrGroupConflict    = errShardGroupConflict
+	ErrGroupUnavailable = errShardGroupUnavailable
+	ErrGroupOperation   = errShardGroupOperation
+	ErrGroupNotFound    = errShardGroupNotFound
+	ErrGroupDegraded    = errShardGroupDegraded
 )
 
 // NewShardManager creates a shard manager and restores persisted group

@@ -155,7 +155,7 @@ Other reviewed complexity is deliberately retained:
 - The orchestrator's [harness owner](../internal/orchestrator/harness_component.go)
   coordinates sessions and turn cancellation through existing backend/store
   boundaries. Splitting these by file size would not establish a new owner.
-- [Shard lifecycle](../internal/orchestrator/shard_manager_lifecycle.go) must
+- [Shard lifecycle](../internal/shardgroup/shard_manager_lifecycle.go) must
   coordinate operations, reservations, partial startup, and cleanup. Its existing
   planner/store/engine-control boundaries are preferable to splitting a single
   lifecycle across several owners.

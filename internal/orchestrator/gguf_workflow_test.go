@@ -61,7 +61,7 @@ func TestWorkflowAcquiresInitialPlanningModelAndRunsCreativeShardTasks(t *testin
 		if len(tasks) != 1 || tasks[0].ID != "plan" {
 			t.Errorf("unexpected acquisition tasks: %+v", tasks)
 		}
-		addTaskTestShardGroup(server, worker.URL)
+		addTaskTestShardGroup(t, server, worker.URL)
 		node, _ := server.registry.Get("head")
 		node.Capabilities = []string{"gpu"}
 		node.Engines = []engine.Status{{Name: "standalone", Ready: false}}

@@ -127,6 +127,10 @@ func (p *autoModelProvisioner) provisionRequirement(ctx context.Context, subtask
 	return ShardGroup{}, fmt.Errorf("could not provision a model for subtask %s: %s", subtask.ID, strings.Join(pullErrors, "; "))
 }
 
+func (p *autoModelProvisioner) ProvisionRequirement(ctx context.Context, subtask scheduler.Subtask) (ShardGroup, error) {
+	return p.provisionRequirement(ctx, subtask)
+}
+
 // provisionLocalModel deploys the named model from weights already present on
 // an idle node: a local GGUF first, then, when enabled, a model that idle
 // nodes' managed vLLM engines report in their cache. It never downloads: a
@@ -146,6 +150,10 @@ func (p *autoModelProvisioner) provisionLocalModel(ctx context.Context, model st
 		return group, err
 	}
 	return vllmGroup, vllmErr
+}
+
+func (p *autoModelProvisioner) ProvisionLocalModel(ctx context.Context, model string) (ShardGroup, error) {
+	return p.provisionLocalModel(ctx, model)
 }
 
 type modelCandidate struct {

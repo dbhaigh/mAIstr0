@@ -1,4 +1,4 @@
-package orchestrator
+package shardgroup
 
 import (
 	"context"
@@ -6,11 +6,13 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 type healthCompletionStore struct {
 	ShardGroupStore
+	blockID string
 	saving  chan struct{}
 	release chan struct{}
 	err     error
@@ -21,7 +23,7 @@ func (s *healthCompletionStore) SaveShardGroup(id string, payload []byte) error 
 	if err := json.Unmarshal(payload, &group); err != nil {
 		return err
 	}
-	if group.State != ShardGroupFailed {
+	if id != s.blockID || group.State != ShardGroupFailed {
 		return s.ShardGroupStore.SaveShardGroup(id, payload)
 	}
 	close(s.saving)
@@ -41,7 +43,17 @@ func TestShardHealthFailureBecomesObservableWithOperationReleased(t *testing.T) 
 		{name: "persistence failure", err: errors.New("test disk failure")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			manager, _, engines, _, store := newTestShardManager(t, "")
+			blocked := &healthCompletionStore{
+				ShardGroupStore: &testShardStore{groups: make(map[string][]byte)},
+				saving:          make(chan struct{}),
+				release:         make(chan struct{}),
+				err:             tc.err,
+			}
+			engines := newTestManagedEngines()
+			manager, err := NewShardManager(blocked, newTestShardRegistry(), engines, &testShardCapacity{}, testShardPlanner)
+			if err != nil {
+				t.Fatal(err)
+			}
 			group, err := manager.Create(context.Background(), testShardRequest())
 			if err != nil {
 				t.Fatal(err)
@@ -50,12 +62,9 @@ func TestShardHealthFailureBecomesObservableWithOperationReleased(t *testing.T) 
 			if err := manager.CheckHealth(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			blocked := &healthCompletionStore{
-				ShardGroupStore: store, saving: make(chan struct{}), release: make(chan struct{}), err: tc.err,
-			}
+			blocked.blockID = group.ID
 			release := sync.OnceFunc(func() { close(blocked.release) })
 			defer release()
-			manager.store = blocked
 			done := make(chan error, 1)
 			go func() { done <- manager.CheckHealth(context.Background()) }()
 			select {
@@ -83,7 +92,6 @@ func TestShardHealthFailureBecomesObservableWithOperationReleased(t *testing.T) 
 			if current.State != ShardGroupFailed || busy {
 				t.Fatalf("terminal group state = %s, operation claimed = %t", current.State, busy)
 			}
-			manager.store = store
 			replacement, err := manager.Create(context.Background(), testShardRequest())
 			if err != nil {
 				t.Fatalf("cannot immediately replace failed group: %v", err)
@@ -146,6 +154,10 @@ func TestShardHealthSweepDoesNotWaitForAnInFlightRequest(t *testing.T) {
 }
 
 func TestDegradedShardGroupCancelsItsRequestAfterTheGracePeriod(t *testing.T) {
+	synctest.Test(t, testDegradedShardRequestGrace)
+}
+
+func testDegradedShardRequestGrace(t *testing.T) {
 	manager, _, engines, _, _ := newTestShardManager(t, "")
 	group, err := manager.Create(context.Background(), testShardRequest())
 	if err != nil {
@@ -173,9 +185,7 @@ func TestDegradedShardGroupCancelsItsRequestAfterTheGracePeriod(t *testing.T) {
 			current.State, requestCtx.Err())
 	}
 
-	manager.mu.Lock()
-	manager.degradedSince[group.ID] = time.Now().Add(-shardDegradedRequestGrace)
-	manager.mu.Unlock()
+	time.Sleep(shardDegradedRequestGrace)
 	if err := manager.CheckHealth(context.Background()); err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-package orchestrator
+package shardgroup
 
 import (
 	"context"
@@ -112,7 +112,7 @@ func shardCharAssertFailedAndClean(t *testing.T, manager *ShardManager, store *t
 }
 
 func TestShardCreateInsufficientMemoryFailsWithoutReservations(t *testing.T) {
-	manager, registry, engines, capacity, store := newTestShardManager(t, "")
+	manager, registry, engines, capacity, store := newTestShardManagerWithPlanner(t, "", shard.Plan)
 	registry.mu.Lock()
 	for id, node := range registry.nodes {
 		node.Hardware.Devices = []hardware.Device{{Kind: "gpu", Vendor: "nvidia", MemoryMB: 4096, FreeMemoryMB: 3072}}
@@ -120,7 +120,6 @@ func TestShardCreateInsufficientMemoryFailsWithoutReservations(t *testing.T) {
 		registry.nodes[id] = node
 	}
 	registry.mu.Unlock()
-	manager.planner = shard.Plan
 	request := testShardRequest()
 	request.Model.FileSizeBytes = 64 << 30
 
@@ -285,7 +284,7 @@ func TestShardRecoveryFromPersistedStateReverifiesMembers(t *testing.T) {
 	allStopEvents := []string{"stop:llama-head", "stop:rpc-2", "stop:rpc-1"}
 	for _, test := range []struct {
 		name          string
-		persist       func(t *testing.T, manager *ShardManager, id string)
+		prepare       func(t *testing.T, group *ShardGroup, engines *testManagedEngines)
 		unhealthy     string
 		capacityErr   error
 		wantState     ShardGroupState
@@ -317,14 +316,10 @@ func TestShardRecoveryFromPersistedStateReverifiesMembers(t *testing.T) {
 		},
 		{
 			name: "group persisted mid-start is torn down",
-			persist: func(t *testing.T, manager *ShardManager, id string) {
-				if err := manager.mutate(id, func(group *ShardGroup) {
-					group.State = ShardGroupStartingHead
-					group.Members[len(group.Members)-1].Started = false
-				}); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := manager.engines.Stop(context.Background(), "https://node-1:7451", "llama-head"); err != nil {
+			prepare: func(t *testing.T, group *ShardGroup, engines *testManagedEngines) {
+				group.State = ShardGroupStartingHead
+				group.Members[len(group.Members)-1].Started = false
+				if _, err := engines.Stop(context.Background(), "https://node-1:7451", "llama-head"); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -335,13 +330,9 @@ func TestShardRecoveryFromPersistedStateReverifiesMembers(t *testing.T) {
 		},
 		{
 			name: "failed group stays failed without engine calls",
-			persist: func(t *testing.T, manager *ShardManager, id string) {
-				if err := manager.mutate(id, func(group *ShardGroup) {
-					group.State = ShardGroupFailed
-					group.Error = "previous failure"
-				}); err != nil {
-					t.Fatal(err)
-				}
+			prepare: func(_ *testing.T, group *ShardGroup, _ *testManagedEngines) {
+				group.State = ShardGroupFailed
+				group.Error = "previous failure"
 			},
 			wantState:     ShardGroupFailed,
 			wantErrorText: "previous failure",
@@ -353,8 +344,9 @@ func TestShardRecoveryFromPersistedStateReverifiesMembers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if test.persist != nil {
-				test.persist(t, manager, group.ID)
+			if test.prepare != nil {
+				test.prepare(t, &group, engines)
+				store.saveSnapshot(t, group)
 			}
 			engines.mu.Lock()
 			engines.events = nil
@@ -372,7 +364,7 @@ func TestShardRecoveryFromPersistedStateReverifiesMembers(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if loaded, _ := recovered.Get(group.ID); test.persist == nil && loaded.State != ShardGroupDegraded {
+			if loaded, _ := recovered.Get(group.ID); test.prepare == nil && loaded.State != ShardGroupDegraded {
 				t.Fatalf("loaded state = %q, want degraded pending verification", loaded.State)
 			}
 			err = recovered.Recover(context.Background())

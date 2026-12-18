@@ -106,6 +106,15 @@ func shardTextTags(name string) []string {
 	return tags
 }
 
+func appendUniqueString(values []string, value string) []string {
+	for _, current := range values {
+		if strings.EqualFold(current, value) {
+			return values
+		}
+	}
+	return append(values, value)
+}
+
 func containsCapability(capabilities []string, target string) bool {
 	for _, capability := range capabilities {
 		if strings.EqualFold(capability, target) {
@@ -154,7 +163,7 @@ func (c *nodeClient) generateShardGroupWithIDs(ctx context.Context, group ShardG
 			break
 		}
 	}
-	node, ok := c.shards.registry.Get(head.NodeID)
+	node, ok := c.shards.NodeStatus(head.NodeID)
 	if !ok || !node.Healthy || node.Address != head.Address || head.Address != address || head.EngineID == "" {
 		return "", errors.New("shard group head is no longer available")
 	}

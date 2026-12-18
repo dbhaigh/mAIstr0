@@ -1,4 +1,4 @@
-package orchestrator
+package shardgroup
 
 import (
 	"context"
@@ -15,16 +15,20 @@ import (
 )
 
 func TestShardMembershipOmittedNodePersistsRetryableFailure(t *testing.T) {
-	m, _, _, _, store := newTestShardManager(t, "")
+	omitNode2 := false
+	planner := func(model shard.ModelProfile, candidates []shard.CandidateNode, policy shard.Policy) (shard.ShardPlan, error) {
+		plan, err := testShardPlanner(model, candidates, policy)
+		if omitNode2 {
+			plan.Nodes = plan.Nodes[:1]
+		}
+		return plan, err
+	}
+	m, _, _, _, store := newTestShardManagerWithPlanner(t, "", planner)
 	group, err := m.Create(context.Background(), testShardRequest())
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.planner = func(model shard.ModelProfile, candidates []shard.CandidateNode, policy shard.Policy) (shard.ShardPlan, error) {
-		plan, err := testShardPlanner(model, candidates, policy)
-		plan.Nodes = plan.Nodes[:1]
-		return plan, err
-	}
+	omitNode2 = true
 	current, err := m.Reconfigure(context.Background(), group.ID, ShardMembershipRequest{NodeIDs: []string{"node-1", "node-2"}})
 	if !errors.Is(err, errShardGroupUnavailable) || current.ID != group.ID || current.State != ShardGroupFailed {
 		t.Fatalf("omitted node did not fail actual group: %+v %v", current, err)
@@ -39,7 +43,7 @@ func TestShardMembershipOmittedNodePersistsRetryableFailure(t *testing.T) {
 	if len(store.groups) != 1 {
 		t.Fatalf("unexpected persisted groups: %v", store.groups)
 	}
-	m.planner = testShardPlanner
+	omitNode2 = false
 	retried, err := m.Start(context.Background(), group.ID)
 	if err != nil || retried.State != ShardGroupReady {
 		t.Fatalf("failed reload cannot retry: %+v %v", retried, err)
@@ -47,13 +51,12 @@ func TestShardMembershipOmittedNodePersistsRetryableFailure(t *testing.T) {
 }
 
 func TestShardMembershipUsesFreshFreedDeviceMemory(t *testing.T) {
-	m, registry, engines, _, _ := newTestShardManager(t, "")
+	m, registry, engines, _, _ := newTestShardManagerWithPlanner(t, "", shard.Plan)
 	for id, node := range registry.nodes {
 		node.Hardware.Devices = []hardware.Device{{Kind: "gpu", Vendor: "nvidia", MemoryMB: 16 << 10, FreeMemoryMB: 16 << 10}}
 		node.TelemetryAt = time.Now()
 		registry.nodes[id] = node
 	}
-	m.planner = shard.Plan
 	request := testShardRequest()
 	request.Model.FileSizeBytes = 1 << 20
 	group, err := m.Create(context.Background(), request)
@@ -73,8 +76,7 @@ func TestShardMembershipUsesFreshFreedDeviceMemory(t *testing.T) {
 }
 
 func TestShardMembershipRemoveAndAddRetainsIdentityAndModel(t *testing.T) {
-	m, _, engines, capacity, _ := newTestShardManager(t, "")
-	m.planner = func(model shard.ModelProfile, candidates []shard.CandidateNode, policy shard.Policy) (shard.ShardPlan, error) {
+	planner := func(model shard.ModelProfile, candidates []shard.CandidateNode, policy shard.Policy) (shard.ShardPlan, error) {
 		plan, _ := testShardPlanner(model, candidates, policy)
 		selected := make(map[string]bool)
 		for _, candidate := range candidates {
@@ -94,6 +96,7 @@ func TestShardMembershipRemoveAndAddRetainsIdentityAndModel(t *testing.T) {
 		}
 		return plan, nil
 	}
+	m, _, engines, capacity, _ := newTestShardManagerWithPlanner(t, "", planner)
 	group, err := m.Create(context.Background(), testShardRequest())
 	if err != nil {
 		t.Fatal(err)

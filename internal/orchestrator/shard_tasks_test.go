@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/quick"
@@ -20,30 +21,160 @@ import (
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/config"
 	"github.com/maistr0/maistr0/internal/engine"
+	"github.com/maistr0/maistr0/internal/hardware"
 	"github.com/maistr0/maistr0/internal/inferroute"
+	"github.com/maistr0/maistr0/internal/nodeagent/supervisor"
 	"github.com/maistr0/maistr0/internal/scheduler"
 	"github.com/maistr0/maistr0/internal/shard"
 	"github.com/maistr0/maistr0/internal/taskmgr"
 	"github.com/stretchr/testify/assert"
 )
 
-func addTaskTestShardGroup(s *Server, address string) ShardGroup {
-	group := ShardGroup{
-		ID: "workflow-group", State: ShardGroupReady,
-		Model:   shard.ModelProfile{Name: "cluster-model", RequestedContext: 4096},
-		Members: []ShardGroupMember{{NodeID: "head", Address: address, Role: "head", EngineID: "managed-head"}},
+type taskShardGroupOptions struct {
+	model          shard.ModelProfile
+	headEngineID   string
+	state          ShardGroupState
+	blockHeadStart bool
+}
+
+type taskShardGroupFixture struct {
+	group    ShardGroup
+	manager  *ShardManager
+	registry *testShardRegistry
+	engines  *testManagedEngines
+}
+
+type taskBlockingManagedEngines struct {
+	*testManagedEngines
+	entered     chan struct{}
+	release     chan struct{}
+	once        sync.Once
+	releaseOnce sync.Once
+}
+
+func (engines *taskBlockingManagedEngines) Start(ctx context.Context, address, id string, plan *supervisor.ShardPlan) (supervisor.Status, error) {
+	if id == "managed-head" {
+		engines.once.Do(func() { close(engines.entered) })
+		select {
+		case <-engines.release:
+		case <-ctx.Done():
+			return supervisor.Status{}, ctx.Err()
+		}
 	}
-	gate := make(chan struct{}, 1)
-	gate <- struct{}{}
-	s.shards.mu.Lock()
-	s.shards.groups[group.ID] = group
-	s.shards.requestGates[group.ID] = gate
-	s.shards.mu.Unlock()
+	return engines.testManagedEngines.Start(ctx, address, id, plan)
+}
+
+func addTaskTestShardGroup(t *testing.T, s *Server, address string, options ...taskShardGroupOptions) *taskShardGroupFixture {
+	t.Helper()
+	option := taskShardGroupOptions{headEngineID: "managed-head"}
+	if len(options) > 0 {
+		option = options[0]
+		if option.headEngineID == "" {
+			option.headEngineID = "managed-head"
+		}
+	}
+	if option.model.Name == "" {
+		option.model = testShardRequest().Model
+		option.model.Name = "cluster-model"
+		option.model.RequestedContext = 4096
+	}
+	registry := newTestShardRegistry()
+	headStatus := cluster.NodeStatus{
+		ID: "head", Address: address, Healthy: true,
+		Hardware: hardware.Info{OS: "linux"},
+	}
+	registry.nodes = map[string]cluster.NodeStatus{"head": headStatus}
+	engines := newTestManagedEngines()
+	engines.statuses = map[string]map[string]supervisor.Status{
+		address: {
+			"rpc-1": {
+				ID: "rpc-1", Kind: "ggml-rpc-server", State: "stopped",
+				Endpoint: "tcp://127.0.0.1:50052", RelayEndpoint: "tcp://192.0.2.11:7452",
+			},
+			option.headEngineID: {
+				ID: option.headEngineID, Kind: "llama-server", State: "stopped",
+				Endpoint: "http://127.0.0.1:8080",
+			},
+		},
+	}
+	engines.nodeStatuses = map[string]cluster.NodeStatus{address: headStatus}
+	var control ManagedEngineControl = engines
+	var blocker *taskBlockingManagedEngines
+	if option.blockHeadStart {
+		blocker = &taskBlockingManagedEngines{
+			testManagedEngines: engines, entered: make(chan struct{}), release: make(chan struct{}),
+		}
+		control = blocker
+	}
+	planner := func(model shard.ModelProfile, candidates []shard.CandidateNode, policy shard.Policy) (shard.ShardPlan, error) {
+		candidate := candidates[0]
+		return shard.ShardPlan{
+			Mode: policy.Mode, Model: model, RPC: candidate.RPCAddress, TensorSplit: "1",
+			Nodes: []shard.NodePlan{{NodeID: candidate.ID, StartLayer: 0, EndLayer: model.LayerCount,
+				Devices: []shard.DeviceAllocation{{Kind: "gpu"}}}},
+		}, nil
+	}
+	manager, err := NewShardManager(
+		&testShardStore{groups: make(map[string][]byte)}, registry, control, &testShardCapacity{}, planner,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.shards = manager
+	s.shardRequests = manager
+	s.nodeClient.shards = manager
+	s.dispatcher.shards = manager
+	s.dispatcher.shardModel = s.nodeClient
+	s.modelProvisioner.shards = manager
+	intentStore, _ := s.mem.(ShardIntentStore)
+	reconciler, err := NewShardReconciler(intentStore, manager, s.modelProvisioner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.shardIntents = reconciler
+	s.modelProvisioner.reconciler = reconciler
 	s.registry.Upsert(cluster.NodeStatus{
 		ID: "head", Address: address, Healthy: true, MaxConcurrentTasks: 1,
 		Engines: []engine.Status{{Name: "unrelated", Ready: false}},
 	})
-	return group
+	fixture := &taskShardGroupFixture{manager: manager, registry: registry, engines: engines}
+	request := CreateShardGroupRequest{
+		Model: option.model, Mode: shard.ModeLlamaCPPRPC,
+		HeadNodeID: "head", HeadEngineID: option.headEngineID,
+	}
+	if option.state == ShardGroupFailed {
+		engines.failStartID = option.headEngineID
+	}
+	if blocker != nil {
+		done := make(chan ShardGroup, 1)
+		go func() {
+			group, _ := manager.Create(context.Background(), request)
+			done <- group
+		}()
+		t.Cleanup(func() {
+			blocker.releaseOnce.Do(func() { close(blocker.release) })
+			<-done
+		})
+		select {
+		case <-blocker.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("shard group did not reach its blocked head start")
+		}
+		fixture.group = manager.List()[0]
+	} else {
+		group, createErr := manager.Create(context.Background(), request)
+		if option.state != ShardGroupFailed && createErr != nil {
+			t.Fatal(createErr)
+		}
+		fixture.group = group
+	}
+	if option.state == ShardGroupDegraded {
+		engines.setState(address, "rpc-1", "failed")
+		if err := manager.CheckHealth(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return fixture
 }
 
 func TestShardOnlyClusterPlansExecutesAndSynthesizes(t *testing.T) {
@@ -85,7 +216,7 @@ func TestShardOnlyClusterPlansExecutesAndSynthesizes(t *testing.T) {
 	}))
 	defer worker.Close()
 	s := newTestServer(t)
-	addTaskTestShardGroup(s, worker.URL)
+	addTaskTestShardGroup(t, s, worker.URL)
 	// Simulate the persistent reservation held by the ready shard group.
 	gate := s.dispatcher.capacityGate.(*dispatchCapacityGate).nodeDispatchGate("head", 1)
 	gate.mu.Lock()
@@ -126,11 +257,12 @@ func TestShardTaskAvailabilityAndNoStandaloneFallback(t *testing.T) {
 	for _, state := range []ShardGroupState{ShardGroupFailed, ShardGroupDegraded, ShardGroupStartingHead} {
 		t.Run(string(state), func(t *testing.T) {
 			s := newTestServer(t)
-			group := addTaskTestShardGroup(s, "http://127.0.0.1:1")
-			s.shards.mu.Lock()
-			group.State = state
-			s.shards.groups[group.ID] = group
-			s.shards.mu.Unlock()
+			options := taskShardGroupOptions{state: state}
+			if state == ShardGroupStartingHead {
+				options.blockHeadStart = true
+			}
+			fixture := addTaskTestShardGroup(t, s, "http://127.0.0.1:1", options)
+			group := fixture.group
 			node, _ := s.registry.Get("head")
 			node.Models = []engine.Model{{Name: group.Model.Name, Tags: []string{"general"}}}
 			s.registry.Upsert(node)
@@ -148,7 +280,8 @@ func TestShardTaskAvailabilityAndNoStandaloneFallback(t *testing.T) {
 
 func TestShardTaskRequestCancellation(t *testing.T) {
 	s := newTestServer(t)
-	group := addTaskTestShardGroup(s, "http://127.0.0.1:1")
+	fixture := addTaskTestShardGroup(t, s, "http://127.0.0.1:1")
+	group := fixture.group
 	release, err := s.shards.AcquireRequest(context.Background(), group.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -173,7 +306,8 @@ func TestShardTaskUpstreamFailureClassification(t *testing.T) {
 	}))
 	defer worker.Close()
 	s := newTestServer(t)
-	group := addTaskTestShardGroup(s, worker.URL)
+	fixture := addTaskTestShardGroup(t, s, worker.URL)
+	group := fixture.group
 	assignment := scheduler.Assignment{NodeID: "head", Address: worker.URL, Model: group.Model.Name, Engine: "shard-group:" + group.ID}
 	for _, code := range []int{http.StatusBadRequest, http.StatusServiceUnavailable, 0} {
 		status.Store(int32(code))
@@ -211,7 +345,8 @@ func TestShardGenerationHonorsThirtyMinuteConfiguration(t *testing.T) {
 	if s.nodeClient.dispatcher.Timeout != 30*time.Minute || s.dispatcher.dispatchTimeout != 30*time.Minute {
 		t.Fatalf("configured timeout was not propagated: client=%s dispatch=%s", s.nodeClient.dispatcher.Timeout, s.dispatcher.dispatchTimeout)
 	}
-	group := addTaskTestShardGroup(s, "http://head")
+	fixture := addTaskTestShardGroup(t, s, "http://head")
+	group := fixture.group
 	s.nodeClient.dispatcher.Transport = shardGenerationTransport(func(r *http.Request) (*http.Response, error) {
 		deadline, ok := r.Context().Deadline()
 		if !ok || time.Until(deadline) < 29*time.Minute || time.Until(deadline) > 30*time.Minute {
@@ -308,7 +443,8 @@ func TestShardGenerationReadsProgressBeforeCompletion(t *testing.T) {
 
 func TestShardGenerationBudgetIncludesQueueAndCallerCancellation(t *testing.T) {
 	s := newTestServer(t)
-	group := addTaskTestShardGroup(s, "http://127.0.0.1:1")
+	fixture := addTaskTestShardGroup(t, s, "http://127.0.0.1:1")
+	group := fixture.group
 	s.nodeClient.dispatcher.Timeout = 25 * time.Millisecond
 	release, err := s.shards.AcquireRequest(context.Background(), group.ID)
 	if err != nil {
@@ -347,7 +483,8 @@ func TestShardGenerationSlowHeadAndReadDeadline(t *testing.T) {
 	}))
 	defer worker.Close()
 	s := newTestServer(t)
-	group := addTaskTestShardGroup(s, worker.URL)
+	fixture := addTaskTestShardGroup(t, s, worker.URL)
+	group := fixture.group
 	s.nodeClient.dispatcher.Timeout = time.Second
 	output, err := s.nodeClient.generateShardGroup(context.Background(), group, worker.URL, "hello", 0, 100)
 	if err != nil || output != "spring" {
@@ -541,7 +678,8 @@ func TestShardGenerationCancelledOnDegradedGroupIsARetryableFailure(t *testing.T
 	// A failed assertion must not leave Close waiting for the held stream.
 	defer worker.CloseClientConnections()
 	s := newTestServer(t)
-	group := addTaskTestShardGroup(s, worker.URL)
+	fixture := addTaskTestShardGroup(t, s, worker.URL)
+	group := fixture.group
 	assignment := scheduler.Assignment{NodeID: "head", Address: worker.URL, Model: group.Model.Name, Engine: "shard-group:" + group.ID}
 	done := make(chan dispatchOutcome, 1)
 	go func() {
@@ -553,11 +691,13 @@ func TestShardGenerationCancelledOnDegradedGroupIsARetryableFailure(t *testing.T
 		t.Fatal("generation did not reach the shard head")
 	}
 
-	s.shards.mu.Lock()
-	s.shards.degradedSince[group.ID] = time.Now().Add(-shardDegradedRequestGrace)
-	s.shards.mu.Unlock()
-	if !s.shards.cancelRequestAfterGrace(group.ID, time.Now()) {
-		t.Fatal("the request on the degraded group was not cancelled after the grace period")
+	fixture.engines.setState(worker.URL, "rpc-1", "failed")
+	if err := fixture.manager.CheckHealth(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(shardDegradedRequestGrace)
+	if err := fixture.manager.CheckHealth(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 	select {
 	case out := <-done:

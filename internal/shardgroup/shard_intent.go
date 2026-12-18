@@ -1,4 +1,4 @@
-package orchestrator
+package shardgroup
 
 import (
 	"context"
@@ -35,12 +35,15 @@ const (
 	shardIntentFailureBytes   = 2048
 )
 
+const DegradedRequestGrace = shardDegradedRequestGrace
+
 var (
 	// errShardModelNotDeployable reports that the reconciler has no way to
 	// deploy a requested model. Callers keep their ordinary unknown-model
 	// response.
 	errShardModelNotDeployable = errors.New("model has no local deployment source")
 	errShardDemandBackoff      = errors.New("automatic deployment is backing off")
+	ErrModelNotDeployable      = errShardModelNotDeployable
 )
 
 // ShardIntent is the durable desired state for one deployment the reconciler
@@ -83,9 +86,9 @@ type ShardIntentStore interface {
 
 // shardProvisioner makes models available for demand. Each method returns the
 // managed shard group it created, or a zero group when none was needed.
-type shardProvisioner interface {
-	provisionRequirement(context.Context, scheduler.Subtask) (ShardGroup, error)
-	provisionLocalModel(context.Context, string) (ShardGroup, error)
+type ShardProvisioner interface {
+	ProvisionRequirement(context.Context, scheduler.Subtask) (ShardGroup, error)
+	ProvisionLocalModel(context.Context, string) (ShardGroup, error)
 }
 
 type shardDemandFlight struct {
@@ -130,13 +133,13 @@ type ShardReconciler struct {
 	backoff     map[string]shardDemandBackoff
 	store       ShardIntentStore
 	groups      *ShardManager
-	provisioner shardProvisioner
+	provisioner ShardProvisioner
 	now         func() time.Time
 }
 
 // NewShardReconciler restores persisted intents. A nil store keeps intents in
 // memory only.
-func NewShardReconciler(store ShardIntentStore, groups *ShardManager, provisioner shardProvisioner) (*ShardReconciler, error) {
+func NewShardReconciler(store ShardIntentStore, groups *ShardManager, provisioner ShardProvisioner) (*ShardReconciler, error) {
 	if groups == nil || provisioner == nil {
 		return nil, errors.New("shard reconciler requires a shard manager and a provisioner")
 	}
@@ -231,7 +234,7 @@ func (r *ShardReconciler) Intents() []ShardIntent {
 // failed attempt is not repeated until its backoff expires.
 func (r *ShardReconciler) EnsureRequirement(ctx context.Context, subtask scheduler.Subtask) error {
 	return r.demand(ctx, shardRequirementKey(subtask), func(ctx context.Context) error {
-		created, err := r.provisioner.provisionRequirement(ctx, subtask)
+		created, err := r.provisioner.ProvisionRequirement(ctx, subtask)
 		return errors.Join(err, r.Manage(created))
 	})
 }
@@ -344,7 +347,7 @@ func (r *ShardReconciler) reconcileModel(ctx context.Context, key, model string)
 			return fmt.Errorf("%w: the shard group for model %q is %s and is managed manually",
 				errShardGroupUnavailable, model, group.State)
 		}
-		created, err := r.provisioner.provisionLocalModel(ctx, model)
+		created, err := r.provisioner.ProvisionLocalModel(ctx, model)
 		// A vLLM group can come from here only through node model reports.
 		return errors.Join(err, r.manage(created, created.Mode == shard.ModeVLLMMP))
 	}
@@ -419,7 +422,7 @@ func (r *ShardReconciler) redeploy(ctx context.Context, key string) error {
 	if (intent.Mode == shard.ModeLlamaCPPRPC && !headReachable) || (intent.Mode == shard.ModeVLLMMP && intent.CatalogOnly) {
 		// The head is gone, or the deployment may only use nodes that report
 		// the model; another idle node may hold the same weights.
-		group, err = r.provisioner.provisionLocalModel(ctx, intent.Model)
+		group, err = r.provisioner.ProvisionLocalModel(ctx, intent.Model)
 		if err == nil && group.ID == "" {
 			group, _ = r.groups.GroupForModel(intent.Model)
 		}

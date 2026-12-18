@@ -11,24 +11,36 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/maistr0/maistr0/internal/shard"
 )
 
+type stoppingShardRequestGate struct {
+	manager *ShardManager
+}
+
+func (gate stoppingShardRequestGate) AcquireRequestContext(ctx context.Context, id string) (context.Context, func(), error) {
+	group, ok := gate.manager.Get(id)
+	if !ok || group.State != ShardGroupReady {
+		return nil, nil, errors.New("shard group was not ready before request acquisition")
+	}
+	if _, err := gate.manager.Stop(ctx, id); err != nil {
+		return nil, nil, err
+	}
+	return gate.manager.AcquireRequestContext(ctx, id)
+}
+
 func TestRouterShardGroupAcquisitionAndHeadVerification(t *testing.T) {
-	saved := shard.ModelProfile{Name: "cluster-model", Architecture: "llama", LayerCount: 32, RequestedContext: 4096}
+	saved := testShardRequest().Model
+	saved.Name, saved.Architecture, saved.LayerCount, saved.RequestedContext = "cluster-model", "llama", 32, 4096
 	for _, test := range []struct {
-		name          string
-		removeGate    bool
-		profileStatus int
-		profileName   string
-		wantStatus    int
-		wantBody      string
-		wantProxied   int32
+		name              string
+		stopDuringAcquire bool
+		profileStatus     int
+		profileName       string
+		wantStatus        int
+		wantBody          string
+		wantProxied       int32
 	}{
-		// The group passes the router's readiness check, but its request gate
-		// disappears before acquisition, as during a concurrent stop.
-		{name: "acquisition fails after readiness check", removeGate: true, profileStatus: http.StatusInternalServerError,
+		{name: "stop between readiness and acquisition prevents verification", stopDuringAcquire: true,
 			wantStatus: http.StatusServiceUnavailable, wantBody: "unavailable"},
 		{name: "head serves a different model", profileStatus: http.StatusOK, profileName: "other-model",
 			wantStatus: http.StatusServiceUnavailable, wantBody: "does not match saved group"},
@@ -61,15 +73,13 @@ func TestRouterShardGroupAcquisitionAndHeadVerification(t *testing.T) {
 			defer head.Close()
 
 			srv := newTestServer(t)
-			group := addTaskTestShardGroup(srv, head.URL)
-			srv.shards.mu.Lock()
-			group.Model = saved
-			group.Members[0].EngineID = "maistr0-auto-head"
-			srv.shards.groups[group.ID] = group
-			if test.removeGate {
-				delete(srv.shards.requestGates, group.ID)
+			fixture := addTaskTestShardGroup(t, srv, head.URL, taskShardGroupOptions{
+				model: saved, headEngineID: "maistr0-auto-head",
+			})
+			group := fixture.group
+			if test.stopDuringAcquire {
+				srv.shardRequests = stoppingShardRequestGate{manager: fixture.manager}
 			}
-			srv.shards.mu.Unlock()
 
 			response := httptest.NewRecorder()
 			srv.Mux().ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/router/v1/chat/completions",
@@ -81,9 +91,9 @@ func TestRouterShardGroupAcquisitionAndHeadVerification(t *testing.T) {
 			if got := proxied.Load(); got != test.wantProxied {
 				t.Fatalf("proxied requests = %d, want %d", got, test.wantProxied)
 			}
-			if test.removeGate {
+			if test.stopDuringAcquire {
 				if profiles.Load() != 0 {
-					t.Fatal("verified a head without holding its request slot")
+					t.Fatal("verified a head after request-slot acquisition failed")
 				}
 				return
 			}

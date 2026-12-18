@@ -1,4 +1,4 @@
-package orchestrator
+package shardgroup
 
 import (
 	"bytes"
@@ -57,12 +57,12 @@ func TestShardManagerStartsWorkersBeforeHeadAndDeletesInReverse(t *testing.T) {
 }
 
 func TestShardManagerPlansWithPerDeviceSafetyMargin(t *testing.T) {
-	manager, _, _, _, _ := newTestShardManager(t, "")
 	var got shard.Policy
-	manager.planner = func(model shard.ModelProfile, candidates []shard.CandidateNode, policy shard.Policy) (shard.ShardPlan, error) {
+	planner := func(model shard.ModelProfile, candidates []shard.CandidateNode, policy shard.Policy) (shard.ShardPlan, error) {
 		got = policy
 		return testShardPlanner(model, candidates, policy)
 	}
+	manager, _, _, _, _ := newTestShardManagerWithPlanner(t, "", planner)
 	if _, err := manager.Create(context.Background(), testShardRequest()); err != nil {
 		t.Fatal(err)
 	}
@@ -72,16 +72,16 @@ func TestShardManagerPlansWithPerDeviceSafetyMargin(t *testing.T) {
 }
 
 func TestSelectedHeadCanCoordinateWithoutReceivingLayers(t *testing.T) {
-	manager, _, engines, capacity, _ := newTestShardManager(t, "")
-	request := testShardRequest()
-	request.HeadNodeID, request.HeadEngineID = "node-1", "llama-head"
-	manager.planner = func(model shard.ModelProfile, nodes []shard.CandidateNode, policy shard.Policy) (shard.ShardPlan, error) {
+	planner := func(model shard.ModelProfile, nodes []shard.CandidateNode, policy shard.Policy) (shard.ShardPlan, error) {
 		plan, err := testShardPlanner(model, nodes, policy)
 		plan.Nodes = plan.Nodes[1:]
 		plan.Nodes[0].StartLayer = 0
 		plan.RPC, plan.TensorSplit = "node-2:50052", "2"
 		return plan, err
 	}
+	manager, _, engines, capacity, _ := newTestShardManagerWithPlanner(t, "", planner)
+	request := testShardRequest()
+	request.HeadNodeID, request.HeadEngineID = "node-1", "llama-head"
 	group, err := manager.Create(context.Background(), request)
 	if err != nil {
 		t.Fatal(err)
@@ -312,7 +312,7 @@ func TestShardManagerSerializesRequestsAndWaitsBeforeDelete(t *testing.T) {
 }
 
 func TestGroupForModelPrefersActiveReplacementOverFailedGroup(t *testing.T) {
-	manager, _, _, _, _ := newTestShardManager(t, "")
+	manager, _, engines, _, _ := newTestShardManager(t, "")
 	previous, err := manager.Create(context.Background(), testShardRequest())
 	if err != nil {
 		t.Fatal(err)
@@ -320,11 +320,11 @@ func TestGroupForModelPrefersActiveReplacementOverFailedGroup(t *testing.T) {
 	if _, err := manager.Stop(context.Background(), previous.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := manager.mutate(previous.ID, func(group *ShardGroup) {
-		group.State = ShardGroupFailed
-	}); err != nil {
-		t.Fatal(err)
+	engines.failStartID = "llama-head"
+	if failed, err := manager.Start(context.Background(), previous.ID); err == nil || failed.State != ShardGroupFailed {
+		t.Fatalf("previous group = %+v, error = %v, want failed start", failed, err)
 	}
+	engines.failStartID = ""
 	replacement, err := manager.Create(context.Background(), testShardRequest())
 	if err != nil {
 		t.Fatal(err)

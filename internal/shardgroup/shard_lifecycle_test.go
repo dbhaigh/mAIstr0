@@ -1,4 +1,4 @@
-package orchestrator
+package shardgroup
 
 import (
 	"context"
@@ -12,7 +12,12 @@ import (
 )
 
 func TestShardGroupStopStartRestartRetainsConfiguration(t *testing.T) {
-	m, _, engines, capacity, store := newTestShardManager(t, "")
+	plans := 0
+	planner := func(model shard.ModelProfile, candidates []shard.CandidateNode, policy shard.Policy) (shard.ShardPlan, error) {
+		plans++
+		return testShardPlanner(model, candidates, policy)
+	}
+	m, _, engines, capacity, store := newTestShardManagerWithPlanner(t, "", planner)
 	request := testShardRequest()
 	request.PinnedNodes = []string{"node-1", "node-2"}
 	request.HeadNodeID, request.HeadEngineID = "node-1", "llama-head"
@@ -43,11 +48,7 @@ func TestShardGroupStopStartRestartRetainsConfiguration(t *testing.T) {
 	if _, err := m.Stop(context.Background(), group.ID); err != nil || len(engines.events) != count {
 		t.Fatalf("stop was not idempotent: %v %v", err, engines.events)
 	}
-	plans := 0
-	m.planner = func(model shard.ModelProfile, candidates []shard.CandidateNode, policy shard.Policy) (shard.ShardPlan, error) {
-		plans++
-		return testShardPlanner(model, candidates, policy)
-	}
+	plans = 0
 	started, err := m.Start(context.Background(), group.ID)
 	if err != nil || started.State != ShardGroupReady || started.ID != group.ID {
 		t.Fatalf("start=%+v err=%v", started, err)
@@ -89,8 +90,26 @@ func TestShardGroupRestartPreservesExplicitHead(t *testing.T) {
 	}
 }
 
+// Reconfigure claims the operation before validating nodes. A missing node
+// lets us observe the claim without changing the group's state or placement.
+func duringShardOperation(t *testing.T, m *ShardManager, registry *testShardRegistry, id string, check func()) {
+	t.Helper()
+	checked := false
+	registry.onGet = func(nodeID string) {
+		if nodeID == "missing" {
+			checked = true
+			check()
+		}
+	}
+	defer func() { registry.onGet = nil }()
+	_, err := m.Reconfigure(context.Background(), id, ShardMembershipRequest{NodeIDs: []string{"missing"}})
+	if !checked || !errors.Is(err, errShardGroupUnavailable) {
+		t.Fatalf("membership validation: checked = %t, error = %v", checked, err)
+	}
+}
+
 func TestShardGroupStopCancellationAndOperationExclusion(t *testing.T) {
-	m, _, engines, capacity, _ := newTestShardManager(t, "")
+	m, registry, engines, capacity, _ := newTestShardManager(t, "")
 	group, err := m.Create(context.Background(), testShardRequest())
 	if err != nil {
 		t.Fatal(err)
@@ -106,19 +125,17 @@ func TestShardGroupStopCancellationAndOperationExclusion(t *testing.T) {
 	if !errors.Is(err, context.DeadlineExceeded) || stopped.State != ShardGroupReady || capacity.releases != 0 || len(engines.events) != 3 {
 		t.Fatalf("canceled stop changed running group: %+v %v %v", stopped, err, engines.events)
 	}
-	if err := m.beginOperation(group.ID); err != nil {
-		t.Fatal(err)
-	}
-	for _, action := range []func(context.Context, string) (ShardGroup, error){m.Start, m.Stop, m.Restart} {
-		if _, err := action(context.Background(), group.ID); !errors.Is(err, errShardGroupOperation) {
-			t.Fatalf("overlapping operation: %v", err)
+	duringShardOperation(t, m, registry, group.ID, func() {
+		for _, action := range []func(context.Context, string) (ShardGroup, error){m.Start, m.Stop, m.Restart} {
+			if _, err := action(context.Background(), group.ID); !errors.Is(err, errShardGroupOperation) {
+				t.Fatalf("overlapping operation: %v", err)
+			}
 		}
-	}
-	m.finishOperation(group.ID)
+	})
 }
 
 func TestShardManagerIsNotIdleDuringAnOperation(t *testing.T) {
-	m, _, _, _, _ := newTestShardManager(t, "")
+	m, registry, _, _, _ := newTestShardManager(t, "")
 	group, err := m.Create(context.Background(), testShardRequest())
 	if err != nil {
 		t.Fatal(err)
@@ -129,13 +146,14 @@ func TestShardManagerIsNotIdleDuringAnOperation(t *testing.T) {
 	if !m.IsIdle() {
 		t.Fatal("stopped shard group is busy")
 	}
-	if err := m.beginOperation(group.ID); err != nil {
-		t.Fatal(err)
-	}
-	if m.IsIdle() {
-		t.Fatal("shard mutation left the manager idle")
-	}
-	m.finishOperation(group.ID)
+	duringShardOperation(t, m, registry, group.ID, func() {
+		if current, _ := m.Get(group.ID); current.State != ShardGroupStopped {
+			t.Fatalf("state during validation = %q, want stopped", current.State)
+		}
+		if m.IsIdle() {
+			t.Fatal("shard mutation left the manager idle")
+		}
+	})
 	if !m.IsIdle() {
 		t.Fatal("finished shard mutation left the manager busy")
 	}
@@ -223,8 +241,9 @@ func TestShardGroupStoppedRecoveryAndShutdown(t *testing.T) {
 				if _, err := m.Stop(context.Background(), group.ID); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := m.mutate(group.ID, func(g *ShardGroup) { g.State = ShardGroupStopping }); err != nil {
-				t.Fatal(err)
+			} else {
+				group.State = ShardGroupStopping
+				store.saveSnapshot(t, group)
 			}
 			capacity := &testShardCapacity{}
 			recovered, err := NewShardManager(store, registry, engines, capacity, testShardPlanner)

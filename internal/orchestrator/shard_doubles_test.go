@@ -116,14 +116,6 @@ func (registry *testShardRegistry) Get(id string) (cluster.NodeStatus, bool) {
 	return node, ok
 }
 
-func (registry *testShardRegistry) setHealthy(id string, healthy bool) {
-	registry.mu.Lock()
-	defer registry.mu.Unlock()
-	node := registry.nodes[id]
-	node.Healthy = healthy
-	registry.nodes[id] = node
-}
-
 type testManagedEngines struct {
 	mu           sync.Mutex
 	statuses     map[string]map[string]supervisor.Status
@@ -233,11 +225,11 @@ type fakeShardProvisioner struct {
 	localCalls  atomic.Int64
 }
 
-func (p *fakeShardProvisioner) provisionRequirement(ctx context.Context, subtask scheduler.Subtask) (ShardGroup, error) {
+func (p *fakeShardProvisioner) ProvisionRequirement(ctx context.Context, subtask scheduler.Subtask) (ShardGroup, error) {
 	return p.requirement(ctx, subtask)
 }
 
-func (p *fakeShardProvisioner) provisionLocalModel(ctx context.Context, model string) (ShardGroup, error) {
+func (p *fakeShardProvisioner) ProvisionLocalModel(ctx context.Context, model string) (ShardGroup, error) {
 	p.localCalls.Add(1)
 	if p.local == nil {
 		return ShardGroup{}, errShardModelNotDeployable

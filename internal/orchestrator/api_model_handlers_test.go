@@ -295,7 +295,7 @@ func TestPagedModelListingsIncludeShardsAndConfiguredLogicalModels(t *testing.T)
 			{Name: "ordinary", Engine: "vllm"},
 		},
 	})
-	addTaskTestShardGroup(srv, "http://head")
+	addTaskTestShardGroup(t, srv, "http://head")
 
 	clusterModels := httptest.NewRecorder()
 	srv.Mux().ServeHTTP(clusterModels, httptest.NewRequest(http.MethodGet, "/api/models?page_size=10", nil))

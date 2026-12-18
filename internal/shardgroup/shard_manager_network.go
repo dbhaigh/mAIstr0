@@ -1,4 +1,4 @@
-package orchestrator
+package shardgroup
 
 import (
 	"fmt"
@@ -51,6 +51,12 @@ func shardPlanNetworkWarnings(plan shard.ShardPlan, candidates []shard.Candidate
 		}
 	}
 	return warnings, nil
+}
+
+// PlanNetworkWarnings validates that every planned node has a verified
+// distributed-network path and returns any operator-override warnings.
+func PlanNetworkWarnings(plan shard.ShardPlan, candidates []shard.CandidateNode) ([]string, error) {
+	return shardPlanNetworkWarnings(plan, candidates)
 }
 
 func trustedNetworkLink(candidate shard.CandidateNode) bool {

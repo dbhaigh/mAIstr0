@@ -1,4 +1,4 @@
-package orchestrator
+package shardgroup
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/maistr0/maistr0/internal/hardware"
@@ -109,12 +110,6 @@ func (f *shardReconcilerFixture) failGroup(t *testing.T, id string) {
 	}
 }
 
-func (f *shardReconcilerFixture) setLastActivity(id string, at time.Time) {
-	f.manager.activityMu.Lock()
-	f.manager.activity[id] = at
-	f.manager.activityMu.Unlock()
-}
-
 func (f *shardReconcilerFixture) intent(t *testing.T) ShardIntent {
 	t.Helper()
 	intents := f.reconciler.Intents()
@@ -198,9 +193,6 @@ func TestShardReconcilerKeepsRetryingAfterRepeatedFailure(t *testing.T) {
 			t.Fatalf("attempt %d: sweep during backoff started %d engine operations", attempt, after-before)
 		}
 		*f.clock = f.clock.Add(shardDemandMaximumBackoff)
-		for _, current := range f.manager.List() {
-			f.setLastActivity(current.ID, *f.clock)
-		}
 		f.reconciler.mu.Lock()
 		f.reconciler.wanted["test-model"] = *f.clock
 		f.reconciler.mu.Unlock()
@@ -264,29 +256,39 @@ func TestShardReconcilerRespectsOperatorStop(t *testing.T) {
 }
 
 func TestShardReconcilerEvictsOnlyIdleDeployments(t *testing.T) {
+	synctest.Test(t, testShardReconcilerIdleEviction)
+}
+
+func testShardReconcilerIdleEviction(t *testing.T) {
 	f := newShardReconcilerFixture(t, nil)
 	group := f.deploy(t, true)
 	sweep := func() {
 		t.Helper()
+		*f.clock = time.Now()
 		if err := f.reconciler.Sweep(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	// A deployment that served a request recently stays, however old it is.
-	*f.clock = f.clock.Add(time.Hour)
-	f.setLastActivity(group.ID, f.clock.Add(-time.Minute))
+	time.Sleep(time.Hour - time.Minute)
+	release, err := f.manager.AcquireRequest(context.Background(), group.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
+	time.Sleep(time.Minute)
 	sweep()
 	if _, ok := f.manager.Get(group.ID); !ok {
 		t.Fatal("a recently used deployment was evicted")
 	}
 
 	// A request that is still running counts as use.
-	release, err := f.manager.AcquireRequest(context.Background(), group.ID)
+	release, err = f.manager.AcquireRequest(context.Background(), group.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.setLastActivity(group.ID, f.clock.Add(-time.Hour))
+	time.Sleep(time.Hour)
 	sweep()
 	if _, ok := f.manager.Get(group.ID); !ok {
 		t.Fatal("a deployment with a request in flight was evicted")
@@ -294,7 +296,7 @@ func TestShardReconcilerEvictsOnlyIdleDeployments(t *testing.T) {
 	release()
 
 	savesBefore := f.store.saves.Load()
-	f.setLastActivity(group.ID, f.clock.Add(-shardIntentDefaultIdle))
+	time.Sleep(shardIntentDefaultIdle)
 	sweep()
 	if _, ok := f.manager.Get(group.ID); ok {
 		t.Fatal("an idle deployment was not evicted")
