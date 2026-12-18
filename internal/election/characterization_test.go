@@ -1,4 +1,4 @@
-package orchestrator
+package election
 
 import (
 	"testing"
@@ -12,10 +12,10 @@ type electionViewFake struct{ peers []discovery.Peer }
 func (f electionViewFake) Snapshot() []discovery.Peer  { return f.peers }
 func (electionViewFake) WaitReady(time.Duration) error { return nil }
 
-// TestElectionComponentWriteAuthorityFollowsLocalView documents that write
+// TestWriteAuthorityFollowsLocalView documents that write
 // authority is derived only from the local discovery view: disjoint
 // partitions each keep an elected orchestrator until they see each other.
-func TestElectionComponentWriteAuthorityFollowsLocalView(t *testing.T) {
+func TestWriteAuthorityFollowsLocalView(t *testing.T) {
 	active := func(id string, score float64) discovery.Peer {
 		return discovery.Peer{Announcement: discovery.Announcement{Role: "orchestrator", ID: id, Score: score}, LastSeen: time.Now()}
 	}
@@ -44,13 +44,13 @@ func TestElectionComponentWriteAuthorityFollowsLocalView(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			e := newElectionComponent(nil, nil, tt.selfID, tt.score, tt.enabled)
+			e := New(nil, nil, tt.selfID, tt.score, tt.enabled)
 			if !tt.noListener {
 				e.discovery = electionViewFake{peers: tt.peers}
 			}
-			e.setRetired(tt.retired)
-			if got := e.isElectedOrchestrator(); got != tt.wantElected {
-				t.Fatalf("isElectedOrchestrator() = %t, want %t", got, tt.wantElected)
+			e.SetRetired(tt.retired)
+			if got := e.IsElectedOrchestrator(); got != tt.wantElected {
+				t.Fatalf("IsElectedOrchestrator() = %t, want %t", got, tt.wantElected)
 			}
 		})
 	}

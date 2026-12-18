@@ -236,7 +236,7 @@ func (c *nodeClient) discoveredNodeStatusContext(ctx context.Context, addr strin
 	return c.requestDiscoveredNodeStatus(ctx, addr, "")
 }
 
-func (c *nodeClient) discoveredNodeStatusForIDContext(ctx context.Context, addr, expectedID string) (cluster.NodeStatus, error) {
+func (c *nodeClient) DiscoveredNodeStatusForID(ctx context.Context, addr, expectedID string) (cluster.NodeStatus, error) {
 	if expectedID == "" {
 		return cluster.NodeStatus{}, errors.New("expected discovered node identity is required")
 	}

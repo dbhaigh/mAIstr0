@@ -18,6 +18,7 @@ import (
 	"github.com/maistr0/maistr0/internal/closeutil"
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/config"
+	"github.com/maistr0/maistr0/internal/election"
 	"github.com/maistr0/maistr0/internal/engine"
 	"github.com/maistr0/maistr0/internal/hub"
 	"github.com/maistr0/maistr0/internal/memory"
@@ -134,7 +135,7 @@ func newPerformanceOrchestrator(b testing.TB, worker *httptest.Server, capacity 
 	server := &Server{
 		registry: registry, tasks: taskStore, nodeClient: node, dispatcher: dispatcher,
 		shardedModels: make(map[string]config.ShardedModelConfig),
-		election:      newElectionComponent(registry, nil, "benchmark-orchestrator", 0, false),
+		election:      election.New(registry, nil, "benchmark-orchestrator", 0, false),
 		events:        hub.New(), router: router.New(router.DefaultEventCapacity),
 		metrics: metrics, mem: memoryStore, mode: config.OrchestratorModeMinimal,
 	}

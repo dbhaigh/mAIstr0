@@ -48,7 +48,7 @@ type pairingJoinResponse struct {
 
 func (s *Server) handleSystemStatus(w http.ResponseWriter, _ *http.Request) {
 	if s.election != nil {
-		if listener, ok := s.election.discovery.(interface {
+		if listener, ok := s.election.DiscoveryView().(interface {
 			Health() discovery.ListenerHealth
 		}); ok {
 			listener.Health().SetHeaders(w.Header())
@@ -254,7 +254,7 @@ func (s *Server) handlePairingJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	peerAddr := request.PeerAddr
 	if peerAddr == "" {
-		for _, peer := range s.electionPort().discoverySnapshot() {
+		for _, peer := range s.electionPort().DiscoverySnapshot() {
 			if peer.ID == request.ID && peer.PeerAddr != "" {
 				peerAddr = peer.PeerAddr
 				break
@@ -362,11 +362,11 @@ func requestOnSameSubnet(r *http.Request) bool {
 // handleDiscovery returns other mAIstr0 instances (orchestrators or nodes)
 // found on the local network via UDP broadcast, for the GUI's network panel.
 func (s *Server) handleDiscovery(w http.ResponseWriter, r *http.Request) {
-	if !s.electionPort().hasDiscovery() {
+	if !s.electionPort().HasDiscovery() {
 		writeJSON(w, http.StatusOK, []discovery.Peer{})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.electionPort().discoverySnapshot())
+	writeJSON(w, http.StatusOK, s.electionPort().DiscoverySnapshot())
 }
 
 func (s *Server) handlePairingInvite(w http.ResponseWriter, r *http.Request) {
@@ -429,12 +429,12 @@ func (s *Server) handlePairingInvite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apperr.UnavailableError(errors.New("orchestrator HTTPS address is invalid")))
 		return
 	}
-	if !s.electionPort().hasDiscovery() {
+	if !s.electionPort().HasDiscovery() {
 		writeError(w, apperr.UnavailableError(errors.New("LAN discovery is unavailable")))
 		return
 	}
 	var nodePeer *discovery.Peer
-	for _, peer := range s.electionPort().discoverySnapshot() {
+	for _, peer := range s.electionPort().DiscoverySnapshot() {
 		if peer.ID == nodeID && peer.Role == "node" {
 			copy := peer
 			nodePeer = &copy

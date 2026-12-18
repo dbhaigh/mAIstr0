@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/maistr0/maistr0/internal/cluster"
+	"github.com/maistr0/maistr0/internal/election"
 )
 
 func TestElectedOrchestratorWriteGateFencesYieldedServers(t *testing.T) {
@@ -40,7 +41,7 @@ func TestElectedOrchestratorWriteGateFencesYieldedServers(t *testing.T) {
 
 func TestRetireAndReinstatePromotedServer(t *testing.T) {
 	registry := cluster.NewRegistry()
-	server := &Server{election: newElectionComponent(registry, nil, "promoted", 148, false)}
+	server := &Server{election: election.New(registry, nil, "promoted", 148, false)}
 	for _, step := range []struct {
 		name        string
 		action      func()

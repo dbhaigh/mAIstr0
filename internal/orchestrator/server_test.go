@@ -1271,7 +1271,7 @@ func TestOrchestratorPairingIsRejected(t *testing.T) {
 
 func TestDiscoveredNodeStatusAllowsSlowPeerResponse(t *testing.T) {
 	srv := newTestServer(t)
-	srv.election.selfID = "orchestrator-slow-node-test"
+	srv.election.SetSelfID("orchestrator-slow-node-test")
 	if err := srv.InitializeIdentity(); err != nil {
 		t.Fatal(err)
 	}

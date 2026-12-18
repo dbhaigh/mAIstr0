@@ -28,6 +28,7 @@ import (
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/config"
 	"github.com/maistr0/maistr0/internal/discovery"
+	"github.com/maistr0/maistr0/internal/election"
 	"github.com/maistr0/maistr0/internal/hardware"
 	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/hub"
@@ -60,7 +61,7 @@ type Server struct {
 	shardedModels     map[string]config.ShardedModelConfig
 	pipeline          *pipeline.Coordinator
 	planner           *taskPlanner
-	election          *electionComponent
+	election          *election.Component
 	events            *hub.Hub
 	router            *router.Component
 	harness           *harnessManager
@@ -364,7 +365,7 @@ func NewWithConfigAndBackends(cfg config.OrchestratorConfig, additional ...agent
 
 func (s *Server) configureRouter(cfg config.OrchestratorConfig) {
 	s.router.Configure(router.SettingsFromConfig(cfg))
-	s.election.setDiscoveryHMACKey(cfg.DiscoveryHMACKey())
+	s.election.SetDiscoveryHMACKey(cfg.DiscoveryHMACKey())
 	if s.modelProvisioner != nil {
 		s.modelProvisioner.vllmOnDemand = cfg.AutoDeployVLLM
 	}
@@ -435,8 +436,8 @@ func newWithMemoryHarnessAndConcurrency(
 	planner.metrics = metrics
 	provisioner := newAutoModelProvisioner(reg, nodeClient)
 	planner.provisioner = provisioner
-	election := newElectionComponent(reg, nodeClient, selfID, cluster.SelfScore(hardware.Detect()), true)
-	syncer := newSyncerComponent(reg, tasks, nodeClient.sync, store, election.isElectedOrchestrator)
+	elector := election.New(reg, nodeClient, selfID, cluster.SelfScore(hardware.Detect()), true)
+	syncer := newSyncerComponent(reg, tasks, nodeClient.sync, store, elector.IsElectedOrchestrator)
 	syncer.maxBytes = syncMaxBytes
 	orchestratorEpoch := strconv.FormatInt(time.Now().UnixNano(), 10)
 	srv := &Server{
@@ -447,7 +448,7 @@ func newWithMemoryHarnessAndConcurrency(
 		pipeline:          pipeline.New(pipelineHost{dispatcher: dispatcher}, nodeClient, pipelinePlans, orchestratorEpoch),
 		planner:           planner,
 		modelProvisioner:  provisioner,
-		election:          election,
+		election:          elector,
 		events:            events,
 		router:            router.New(router.DefaultEventCapacity),
 		syncer:            syncer,
@@ -574,7 +575,7 @@ func newWithMemoryHarnessAndConcurrency(
 func (s *Server) Close() error {
 	s.background.Stop()
 	if s.election != nil {
-		s.election.close()
+		s.election.Close()
 	}
 	for _, task := range s.tasks.All() {
 		if task.Status == taskmgr.StatusPending || task.Status == taskmgr.StatusRunning || task.Status == taskmgr.StatusSynthesis {
@@ -815,7 +816,7 @@ func (s *Server) Run(listenAddr string) error {
 	defer func() {
 		s.background.Stop()
 		if s.election != nil {
-			s.election.close()
+			s.election.Close()
 		}
 	}()
 	return s.background.Run(func(ctx context.Context) error {
@@ -847,11 +848,11 @@ func (s *Server) run(ctx context.Context, listenAddr string) error {
 	}
 	s.background.Go(s.leaderLogLoop)
 	s.background.Go(s.syncer.taskHistorySyncLoop)
-	if err := s.electionPort().startBeacon(ctx, listenAddr, s.advertiseAddr, s.automaticAddress); err != nil {
+	if err := s.electionPort().StartBeacon(ctx, listenAddr, s.advertiseAddr, s.automaticAddress); err != nil {
 		return fmt.Errorf("orchestrator: start cluster discovery: %w", err)
 	}
 	s.background.Go(func(ctx context.Context) {
-		s.electionPort().discoverySyncLoop(ctx, s.publishSnapshot)
+		s.electionPort().DiscoverySyncLoop(ctx, s.publishSnapshot)
 	})
 	logging.Infof("orchestrator", "orchestrator listening on %s", listenAddr)
 	mux := s.fenceStateChangingRequests(s.Mux())
@@ -885,14 +886,4 @@ func (s *Server) run(ctx context.Context, listenAddr string) error {
 		withMiddleware(secure),
 		s.identity.ServerTLSConfig(),
 	)
-}
-
-// portSuffix extracts ":port" from a listen address like ":7450".
-func portSuffix(listenAddr string) string {
-	for i := len(listenAddr) - 1; i >= 0; i-- {
-		if listenAddr[i] == ':' {
-			return listenAddr[i:]
-		}
-	}
-	return listenAddr
 }

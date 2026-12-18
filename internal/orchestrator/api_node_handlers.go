@@ -56,7 +56,7 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if s.election != nil {
-		if verified := s.electionPort().verifiedEndpoint(status.ID); verified != "" {
+		if verified := s.electionPort().VerifiedEndpoint(status.ID); verified != "" {
 			status.Address = verified
 		}
 	}

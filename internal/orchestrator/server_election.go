@@ -1,12 +1,37 @@
 package orchestrator
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 
 	"github.com/maistr0/maistr0/internal/apperr"
 	"github.com/maistr0/maistr0/internal/discovery"
+	"github.com/maistr0/maistr0/internal/election"
 )
+
+// electionAPI is the Server's port onto [election.Component].
+type electionAPI interface {
+	SetIdentity(election.Trust)
+	SetDiscoveryEnabled(bool)
+	SetDiscoveryHMACKey([]byte)
+	DiscoveryHMACKey() []byte
+	SetDiscovery(*discovery.Listener)
+	DiscoveryView() election.DiscoveryView
+	DiscoverySnapshot() []discovery.Peer
+	HasDiscovery() bool
+	StartBeacon(context.Context, string, string, bool) error
+	IsElectedOrchestrator() bool
+	DiscoverySyncLoop(context.Context, func())
+	SyncDiscoveredPeers(func())
+	VerifiedEndpoint(string) string
+	RecordLeader(string)
+	SelfID() string
+	SetSelfID(string)
+	SelfAnnouncement() discovery.Announcement
+	SetRetired(bool)
+	Close()
+}
 
 // SetDiscoveryEnabled enables or disables LAN discovery for this orchestrator.
 //
@@ -15,7 +40,7 @@ import (
 //
 // References: [startup and trust](../../docs/architecture.md#startup-and-trust),
 // [server_election_test.go](server_election_test.go).
-func (s *Server) SetDiscoveryEnabled(enabled bool) { s.electionPort().setDiscoveryEnabled(enabled) }
+func (s *Server) SetDiscoveryEnabled(enabled bool) { s.electionPort().SetDiscoveryEnabled(enabled) }
 
 // SetDiscovery attaches the LAN discovery listener used for peer election.
 //
@@ -23,7 +48,7 @@ func (s *Server) SetDiscoveryEnabled(enabled bool) { s.electionPort().setDiscove
 //
 // References: [startup and trust](../../docs/architecture.md#startup-and-trust),
 // [server_election_test.go](server_election_test.go).
-func (s *Server) SetDiscovery(listener *discovery.Listener) { s.electionPort().setDiscovery(listener) }
+func (s *Server) SetDiscovery(listener *discovery.Listener) { s.electionPort().SetDiscovery(listener) }
 
 // SelfID returns this orchestrator's current cluster identity.
 //
@@ -31,7 +56,7 @@ func (s *Server) SetDiscovery(listener *discovery.Listener) { s.electionPort().s
 //
 // References: [startup and trust](../../docs/architecture.md#startup-and-trust),
 // [server_election_test.go](server_election_test.go).
-func (s *Server) SelfID() string { return s.electionPort().selfIDValue() }
+func (s *Server) SelfID() string { return s.electionPort().SelfID() }
 
 // LeadershipAnnouncement reports this instance's ID, score, member count, and
 // current election result.
@@ -45,7 +70,7 @@ func (s *Server) LeadershipAnnouncement() discovery.Announcement {
 	if s.election == nil {
 		return discovery.Announcement{}
 	}
-	return s.electionPort().selfAnnouncement()
+	return s.electionPort().SelfAnnouncement()
 }
 
 // Retire makes a failover-promoted orchestrator step down. It stops LAN
@@ -56,7 +81,7 @@ func (s *Server) LeadershipAnnouncement() discovery.Announcement {
 // [server_election_test.go](server_election_test.go).
 func (s *Server) Retire() {
 	if s.election != nil {
-		s.electionPort().setRetired(true)
+		s.electionPort().SetRetired(true)
 	}
 }
 
@@ -67,7 +92,7 @@ func (s *Server) Retire() {
 // [server_election_test.go](server_election_test.go).
 func (s *Server) Reinstate() {
 	if s.election != nil {
-		s.electionPort().setRetired(false)
+		s.electionPort().SetRetired(false)
 	}
 }
 
@@ -81,7 +106,7 @@ func (s *Server) Reinstate() {
 func (s *Server) Elected() bool { return s.isElectedOrchestrator() }
 
 func (s *Server) isElectedOrchestrator() bool {
-	return s.election == nil || s.electionPort().isElectedOrchestrator()
+	return s.election == nil || s.electionPort().IsElectedOrchestrator()
 }
 
 func requireElectedOrchestrator(isElected func() bool, next, yielded http.Handler) http.Handler {

@@ -124,7 +124,8 @@ The concrete service-loop owners are:
 - [Orchestrator runtime](../internal/orchestrator/server.go): health sweep,
   leader logging, task-history synchronization, and discovery synchronization.
   The server group owns those loops and the lazily started snapshot publisher;
-  the election component owns its beacon. Shutdown stops publishers/tickers
+  the [election component](../internal/election/election.go) owns its beacon.
+  Shutdown stops publishers/tickers
   and cancels their network passes before joining.
 - [Agent loop](../internal/agent/loop.go): caller/turn-owned model and tool
   iterations, with its step bound and cancellable iteration timer.

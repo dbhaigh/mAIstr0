@@ -96,7 +96,7 @@ func (s *Server) InitializeIdentity() error {
 		return fmt.Errorf("remove unsupported orchestrator pairing: %w", err)
 	}
 	s.identity = identity
-	s.electionPort().setIdentity(identity)
+	s.electionPort().SetIdentity(identity)
 	s.nodeClientPort().setTransport(identity.ClientTransport)
 	logging.Infof("orchestrator", "secure pairing PIN generated (valid for 30 minutes)")
 	return nil
@@ -126,8 +126,8 @@ func (s *Server) UseIdentity(identity *peeridentity.Identity) error {
 		return fmt.Errorf("create promoted orchestrator pairing PIN: %w", err)
 	}
 	s.identity = identity
-	s.electionPort().setSelfID(identity.ID())
-	s.electionPort().setIdentity(identity)
+	s.electionPort().SetSelfID(identity.ID())
+	s.electionPort().SetIdentity(identity)
 	s.nodeClientPort().setTransport(identity.ClientTransport)
 	logging.Infof("orchestrator", "secure pairing PIN generated (valid for 30 minutes)")
 	return nil

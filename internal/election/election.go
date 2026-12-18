@@ -1,8 +1,22 @@
-package orchestrator
+// Package election owns the orchestrator's LAN election view. It ranks the
+// locally visible discovery announcements, advertises this instance, and
+// probes discovered, trusted nodes into the cluster registry.
+//
+// Election is not consensus: write authority follows only the local
+// discovery view, so disjoint partitions can each keep an elected
+// orchestrator until they see each other. See
+// [LAN election](../../docs/lan-election.md).
+//
+// Locks: leaderMu protects leader-change logging state and verifiedMu
+// protects verifiedEndpoints. Neither is nested with the other or held across
+// registry, discovery, or status-probe calls. discoveredNodes is owned by the
+// discovery sync loop. Identity, self ID, and discovery settings are set
+// during server setup, before StartBeacon, and are not otherwise
+// synchronized.
+package election
 
 import (
 	"context"
-	"github.com/maistr0/maistr0/internal/logging"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -11,31 +25,48 @@ import (
 	"github.com/maistr0/maistr0/internal/background"
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/discovery"
+	"github.com/maistr0/maistr0/internal/logging"
 )
 
-type electionComponent struct {
-	registry    *cluster.Registry
-	statusProbe interface {
-		discoveredNodeStatusForIDContext(context.Context, string, string) (cluster.NodeStatus, error)
-	}
-	identity  interface{ IsTrustedID(string) bool }
-	discovery interface {
-		// Snapshot returns the peers currently known to discovery.
-		//
-		// Returns: a point-in-time peer snapshot.
-		//
-		// References: [startup and trust](../../docs/architecture.md#startup-and-trust),
-		// [server_election_test.go](server_election_test.go).
-		Snapshot() []discovery.Peer
-		// WaitReady waits until discovery has completed initial readiness checks.
-		//
-		// Parameters: timeout (time.Duration) bounds the readiness wait.
-		// Returns: an error if discovery is not ready before the timeout.
-		//
-		// References: [startup and trust](../../docs/architecture.md#startup-and-trust),
-		// [server_election_test.go](server_election_test.go).
-		WaitReady(time.Duration) error
-	}
+// StatusProbe fetches a discovered node's status over the authenticated
+// transport.
+type StatusProbe interface {
+	// DiscoveredNodeStatusForID fetches the status at address and fails
+	// unless both the pinned TLS identity and the payload identify
+	// expectedID.
+	DiscoveredNodeStatusForID(ctx context.Context, address, expectedID string) (cluster.NodeStatus, error)
+}
+
+// Trust reports whether a peer ID is paired with this orchestrator.
+type Trust interface {
+	IsTrustedID(string) bool
+}
+
+// DiscoveryView is the local discovery state election ranks against.
+type DiscoveryView interface {
+	// Snapshot returns the peers currently known to discovery.
+	//
+	// Returns: a point-in-time peer snapshot.
+	//
+	// References: [startup and trust](../../docs/architecture.md#startup-and-trust),
+	// [characterization_test.go](characterization_test.go).
+	Snapshot() []discovery.Peer
+	// WaitReady waits until discovery has completed initial readiness checks.
+	//
+	// Parameters: timeout (time.Duration) bounds the readiness wait.
+	// Returns: an error if discovery is not ready before the timeout.
+	//
+	// References: [startup and trust](../../docs/architecture.md#startup-and-trust),
+	// [characterization_test.go](characterization_test.go).
+	WaitReady(time.Duration) error
+}
+
+// Component is the orchestrator's election and discovery-sync owner.
+type Component struct {
+	registry         *cluster.Registry
+	statusProbe      StatusProbe
+	identity         Trust
+	discovery        DiscoveryView
 	selfID           string
 	selfScore        float64
 	discoveryEnabled bool
@@ -57,25 +88,6 @@ type electionComponent struct {
 	closeOnce      sync.Once
 }
 
-type electionAPI interface {
-	setIdentity(interface{ IsTrustedID(string) bool })
-	setDiscoveryEnabled(bool)
-	setDiscoveryHMACKey([]byte)
-	setDiscovery(*discovery.Listener)
-	discoverySnapshot() []discovery.Peer
-	hasDiscovery() bool
-	startBeacon(context.Context, string, string, bool) error
-	isElectedOrchestrator() bool
-	discoverySyncLoop(context.Context, func())
-	syncDiscoveredPeers(func())
-	verifiedEndpoint(string) string
-	recordLeader(string)
-	selfIDValue() string
-	setSelfID(string)
-	selfAnnouncement() discovery.Announcement
-	setRetired(bool)
-}
-
 type verifiedNodeEndpoint struct {
 	address string
 	at      time.Time
@@ -83,7 +95,10 @@ type verifiedNodeEndpoint struct {
 
 const verifiedNodeEndpointTTL = 15 * time.Second
 
-func (e *electionComponent) verifiedEndpoint(id string) string {
+// VerifiedEndpoint returns the address at which id last passed an
+// authenticated status probe, or "" when that result is older than
+// verifiedNodeEndpointTTL or the node has since left discovery.
+func (e *Component) VerifiedEndpoint(id string) string {
 	e.verifiedMu.RLock()
 	endpoint, ok := e.verifiedEndpoints[id]
 	e.verifiedMu.RUnlock()
@@ -93,51 +108,62 @@ func (e *electionComponent) verifiedEndpoint(id string) string {
 	return endpoint.address
 }
 
-func (e *electionComponent) recordVerifiedEndpoint(id, address string) {
+func (e *Component) recordVerifiedEndpoint(id, address string) {
 	e.verifiedMu.Lock()
 	e.verifiedEndpoints[id] = verifiedNodeEndpoint{address: address, at: time.Now()}
 	e.verifiedMu.Unlock()
 }
 
-func (e *electionComponent) forgetVerifiedEndpoint(id string) {
+func (e *Component) forgetVerifiedEndpoint(id string) {
 	e.verifiedMu.Lock()
 	delete(e.verifiedEndpoints, id)
 	e.verifiedMu.Unlock()
 }
 
-func newElectionComponent(
+// New returns an election component for selfID. statusProbe may be nil when
+// discovered peers are never synchronized; enabled controls LAN discovery.
+func New(
 	registry *cluster.Registry,
-	statusProbe interface {
-		discoveredNodeStatusForIDContext(context.Context, string, string) (cluster.NodeStatus, error)
-	},
+	statusProbe StatusProbe,
 	selfID string,
 	selfScore float64,
 	enabled bool,
-) *electionComponent {
-	return &electionComponent{
+) *Component {
+	return &Component{
 		registry: registry, statusProbe: statusProbe, selfID: selfID,
 		selfScore: selfScore, discoveryEnabled: enabled,
 		discoveredNodes: make(map[string]bool), verifiedEndpoints: make(map[string]verifiedNodeEndpoint),
 	}
 }
 
-func (e *electionComponent) setIdentity(identity interface{ IsTrustedID(string) bool }) {
+// SetIdentity sets the trust roster used to admit discovered peers.
+func (e *Component) SetIdentity(identity Trust) {
 	e.identity = identity
 }
 
-func (e *electionComponent) setSelfID(id string) {
+// SetSelfID changes the ID this instance announces and ranks under.
+func (e *Component) SetSelfID(id string) {
 	e.selfID = id
 }
 
-func (e *electionComponent) setDiscoveryEnabled(enabled bool) {
+// SetDiscoveryEnabled enables or disables LAN discovery and announcements.
+func (e *Component) SetDiscoveryEnabled(enabled bool) {
 	e.discoveryEnabled = enabled
 }
 
-func (e *electionComponent) setDiscoveryHMACKey(key []byte) {
+// SetDiscoveryHMACKey sets the key that authenticates LAN announcements.
+func (e *Component) SetDiscoveryHMACKey(key []byte) {
 	e.discoveryHMACKey = append(e.discoveryHMACKey[:0], key...)
 }
 
-func (e *electionComponent) setDiscovery(listener *discovery.Listener) {
+// DiscoveryHMACKey returns a copy of the LAN announcement key.
+func (e *Component) DiscoveryHMACKey() []byte {
+	return append([]byte(nil), e.discoveryHMACKey...)
+}
+
+// SetDiscovery attaches an externally owned discovery listener; nil detaches
+// discovery.
+func (e *Component) SetDiscovery(listener *discovery.Listener) {
 	if listener == nil {
 		e.discovery = nil
 		return
@@ -145,18 +171,33 @@ func (e *electionComponent) setDiscovery(listener *discovery.Listener) {
 	e.discovery = listener
 }
 
-func (e *electionComponent) discoverySnapshot() []discovery.Peer {
+// SetDiscoveryView attaches a discovery view that the caller owns.
+func (e *Component) SetDiscoveryView(view DiscoveryView) {
+	e.discovery = view
+}
+
+// DiscoveryView returns the attached discovery view, or nil.
+func (e *Component) DiscoveryView() DiscoveryView {
+	return e.discovery
+}
+
+// DiscoverySnapshot returns the peers currently visible to discovery.
+func (e *Component) DiscoverySnapshot() []discovery.Peer {
 	if e.discovery == nil {
 		return nil
 	}
 	return e.discovery.Snapshot()
 }
 
-func (e *electionComponent) hasDiscovery() bool {
+// HasDiscovery reports whether a discovery view is attached.
+func (e *Component) HasDiscovery() bool {
 	return e.discovery != nil
 }
 
-func (e *electionComponent) startBeacon(ctx context.Context, listenAddr, advertiseAddr string, automaticAddress bool) error {
+// StartBeacon starts LAN announcements when discovery is enabled, opening an
+// owned listener if none is attached. Close joins the beacon goroutine after
+// ctx is cancelled.
+func (e *Component) StartBeacon(ctx context.Context, listenAddr, advertiseAddr string, automaticAddress bool) error {
 	if !e.discoveryEnabled {
 		return nil
 	}
@@ -174,7 +215,7 @@ func (e *electionComponent) startBeacon(ctx context.Context, listenAddr, adverti
 			if e.retired.Load() {
 				return discovery.Announcement{}
 			}
-			ann := e.selfAnnouncement()
+			ann := e.SelfAnnouncement()
 			ann.HTTPAddr = "http://" + discovery.OutboundIP() + portSuffix(listenAddr)
 			ann.PeerAddr = advertiseAddr
 			return ann
@@ -188,7 +229,9 @@ func (e *electionComponent) startBeacon(ctx context.Context, listenAddr, adverti
 	return nil
 }
 
-func (e *electionComponent) close() {
+// Close waits for the beacon goroutine and closes an owned listener. It is
+// idempotent.
+func (e *Component) Close() {
 	e.closeOnce.Do(func() {
 		if e.beaconDone != nil {
 			<-e.beaconDone
@@ -199,13 +242,13 @@ func (e *electionComponent) close() {
 	})
 }
 
-// selfAnnouncement describes this instance's current election standing
+// SelfAnnouncement describes this instance's current election standing
 // without network addresses.
-func (e *electionComponent) selfAnnouncement() discovery.Announcement {
+func (e *Component) SelfAnnouncement() discovery.Announcement {
 	members := e.registry.Active()
 	_, elected := e.registry.Leader()
 	role := "candidate"
-	if e.isElectedOrchestrator() {
+	if e.IsElectedOrchestrator() {
 		role = "orchestrator"
 	}
 	return discovery.Announcement{
@@ -213,11 +256,15 @@ func (e *electionComponent) selfAnnouncement() discovery.Announcement {
 	}
 }
 
-func (e *electionComponent) setRetired(retired bool) {
+// SetRetired makes a failover-promoted instance step down (true) or resume
+// normal ranking (false).
+func (e *Component) SetRetired(retired bool) {
 	e.retired.Store(retired)
 }
 
-func (e *electionComponent) isElectedOrchestrator() bool {
+// IsElectedOrchestrator reports whether this instance ranks first in its
+// local discovery view. Without discovery it is always elected unless retired.
+func (e *Component) IsElectedOrchestrator() bool {
 	if e.retired.Load() {
 		return false
 	}
@@ -228,7 +275,9 @@ func (e *electionComponent) isElectedOrchestrator() bool {
 	return discovery.IsElectedOrchestrator(self, e.discovery.Snapshot())
 }
 
-func (e *electionComponent) discoverySyncLoop(ctx context.Context, publish func()) {
+// DiscoverySyncLoop synchronizes discovered peers every two seconds until ctx
+// is cancelled, calling publish after each pass.
+func (e *Component) DiscoverySyncLoop(ctx context.Context, publish func()) {
 	background.RunEvery(ctx, 2*time.Second, func(ctx context.Context) {
 		e.syncDiscoveredPeersContext(ctx, publish)
 	})
@@ -238,12 +287,15 @@ func shouldProbeDiscoveredNode(peer discovery.Peer, orchestratorID string) bool 
 	return peer.Role == "node" && (peer.OrchestratorID == "" || peer.OrchestratorID == orchestratorID)
 }
 
-func (e *electionComponent) syncDiscoveredPeers(publish func()) {
+// SyncDiscoveredPeers runs one discovery synchronization pass: while elected,
+// it probes trusted discovered nodes into the registry and marks expired ones
+// unhealthy, then calls publish.
+func (e *Component) SyncDiscoveredPeers(publish func()) {
 	e.syncDiscoveredPeersContext(context.Background(), publish)
 }
 
-func (e *electionComponent) syncDiscoveredPeersContext(ctx context.Context, publish func()) {
-	if !e.isElectedOrchestrator() {
+func (e *Component) syncDiscoveredPeersContext(ctx context.Context, publish func()) {
+	if !e.IsElectedOrchestrator() {
 		return
 	}
 	visibleNodes := make(map[string]bool)
@@ -290,7 +342,7 @@ func (e *electionComponent) syncDiscoveredPeersContext(ctx context.Context, publ
 		go func(peer discovery.Peer, addresses []string) {
 			defer probes.Done()
 			for _, address := range addresses {
-				status, err := e.statusProbe.discoveredNodeStatusForIDContext(ctx, address, peer.ID)
+				status, err := e.statusProbe.DiscoveredNodeStatusForID(ctx, address, peer.ID)
 				if err != nil {
 					logging.Errorf("orchestrator", "orchestrator: secure status probe for paired node %s at %s failed: %v", peer.ID, address, err)
 					if ctx.Err() != nil {
@@ -332,7 +384,8 @@ func (e *electionComponent) syncDiscoveredPeersContext(ctx context.Context, publ
 	publish()
 }
 
-func (e *electionComponent) recordLeader(leaderID string) {
+// RecordLeader logs a change of cluster leader.
+func (e *Component) RecordLeader(leaderID string) {
 	e.leaderMu.Lock()
 	defer e.leaderMu.Unlock()
 	if leaderID != e.lastLeaderID {
@@ -343,4 +396,15 @@ func (e *electionComponent) recordLeader(leaderID string) {
 	}
 }
 
-func (e *electionComponent) selfIDValue() string { return e.selfID }
+// SelfID returns the ID this instance announces and ranks under.
+func (e *Component) SelfID() string { return e.selfID }
+
+// portSuffix extracts ":port" from a listen address like ":7450".
+func portSuffix(listenAddr string) string {
+	for i := len(listenAddr) - 1; i >= 0; i-- {
+		if listenAddr[i] == ':' {
+			return listenAddr[i:]
+		}
+	}
+	return listenAddr
+}

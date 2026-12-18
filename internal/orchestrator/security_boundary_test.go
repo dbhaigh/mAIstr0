@@ -11,10 +11,17 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/maistr0/maistr0/internal/discovery"
 	"github.com/maistr0/maistr0/internal/peeridentity"
 )
+
+// electionViewFake is a fixed discovery view for injecting peers.
+type electionViewFake struct{ peers []discovery.Peer }
+
+func (f electionViewFake) Snapshot() []discovery.Peer  { return f.peers }
+func (electionViewFake) WaitReady(time.Duration) error { return nil }
 
 func TestNodePINInvitationRequiresVerifiedNodeResponse(t *testing.T) {
 	fixture := newTrustFixture(t)
@@ -47,9 +54,9 @@ func TestNodePINInvitationRequiresVerifiedNodeResponse(t *testing.T) {
 	server.StartTLS()
 	defer server.Close()
 	fixture.srv.advertiseAddr = "https://127.0.0.1:7450"
-	fixture.srv.election.discovery = electionViewFake{peers: []discovery.Peer{{
+	fixture.srv.election.SetDiscoveryView(electionViewFake{peers: []discovery.Peer{{
 		Announcement: discovery.Announcement{ID: node.ID(), Role: "node", PeerAddr: server.URL},
-	}}}
+	}}})
 	if !fixture.identity.ConsumePairingPIN(fixture.pin) {
 		t.Fatal("could not invalidate initial orchestrator PIN")
 	}
@@ -97,9 +104,9 @@ func TestSameSubnetNodePINInvitationWithoutFingerprint(t *testing.T) {
 	server.StartTLS()
 	defer server.Close()
 	fixture.srv.advertiseAddr = "https://127.0.0.1:7450"
-	fixture.srv.election.discovery = electionViewFake{peers: []discovery.Peer{{
+	fixture.srv.election.SetDiscoveryView(electionViewFake{peers: []discovery.Peer{{
 		Announcement: discovery.Announcement{ID: node.ID(), Role: "node", PeerAddr: server.URL},
-	}}}
+	}}})
 	send := func(body string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, "/api/discovery/local-pin-invite/pairing/invite", strings.NewReader(body))
 		request.SetPathValue("id", node.ID())

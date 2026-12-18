@@ -119,7 +119,7 @@ func (s *Server) snapshot() clusterSnapshot {
 	snapshot := clusterSnapshot{
 		Nodes:                 nodes,
 		Tasks:                 s.tasks.Recent(50),
-		Discovery:             s.electionPort().discoverySnapshot(),
+		Discovery:             s.electionPort().DiscoverySnapshot(),
 		BuildVersion:          version.String(),
 		LeaderID:              leaderID,
 		MemberCount:           activeNodes,
@@ -295,6 +295,6 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 func (s *Server) leaderLogLoop(ctx context.Context) {
 	background.RunEvery(ctx, time.Second, func(context.Context) {
 		leader, _ := s.registry.Leader()
-		s.electionPort().recordLeader(leader.ID)
+		s.electionPort().RecordLeader(leader.ID)
 	})
 }

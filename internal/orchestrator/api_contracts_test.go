@@ -22,7 +22,7 @@ func (statusHealthDiscovery) Health() discovery.ListenerHealth {
 
 func TestSystemStatusIncludesDiscoveryListenerHealth(t *testing.T) {
 	srv := newTestServer(t)
-	srv.election.discovery = statusHealthDiscovery{}
+	srv.election.SetDiscoveryView(statusHealthDiscovery{})
 	response := httptest.NewRecorder()
 	srv.Mux().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/api/status", nil))
 	if got := response.Header().Get(discovery.ListenerStateHeader); got != "bound" {

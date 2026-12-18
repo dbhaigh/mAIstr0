@@ -13,7 +13,7 @@ import (
 func TestSecurityStatusUsesConfiguredDiscoveryModeWithoutExposingKey(t *testing.T) {
 	srv := newTestServer(t)
 	secret := "test-only-cluster-secret-32-bytes"
-	srv.election.setDiscoveryHMACKey([]byte(secret))
+	srv.election.SetDiscoveryHMACKey([]byte(secret))
 	response := httptest.NewRecorder()
 	srv.handleSecurityStatus(response, httptest.NewRequest(http.MethodGet, "/api/security/status", nil))
 
