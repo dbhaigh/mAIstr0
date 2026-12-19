@@ -24,6 +24,12 @@ certificate pins for remote cluster traffic. Read the
 [architecture guide](./architecture.md) for component boundaries and
 failure assumptions.
 
+Bulk pushes prepare the records once per transfer. Paged pulls require
+forward progress within the same snapshot and commit the peer watermark
+only after the pull succeeds. See [the sync protocol](./memory-sync.md)
+for version fallback and transfer limits. The [dashboard](./dashboard.md#task-history-and-memory)
+uses separate history cursors, not peer watermarks.
+
 Dashboard state updates are built off the request path, coalesced during bursts,
 and skipped when no clients are subscribed. Unchanged snapshots are not resent,
 but newly connected dashboards still receive current state. Service shutdown

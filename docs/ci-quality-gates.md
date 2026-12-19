@@ -13,9 +13,9 @@ both release paths, and the native package verifier.
   supervisor and shard-process tests. Full qualification still builds and runs
   those fakes, including Linux-only vLLM fixtures; the redundant jobs are removed.
 - PRs previously ran full process/race/package qualification in the same matrix.
-  Fast tests now use Go's explicit short mode. Only supervisor fake-engine
-  process tests and the two process integration entry points opt out; full mode
-  remains unchanged. Other deterministic HTTP/distributed tests remain in PRs.
+  Fast tests now use Go's explicit short mode. Fake-engine discovery, supervisor
+  and process integration tests opt out; full qualification still runs them.
+  Other deterministic HTTP/distributed tests remain in PRs.
 - Every-package build/vet, formatting, workflow syntax checks, frontend audit,
   dependency-diff review, immutable action pins and explicit aggregate checks
   replace incomplete or implicit gates.
@@ -41,7 +41,8 @@ and reusable release call:
   external shellcheck or pyflakes execution.
   Standard-library policy tests also prevent mutable action refs, broad default
   write permissions, inherited release secrets, privileged PR triggers and
-  explicit error suppression from being reintroduced.
+  explicit error suppression and executable packing that hides Go update
+  metadata from being reintroduced.
 - On PRs, pinned Dependency Review rejects newly introduced moderate-or-higher
   dependency vulnerabilities and retries incomplete dependency snapshots for up
   to 120 seconds. API/feature availability errors are not ignored. All declared
@@ -86,7 +87,8 @@ or manually before merge.
 - Independent Windows/Linux `verify-release.ps1` jobs build and archive twice,
   check byte reproducibility, extract the package, start it in an isolated home,
   and verify identity and memory survive same-source binary replacement.
-- Linux validates GoReleaser v2.15.0 and builds every package with `-tags=ubuntu`
+- Linux cross-builds the arm64 CLI, smoke-tests the Windows self-extractor,
+  validates GoReleaser v2.15.0 and builds every package with `-tags=ubuntu`
   and cgo disabled. There are no `ubuntu`-specific source files today; the tag is
   retained for the existing release variant, not treated as accelerator proof.
 - **Qualified** always requires both full tests and independent packaging.
@@ -232,7 +234,8 @@ nothing blocked the merges. The causes, all now fixed in the working tree:
 - **Windows tests** had a consensus test that added voters without tolerating a
   leadership change during the membership change.
 - The once-skipped vulnerability scan reported standard-library advisory
-  GO-2026-6859; `go.mod` now requires Go 1.27.4.
+  GO-2026-6859; the minimum was raised to Go 1.27.4 at that time. See
+  [go.mod](../go.mod) for the current requirement.
 - Five documentation links pointed at a heading that had been renamed. The
   link checker existed but was not a CI step; it is now part of **Shared
   quality checks**.
@@ -252,9 +255,10 @@ locally, including the Linux and macOS lint and a Linux test run through WSL.
 
 ## Reproduce locally
 
-Run every fast gate with `.\build\ci-local.ps1 -Wsl` (Windows) or
-`./build/ci-local.sh` (Linux/macOS). The individual checks, from the
-repository root:
+Run the [local pre-push checks](./development.md#pre-push-checks) with
+`.\build\ci-local.ps1 -Wsl` (Windows) or `./build/ci-local.sh` (Linux/macOS).
+The hosted matrix, fuzz jobs and PR dependency review are separate. Individual
+checks from the repository root include:
 
 ```sh
 go build ./...
@@ -304,7 +308,7 @@ aggregate jobs have no permissions. Only the trusted tag-publication job gets
 `contents: write`; release tokens are scoped to publish steps, never PR jobs or
 test/package jobs. Protect release tags and review workflow/pin changes.
 
-Published targets include Windows/Linux amd64 and macOS amd64/arm64. The macOS
+Published targets include Windows amd64, Linux amd64/arm64 and macOS amd64/arm64. The macOS
 packages are unsigned and are not notarized. Default/scheduled tests use fake
 engines and processes, not accelerator inference or live downloads. Native
 Windows vLLM is explicitly unsupported. GPU/NPU combinations, real model

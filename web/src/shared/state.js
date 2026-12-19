@@ -140,6 +140,8 @@ export const dashboardState = {
 };
 export const taskHistoryPage = {
   items: [],
+  pageIDs: new Set(),
+  failure: "",
   nextCursor: "",
   hasMore: false,
   loading: false,

@@ -5,11 +5,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 
 	"github.com/maistr0/maistr0/internal/closeutil"
 	"github.com/maistr0/maistr0/internal/memory"
+	"github.com/maistr0/maistr0/internal/syncinterval"
 )
 
 // Exchange is the record-type-agnostic slice of the cluster sync wire
@@ -57,8 +59,8 @@ type FetchOptions[R any] struct {
 
 // FetchPages pulls the peer's snapshot page by page until the peer stops
 // paginating. It enforces the shared pagination invariants: page cursors
-// require protocol version 2, a "more" page must carry a non-empty cursor
-// and watermarks, and 204 empty responses require protocol version 3.
+// require protocol version 2, cursors advance against a fixed upper watermark,
+// and 204 empty responses require protocol version 3.
 func (exchange Exchange) FetchPages[R any](
 	ctx context.Context,
 	client Client,
@@ -117,19 +119,47 @@ func (exchange Exchange) FetchPages[R any](
 		if more && len(responseWatermarks) == 0 {
 			return result, fmt.Errorf("%s omitted %s watermarks during pagination", exchange.remoteName(), exchange.kind())
 		}
+		if upper != nil && response.Header.Get(memory.SyncWatermarksHeader) != "" && !maps.Equal(upper, responseWatermarks) {
+			return result, fmt.Errorf("%s changed %s watermarks during pagination", exchange.remoteName(), exchange.kind())
+		}
+		if more {
+			if upper == nil {
+				upper = responseWatermarks
+			}
+			if !cursorAdvances(cursor, nextCursor, upper) {
+				return result, fmt.Errorf("%s returned a non-advancing or out-of-bounds %s page cursor", exchange.remoteName(), exchange.kind())
+			}
+		} else {
+			if opts.FinalWatermarks != nil {
+				responseWatermarks = opts.FinalWatermarks(page, responseWatermarks)
+			}
+			if upper != nil && !maps.Equal(upper, responseWatermarks) {
+				return result, fmt.Errorf("%s returned inconsistent final %s watermarks", exchange.remoteName(), exchange.kind())
+			}
+		}
 		result.Records = opts.Merge(result.Records, page)
 		result.Version = version
 		if !more {
-			if opts.FinalWatermarks != nil {
-				result.Watermarks = opts.FinalWatermarks(page, responseWatermarks)
-			} else {
-				result.Watermarks = responseWatermarks
-			}
+			result.Watermarks = responseWatermarks
 			return result, nil
 		}
 		cursor = nextCursor
-		upper = responseWatermarks
 	}
+}
+
+func cursorAdvances(previous, next, upper map[string]uint64) bool {
+	if syncinterval.WatermarksAdvanced(next, previous) {
+		return false
+	}
+	advanced := false
+	for origin, sequence := range next {
+		// The pager assigns synthetic positions to legacy records outside the stored watermarks.
+		if origin != "legacy" && sequence > upper[origin] {
+			return false
+		}
+		advanced = advanced || sequence > previous[origin]
+	}
+	return advanced
 }
 
 // DispatchBodies pushes pre-encoded wire bodies one request per body,

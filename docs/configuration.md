@@ -301,7 +301,9 @@ not protected by control-plane mutual TLS; enable it only where
 - `max_concurrent_tasks` defaults to `2` on a node; both the orchestrator and
   node enforce node capacity.
 - `sync_max_bytes` defaults to 64 MiB and may be configured from 1 byte through
-  256 MiB.
+  256 MiB. It also limits [paged task lists](./api.md#tasks-and-workflows),
+  which have a separate 64 MiB ceiling. Lower values can produce shorter
+  pages or HTTP 413 if one task and its response envelope cannot fit.
 - `sync_timeout_seconds` defaults to 600 seconds and may be configured from 1
   through 3600 seconds.
 - `log_level` accepts `debug`, `info`, `warn`, or `error` and defaults to

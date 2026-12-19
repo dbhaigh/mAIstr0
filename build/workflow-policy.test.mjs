@@ -38,6 +38,14 @@ test("workflow policy rejects error suppression and privileged PR execution", ()
   }
 });
 
+test("release builds keep Go platform metadata readable by the updater", () => {
+  for (const file of [".github/workflows/release.yml", ".goreleaser.yaml", "build/build.ps1", "build/build.sh"]) {
+    const text = fs.readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+    assert.doesNotMatch(text, /^\s*(?:&\s+)?upx(?:\s|:)|\bMAISTR0_REQUIRE_UPX=1\b/im,
+      `${file}: compress the archive, not the executable inspected by debug/buildinfo`);
+  }
+});
+
 test("local CI scripts pin the same tool versions as the CI workflow", () => {
   const ci = workflows.find(({ name }) => name === "ci.yml").text;
   const pins = [

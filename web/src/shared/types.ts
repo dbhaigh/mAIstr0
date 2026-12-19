@@ -493,6 +493,8 @@ export interface MemoryHistoryPageState<T> {
 }
 
 export interface TaskHistoryPageState<T> extends MemoryHistoryPageState<T> {
+  pageIDs: Set<TaskID>;
+  failure: "" | "refresh" | "more";
   initialized: boolean;
   filterKey: string;
 }

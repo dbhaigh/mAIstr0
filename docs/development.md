@@ -1,8 +1,7 @@
 # Development
 
 Use the repository root as the working directory. The required Go toolchain
-version is specified in [go.mod](../go.mod); the web tests use Node.js 22.
-Commands below are available in both PowerShell and bash.
+version is specified in [go.mod](../go.mod); hosted web tests use Node.js 22.
 
 ## Build and test
 
@@ -31,7 +30,7 @@ go test ./...
 node --test web/app_test.js
 ```
 
-### Restricted environments (no git access)
+### Restricted environments (no Git access)
 
 Some Windows configurations restrict the git binary for untrusted processes.
 Go then stamps VCS revision information into test-built binaries and fails with
@@ -60,14 +59,15 @@ This is additive: on unrestricted environments `-buildvcs=false` only skips VCS
 stamping for these test builds, so the Linux CI result is unchanged and no tests
 are skipped.
 
-Before pushing, run the same gates as hosted CI with one command. Hosted CI
-builds, lints, and tests on Linux and macOS as well as Windows, so a
-Windows-only run cannot see code behind Unix build tags or tests that assume
-Windows paths and permissions:
+### Pre-push checks
+
+Run the local checks before pushing. A Windows-only test run cannot exercise
+code behind Unix build tags or detect tests that assume Windows paths and
+permissions:
 
 ```powershell
 .\build\ci-local.ps1 -Wsl       # Windows; -Wsl adds a Linux build, vet, and test
-.\build\ci-local.ps1 -Wsl -WslGoPath '~/sdk/go1.27.4/bin'
+.\build\ci-local.ps1 -Wsl -WslGoPath '~/sdk/go1.27.5/bin'
 .\build\ci-local.ps1 -Offline   # skip the gates that need the network
 ```
 
@@ -84,7 +84,9 @@ checks formatting on LF copies, because a `core.autocrlf` checkout makes plain
 `gofmt -l` report every file. Generated files only need to be unchanged by
 regeneration; the scripts list any that still have to be committed. `-Wsl`
 needs a Linux Go, either on the WSL login `PATH` or named with `-WslGoPath`
-(see [Race tests in WSL](#race-tests-in-wsl)).
+(see [Race tests in WSL](#race-tests-in-wsl)). These scripts do not replace
+hosted fuzz smoke tests, PR dependency review, native platform jobs or
+[full qualification](./ci-quality-gates.md#full-qualification-and-release-acceptance).
 
 Check local Markdown links and heading fragments with:
 
@@ -96,7 +98,7 @@ The Go suite includes contract, integration, and deterministic simulated-engine
 tests. The race detector needs cgo and a working C compiler. CI also runs a
 short shuffled suite to expose order-dependent tests. See
 [Test health and determinism](./test-health.md) for the audited test seams and
-current package timings. Run the race detector with the helper scripts, which
+recorded package timings. Run the race detector with the helper scripts, which
 accept optional packages and `go test` flags (default `./...`):
 
 ```sh
@@ -120,14 +122,14 @@ go test ./internal/integration -run TestManagedShardProcessLifecycle -count=1 -v
 
 It uses fixture node HTTP/relay adapters, not a real tensor protocol or an
 authentication test. llama.cpp lifecycle runs on Windows and Linux; managed
-vLLM lifecycle runs only on Linux (no native Windows support). CI separately
-builds these binaries and the S3 supervisor fake because Go's `./...` excludes
-`testdata` packages. Hardware compatibility and throughput require the
+vLLM lifecycle runs only on Linux (no native Windows support). The full tests
+build the fake binaries explicitly because Go's `./...` excludes `testdata`
+packages. Hardware compatibility and throughput require the
 [real-machine checklist](./hardware-validation.md).
 
 ### Native Windows race tests
 
-Native Windows race tests pass with Go 1.27.4 and MSYS2 MinGW-w64 GCC. The
+Native Windows race tests passed with Go 1.27.5 and MSYS2 MinGW-w64 GCC. The
 common failure is not a missing compiler but DLL shadowing: GCC's `cc1.exe`
 loads runtime DLLs (`libgcc_s_seh-1.dll`, `libgmp-10.dll`,
 `libwinpthread-1.dll`, `zlib1.dll`, `libzstd.dll`, …) through `PATH`. If another
@@ -155,12 +157,13 @@ environment flake from a race finding.
 
 For a user-local WSL installation, run the Linux toolchain rather than the
 Windows executable inherited through `PATH`. A checksum-verified Go under the
-WSL user's home directory (for example `~/sdk/go1.27.4`) needs no system
-packages; any Go new enough to download the toolchain named in
-[go.mod](../go.mod) also works. From the repository root in PowerShell:
+WSL user's home directory (for example `~/sdk/go1.27.5`) needs no system-wide
+Go installation. The race detector still needs a Linux C compiler. Any Go new
+enough to download the toolchain named in [go.mod](../go.mod) also works.
+From the repository root in PowerShell:
 
 ```powershell
-wsl.exe -d Ubuntu --cd "$((Get-Location).Path)" -- bash -lc 'PATH=$HOME/sdk/go1.27.4/bin:$PATH go test -race ./...'
+wsl.exe -d Ubuntu --cd "$((Get-Location).Path)" -- bash -lc 'PATH=$HOME/sdk/go1.27.5/bin:$PATH go test -race ./...'
 ```
 
 Substitute your installation path or add it to the WSL login `PATH`.
@@ -175,6 +178,7 @@ it executable, two node-control tests used Windows-only absolute paths, and
 the upgrade/rejoin integration test built into a redirected home directory
 that could not be cleaned up. They are fixed, and the hosted CI result remains
 the Linux release gate.
+
 ## Background work and performance feedback
 
 The orchestrator and node own background work through `internal/background.Group`.
@@ -281,13 +285,18 @@ The local cross-build scripts are available for both shells:
 ```
 
 ```sh
-./build/build.sh
+bash build/build.sh
 ```
 
 The scripts produce Windows amd64, Linux amd64/arm64, and Ubuntu amd64
-binaries under `dist/`. UPX compression is applied when UPX is installed;
-release CI requires it. Build macOS packages on macOS with Xcode command line
-tools:
+binaries and checked `.peer.json` metadata under `dist/`. Only the archives
+are compressed. UPX makes the Go platform metadata unreadable to the bundle
+generator and updater. Unset `MAISTR0_REQUIRE_UPX` in older build jobs; the
+scripts reject an explicit `1` before building.
+
+On Windows, use `.\build\build.ps1 -WindowsBinary maistr0-update.exe` to avoid
+overwriting a running `maistr0.exe`. Build macOS packages on macOS with Xcode
+command line tools:
 
 ```sh
 bash build/build-macos.sh
@@ -295,17 +304,34 @@ bash build/build-macos.sh
 
 This builds native cgo-enabled arm64 and amd64 binaries, peer-update metadata,
 a menu-bar `.app` ZIP, and a CLI `.tar.gz` with the LaunchAgent installer under
-`dist/macos/<tag>/`. The packages are unsigned and not notarized. Tagged releases use
-[GoReleaser](../.goreleaser.yaml) and the
-[release workflow](../.github/workflows/release.yml) to publish platform
-archives and SHA-256 checksums. Release CI strips and UPX-compresses Linux and
-Windows executables; Windows also gets a self-extracting `.exe` package. Darwin
-arm64/amd64 packages remain native cgo builds on macOS so they retain the
-menu-bar backend. Before a release, update
-`internal/version/version.go` and its version test, move the completed
-`Unreleased` changelog entries to a dated release section, run the required
-checks and cross-build script, then push a matching `v<version>` tag. The
-GoReleaser workflow embeds the tag version in published artifacts.
+`dist/macos/<tag>/`. The packages are unsigned and not notarized.
+
+### Rapid iteration releases
+
+The current rapid iteration is `0.1.1.28`. The base `0.1.1` is a three-part
+SemVer release; the optional fourth numeric component is not SemVer. Increment
+it for the next iteration. A patch increments the third component and drops
+the iteration; a minor release increments the second and resets the patch.
+Peer manifests compare components numerically, treating a missing iteration
+as zero.
+
+1. Update [the source version](../internal/version/version.go), its tests,
+   the README and this guide. Move completed `Unreleased` entries to a dated
+   [changelog](../changelog.md) section.
+2. Run the [pre-push checks](#pre-push-checks), full tests, race checks and
+   cross-build. Verify `--version` and the generated peer manifests.
+3. Push the reviewed commit and a matching `v<version>` tag. The
+   [release workflow](../.github/workflows/release.yml) requires fast CI,
+   full qualification and a matching source version. It uses the repository
+   scripts and GitHub CLI for four-component tags, and
+   [GoReleaser](../.goreleaser.yaml) for three-component tags. Both paths use
+   native macOS builds. An iteration tag publishes a normal release, not a
+   prerelease.
+4. Verify the published archives and Windows self-extractor against
+   `checksums.txt` and the macOS packages against `checksums-darwin.txt`.
+   The separate [central update payload](./configuration.md#central-orchestrator-led-executable-updates)
+   contains an **unsigned** catalog. It requires offline signing before
+   deployment to a private update service.
 
 ## Optional user services
 
@@ -322,35 +348,6 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.maistr0.agent.plist
 ```
 
 ## CI
-
-### Rapid iteration releases
-
-The base source release number is `0.1.1`, a three-component SemVer patch
-release; the current rapid-iteration build is `0.1.1.27`. Patch releases
-increment the third component; minor releases increment the second component
-and reset the patch and optional iteration components. For explicitly
-requested rapid iterations, append/increment a fourth numeric component
-(`0.1.1.1`, ..., `0.1.1.27`). The optional four-component convention is not
-SemVer. Peer manifests accept both three and four components and compare
-components numerically, with an omitted fourth component treated as zero.
-
-The release workflow detects four-component tags and uses the repository
-build scripts plus GitHub CLI packaging; ordinary three-component tags
-continue through GoReleaser. The tag must match the source version.
-Do not publish a tag for a different source version.
-
-On Windows, build without interrupting a running installed executable:
-
-```powershell
-.\build\build.ps1 -WindowsBinary maistr0-update.exe
-```
-
-Otherwise run the build script with its default output name. The Windows/Linux
-build scripts generate checked `.peer.json` metadata for Windows, Linux, and
-Ubuntu outputs. The macOS build script separately builds Darwin arm64/amd64
-and their metadata on a Mac. Cross-platform peer publishers therefore do not
-depend on manually created manifests. Binaries and metadata remain ignored
-build products.
 
 GitHub Actions checks contract drift, tests on Ubuntu, Windows, and macOS,
 runs race tests on Linux, runs `go vet` and `govulncheck`, builds the

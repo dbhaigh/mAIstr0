@@ -98,7 +98,7 @@ conversion. See [migration](./pairing-and-security.md#default-ephemeral-identity
   Invalid selections fail before teardown. Runtime or placement failures
   remain visible on the saved group; inspect the error and use Start to retry.
   The existing pairing/current-authority fence and operation exclusion apply
-  on both the coordinator and worker-dashboard forwarding route. reference
+  on both the coordinator and worker-dashboard forwarding route.
 
 ## Discovery authentication status
 
@@ -245,6 +245,11 @@ The existing SSE compression behavior is unchanged.
 - `POST /api/tasks` submits a description or an explicit subtask/dependency
   plan.
 - `GET /api/tasks` and `GET /api/tasks/{id}` list and inspect work.
+  For task-list requests with `page_size` or `cursor`, the response including
+  its cursor is capped at the smaller of `sync_max_bytes` and 64 MiB.
+  A page may contain fewer tasks than requested. Follow `next_cursor` while
+  `has_more` is true; keep `q` and `status` unchanged. A single task that
+  cannot fit with its envelope returns HTTP 413.
 - `GET /api/tasks/{id}/dependencies` returns the workflow graph.
 - `POST /api/tasks/{id}/cancel` cancels work.
 - `POST /api/tasks/{id}/approve` resumes a task waiting for human approval.
@@ -506,30 +511,31 @@ mismatched heads; stop and start the group to restore the intended model.
 
 ### Explicit shard chat request
 
-To explicitly select the group instead of using automatic task planning,
-   send an OpenAI-compatible request to the orchestrator's
-   `POST /v1/chat/completions` with the exact model name shown on its card.
-   For example, save this as `shard-chat.json`, replacing `model` with your
-   ready group's model:
+To bypass automatic task planning, send an OpenAI-compatible request to the
+orchestrator's `POST /v1/chat/completions` with the exact model name shown on
+the ready group's card. For example, save this as `shard-chat.json`, replacing
+`model` with the group's model:
 
-   ```json
-   {
-     "model": "Llama-3.2-3B-Instruct-Q4_K_M",
-     "messages": [
-       {"role": "user", "content": "<your prompt>"}
-     ],
-     "stream": false
-   }
-   ```
+```json
+{
+  "model": "Llama-3.2-3B-Instruct-Q4_K_M",
+  "messages": [
+    {"role": "user", "content": "<your prompt>"}
+  ],
+  "stream": false
+}
+```
 
-   ```powershell
-   curl.exe --fail-with-body `
-     -H "Content-Type: application/json" `
-     --data-binary "@shard-chat.json" `
-     "http://127.0.0.1:7450/v1/chat/completions"
-   ```
+```powershell
+curl.exe --fail-with-body `
+  -H "Content-Type: application/json" `
+  --data-binary "@shard-chat.json" `
+  "http://127.0.0.1:7450/v1/chat/completions"
+```
 
-The equivalent API calls use an empty request body:
+### Shard group lifecycle
+
+Stop, start and restart requests use an empty body:
 
 ```powershell
 curl.exe --fail-with-body -X POST "http://127.0.0.1:7450/api/shards/GROUP_ID/stop"

@@ -27,6 +27,11 @@ redundant DOM updates. This does not omit sections from a changing network
 frame: full snapshots remain necessary for compatibility with the current
 client and any existing event consumers.
 
+The orchestrator snapshot contains only the 50 most recent tasks. Absence
+from that window does not signal deletion. The [Tasks panel](./dashboard.md#task-history-and-memory)
+retains explicitly loaded rows and the server's continuation cursor when a
+new snapshot arrives.
+
 ## Snapshot benchmark
 
 `BenchmarkBuildSnapshot` measures JSON serialization for a synthetic fixture

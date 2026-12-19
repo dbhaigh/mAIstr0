@@ -85,9 +85,10 @@ correlated router diagnostics, and their deliberate scope limits.
   documented in the [API reference](./api.md).
 - **Interactive harness:** registered backends expose typed tools and explicit
   capability declarations; session ownership remains fixed for each session.
-- **Memory sync:** nodes exchange memory and task history using bounded,
-  watermark-based transfers with compatibility fallbacks. See
-  [Memory synchronization](./memory-sync.md).
+- **Memory sync:** the memory and task-history transports share a
+  [paged exchange](../internal/memorysync/exchange.go) that checks cursor
+  progress and snapshot bounds. The transports retain their own record
+  formats and merge rules. See [memory synchronization](./memory-sync.md).
 
 Pi is the default interactive backend. Its coordinator model is selected from
 healthy nodes in the local cluster; no Pi CLI, API key, or cloud inference

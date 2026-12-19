@@ -7,6 +7,10 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
+if ($env:MAISTR0_REQUIRE_UPX -eq "1") {
+	throw "Unset MAISTR0_REQUIRE_UPX: packing executables hides the Go platform metadata required for updates."
+}
+
 $versionSource = Get-Content "internal/version/version.go" -Raw
 if ($versionSource -notmatch 'var Value = "([^"]+)"') {
 	throw "Could not read release version from internal/version/version.go"
@@ -50,16 +54,6 @@ try {
 	foreach ($name in $savedEnvironment.Keys) {
 		[Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name], "Process")
 	}
-}
-if (Get-Command upx -ErrorAction SilentlyContinue) {
-	& upx --best --lzma `
-		"dist\windows-amd64\$WindowsBinary" `
-		"dist\linux-amd64\maistr0" `
-		"dist\linux-arm64\maistr0" `
-		"dist\linux-ubuntu-amd64\maistr0"
-	if ($LASTEXITCODE -ne 0) { throw "UPX compression failed" }
-} elseif ($env:MAISTR0_REQUIRE_UPX -eq "1") {
-	throw "UPX is required for this release build but was not found in PATH"
 }
 go run .\cmd\updatebundle -root .\dist -version $version -windows-binary $WindowsBinary
 if ($LASTEXITCODE -ne 0) { throw "peer bundle metadata generation failed" }

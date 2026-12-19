@@ -157,16 +157,19 @@ downloaded. Windows exercises crash/restart recovery; Linux requests
 cooperative shutdown. The replacement is the same-source second build, **not an
 old-version upgrade migration**.
 
-Release tags must equal the source version, and both numeric-iteration and
-SemVer publication depend on reusable fast CI plus full qualification: contracts/bundle drift, ordinary
+Release tags must be `v` followed by the source version. Both numeric-iteration
+and SemVer publication depend on reusable fast CI plus full qualification:
+contracts/bundle drift, ordinary
 and Linux race tests, vet, vulnerability scan, lint, dashboard tests, fake-process
-builds, release configuration and native package acceptance. Archives include
-security/changelog and machine-readable documentation. CI uploads acceptance
+builds, release configuration and native package acceptance. CLI archives include
+the security policy, changelog and machine-readable documentation. CI uploads acceptance
 manifests. Local checks are not remote CI or publisher-signature verification;
 checksums prove consistency, not a trusted publisher.
 See [the current CI gate split and regression policy](./ci-quality-gates.md).
 
-Published application targets include Windows/Linux amd64 and macOS amd64/arm64.
+Published application targets include Windows amd64, Linux amd64/arm64 and
+macOS amd64/arm64. See [release builds](./development.md#release-builds)
+for the archive formats, checksums and separate central update payload.
 Linux/Ubuntu package names do not imply a separately qualified inference
 backend. macOS packages are unsigned and not notarized; upstream accelerator
 support is not a hardware qualification claim. Native Windows vLLM remains

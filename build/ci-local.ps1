@@ -8,7 +8,7 @@
 # Usage:
 #   .\build\ci-local.ps1            # every gate that can run on Windows
 #   .\build\ci-local.ps1 -Wsl       # also build, vet, and test on Linux in WSL
-#   .\build\ci-local.ps1 -Wsl -WslGoPath '~/sdk/go1.27.4/bin'
+#   .\build\ci-local.ps1 -Wsl -WslGoPath '~/sdk/go1.27.5/bin'
 #   .\build\ci-local.ps1 -Offline   # skip gates that need the network
 param(
 	[switch]$Wsl,

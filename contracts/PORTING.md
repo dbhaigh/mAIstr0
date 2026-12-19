@@ -266,7 +266,7 @@ requires a trusted private interface or the explicit insecure override.
 
 Do not change bbolt bucket names/keys when porting this behavior; the fixture
 generator is a wire-format reference, not a database migration. See
-[network security](../README.md#distributed-shard-network-security) and the
+[network security](../docs/engines.md#distributed-shard-network-security) and the
 [troubleshooting guide](../docs/sharding-troubleshooting.md).
 
 ## Wire-format conventions
@@ -306,7 +306,11 @@ generator is a wire-format reference, not a database migration. See
 - Node agents serve read-only `GET /api/cluster/health` and `GET /api/shards`
   by proxying them, unchanged, to the joined orchestrator; they return `503`
   before a node has joined. Node `GET /api/tasks` forwards its query string, so
-  pagination parameters behave as they do on the orchestrator.
+  pagination parameters behave as they do on the orchestrator. For a
+  [paged task list](../docs/api.md#tasks-and-workflows), `page_size` is an
+  upper bound. Follow `next_cursor` while `has_more` is true even for a short
+  page. Keep `q` and `status` unchanged. The complete JSON page must fit
+  within both `sync_max_bytes` and 64 MiB.
 - Nodes that omit engine status remain compatible with older clients. Once a
   node reports engines, scheduling should use each engine's readiness and
   advertised protocol capabilities.
@@ -352,6 +356,12 @@ generator is a wire-format reference, not a database migration. See
   memory snapshot. Protocol v1/v2 peers continue to receive JSON, v2 paging
   remains supported, and unsupported or ahead watermarks retain full-snapshot
   fallback.
+- For paged memory and task-history pulls, keep the snapshot upper watermark
+  fixed through the final page. Each continuation must advance at least one
+  origin without losing earlier progress. Only synthetic `legacy` positions
+  may exceed the stored bound. Reject an invalid transfer before importing
+  records or updating peer watermarks. These per-origin cursors are distinct
+  from the opaque cursor used by dashboard history lists.
 - The node's internal queued-task count is not a wire field. Do not add it to
   `NodeStatus` payloads when porting the implementation.
 - Methodless routes and subtree patterns in the OpenAPI route manifest reflect

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -157,6 +158,66 @@ func TestFetchPagination(t *testing.T) {
 	}
 }
 
+func TestFetchRejectsInconsistentContinuation(t *testing.T) {
+	upper := map[string]uint64{"a": 3, "b": 2}
+	changed := map[string]uint64{"a": 4, "b": 2}
+	cursor := map[string]uint64{"a": 2}
+	for _, tc := range []struct {
+		name   string
+		next   map[string]uint64
+		header map[string]uint64
+		body   map[string]uint64
+	}{
+		{"repeated", cursor, upper, nil},
+		{"regression with progress", map[string]uint64{"a": 1, "b": 1}, upper, nil},
+		{"lost origin", map[string]uint64{"b": 1}, upper, nil},
+		{"beyond upper", map[string]uint64{"a": 4}, upper, nil},
+		{"changed upper", map[string]uint64{"a": 3}, changed, nil},
+		{"changed final header", nil, changed, upper},
+		{"changed final body", nil, upper, changed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := sampleSnapshot(1)
+			page.Watermarks = tc.body
+			client := &fakeClient{responses: []*http.Response{
+				snapshotResponse(t, sampleSnapshot(1), memory.SyncPageProtocolVersion, cursor, upper),
+				snapshotResponse(t, page, memory.SyncPageProtocolVersion, tc.next, tc.header),
+				snapshotResponse(t, sampleSnapshot(1), memory.SyncPageProtocolVersion, nil, upper),
+			}}
+			transfer := Transfer{MaxBytes: 1 << 20, RemoteName: "peer"}
+			got, charged, status, err := transfer.Fetch(t.Context(), client, "https://peer.example/sync", nil)
+			if err == nil || !strings.Contains(err.Error(), "peer") || !strings.Contains(err.Error(), "memory snapshot") {
+				t.Fatalf("expected attributed protocol error, got %v", err)
+			}
+			if len(client.requests) != 2 || RecordCount(got) != 0 || got.Watermarks != nil {
+				t.Fatalf("invalid transfer: requests=%d records=%d watermarks=%v", len(client.requests), RecordCount(got), got.Watermarks)
+			}
+			if status != http.StatusOK || charged == 0 {
+				t.Fatalf("lost response accounting: status=%d bytes=%d", status, charged)
+			}
+		})
+	}
+}
+
+func TestFetchProgressAcrossOriginsWithFinalBodyWatermarks(t *testing.T) {
+	upper := map[string]uint64{"a": 2, "b": 3}
+	last := sampleSnapshot(1)
+	last.Watermarks = upper
+	last.SyncVersion = memory.SyncPageProtocolVersion
+	final := snapshotResponse(t, last, memory.SyncPageProtocolVersion, nil, nil)
+	final.Header.Del(memory.SyncVersionHeader)
+	client := &fakeClient{responses: []*http.Response{
+		snapshotResponse(t, sampleSnapshot(1), memory.SyncPageProtocolVersion, map[string]uint64{"a": 2}, upper),
+		snapshotResponse(t, sampleSnapshot(1), memory.SyncPageProtocolVersion, map[string]uint64{"a": 2, "b": 1, "legacy": 1}, upper),
+		final,
+	}}
+	transfer := Transfer{MaxBytes: 1 << 20}
+	got, _, _, err := transfer.Fetch(t.Context(), client, "https://peer.example/sync", map[string]uint64{"a": 9})
+	if err != nil || !maps.Equal(got.Watermarks, upper) || len(got.Experiences) != 3 || got.SyncVersion != memory.SyncPageProtocolVersion {
+		t.Fatalf("valid full snapshot fallback: count=%d upper=%v version=%d err=%v", len(got.Experiences), got.Watermarks, got.SyncVersion, err)
+	}
+}
+
 func TestFetchPaginationWithoutVersionIsRejected(t *testing.T) {
 	snapshot := sampleSnapshot(1)
 	client := &fakeClient{responses: []*http.Response{
@@ -195,8 +256,30 @@ func TestFetchNoContentEmptySync(t *testing.T) {
 	if status != http.StatusNoContent || bodyBytes != 0 {
 		t.Fatalf("status=%d bytes=%d", status, bodyBytes)
 	}
-	if RecordCount(got) != 0 {
-		t.Fatalf("expected empty snapshot, got %+v", got)
+	checkEmptyFetchArrays(t, got)
+}
+
+func TestFetchEmptyPageEncodesArrays(t *testing.T) {
+	client := &fakeClient{responses: []*http.Response{
+		snapshotResponse(t, memory.Snapshot{}, memory.SyncProtocolVersion, nil, nil),
+	}}
+	got, bodyBytes, status, err := (Transfer{MaxBytes: 1 << 20}).Fetch(t.Context(), client, "https://peer.example/memory/sync", nil)
+	if err != nil || status != http.StatusOK || bodyBytes == 0 {
+		t.Fatalf("status=%d bytes=%d err=%v", status, bodyBytes, err)
+	}
+	checkEmptyFetchArrays(t, got)
+}
+
+func checkEmptyFetchArrays(t *testing.T, got memory.Snapshot) {
+	t.Helper()
+	body, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"experiences", "facts", "performances", "dialogues"} {
+		if !bytes.Contains(body, []byte(`"`+field+`":[]`)) {
+			t.Errorf("expected an empty array for %s", field)
+		}
 	}
 }
 

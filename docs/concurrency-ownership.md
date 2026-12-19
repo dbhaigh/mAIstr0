@@ -303,6 +303,8 @@ Evidence: [signal integration test](../cmd/maistr0/signal_shutdown_test.go).
   Persistence formats, transaction ordering, and watermark recovery are unchanged.
 - Preserve task-manager lock order: `persistGate` then task `persistMu` then
   `Manager.mu`; release manager state before waiting for a task lock.
+  Recent-history readers hold `Manager.mu` continuously from cache validation
+  (read lock) or rebuild (write lock) through cloning the selected tasks.
   Engine scans take `engineScanMu` before `enginesMu`; engine calls do not
   run under `enginesMu`. Inventory refresh follows `refreshMu` then `modelMu`;
   runtime model selection now belongs to that inventory owner, not agent state.

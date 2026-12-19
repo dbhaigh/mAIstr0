@@ -5,7 +5,7 @@ across trusted LAN machines. It includes a web dashboard, worker nodes,
 interactive agents, and synchronized cluster memory; a cloud service is not
 required.
 
-Current version: **0.1.1.27**. See the [changelog](./changelog.md#01127-2026-12-07)
+Current version: **0.1.1.28**. See the [changelog](./changelog.md#01128-2026-12-19)
 and the [documentation index](./docs/README.md).
 
 Task workflows select models from local-addressed engines or managed local
@@ -16,29 +16,34 @@ by this task policy. See [model engine configuration](./docs/configuration.md#mo
 
 ## Quick start
 
-Download and extract the matching archive from
+Download the package for your platform from
 [GitHub Releases](https://github.com/dbhaigh/mAIstr0/releases).
-Linux releases include amd64 and arm64 archives. Windows amd64 releases include
-a ZIP and a self-extracting `.exe` package. macOS releases include Apple
-Silicon and Intel builds, a menu-bar app ZIP, and a command-line archive. The
-app is currently unsigned and unnotarized; Gatekeeper may block the first
+Linux builds support amd64 and arm64, with an additional Ubuntu amd64 archive
+for rapid iterations. Windows amd64 has a ZIP and a self-extracting `.exe`.
+macOS has a menu-bar app ZIP and a command-line archive for each of Apple
+Silicon and Intel. Verify the download against `checksums.txt` (Windows and
+Linux) or `checksums-darwin.txt` (macOS) before extracting it. The macOS
+app is unsigned and unnotarized; Gatekeeper may block the first
 launch. Only approve the app if you trust the download. See the
 [macOS installation guide](./docs/node-service-controller.md#macos-launchagent)
 for first-launch approval and the optional background service.
 
-On the first machine, start automatic election. If no active orchestrator is
+From the extracted command-line package, check the version and start automatic
+election. If no active orchestrator is
 visible on the LAN, this instance becomes the orchestrator and starts its
 local worker; otherwise it joins the visible orchestrator as a node.
 
 PowerShell:
 
 ```powershell
+.\maistr0.exe --version
 .\maistr0.exe --role auto
 ```
 
 bash:
 
 ```sh
+./maistr0 --version
 ./maistr0 --role auto
 ```
 
@@ -125,8 +130,9 @@ service to manage stopped nodes from the dashboard; see
   binary. Automatic peer polling is removed; manual peer upgrades remain
   separately opt-in and grant the selected paired publisher code-execution
   authority. See [update configuration](./docs/configuration.md#central-orchestrator-led-executable-updates).
-- Shard data planes have separate trust requirements; follow the network
-  guidance before enabling distributed engines.
+- Shard data planes have separate trust requirements; follow the
+  [network guidance](./docs/engines.md#distributed-shard-network-security)
+  before enabling distributed engines.
 
 See [pairing and security](./docs/pairing-and-security.md) before enrolling
 nodes. Its

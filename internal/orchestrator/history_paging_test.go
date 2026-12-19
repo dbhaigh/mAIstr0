@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -44,6 +45,12 @@ func TestTaskHistoryCursorPagesAndLegacyShape(t *testing.T) {
 		t.Fatalf("unexpected first task page: %+v", firstPage)
 	}
 
+	mismatch := httptest.NewRecorder()
+	srv.Mux().ServeHTTP(mismatch, httptest.NewRequest(http.MethodGet, "/api/tasks?q=other&cursor="+url.QueryEscape(firstPage.NextCursor), nil))
+	if mismatch.Code != http.StatusBadRequest {
+		t.Fatalf("filter-mismatched task cursor returned %d, want 400", mismatch.Code)
+	}
+
 	last := httptest.NewRecorder()
 	path := "/api/tasks?page_size=2&cursor=" + url.QueryEscape(firstPage.NextCursor)
 	srv.Mux().ServeHTTP(last, httptest.NewRequest(http.MethodGet, path, nil))
@@ -77,6 +84,63 @@ func TestTaskHistoryCursorPagesAndLegacyShape(t *testing.T) {
 	srv.Mux().ServeHTTP(invalid, httptest.NewRequest(http.MethodGet, "/api/tasks?page_size=0", nil))
 	if invalid.Code != http.StatusBadRequest {
 		t.Fatalf("invalid page_size returned %d, want 400", invalid.Code)
+	}
+}
+
+func TestTaskHistoryPagesHonorConfiguredResponseLimit(t *testing.T) {
+	srv := newTestServer(t)
+	for range 3 {
+		if _, err := srv.tasks.CreateChecked(strings.Repeat("x", 3000), []scheduler.Assignment{{
+			Subtask: scheduler.Subtask{ID: "work"}, NodeID: "node-a", Model: "model-a",
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var want []string
+	for _, task := range srv.tasks.Recent(3) {
+		want = append(want, task.ID)
+	}
+	mux := srv.Mux()
+	fetch := func(cursor string) *httptest.ResponseRecorder {
+		path := "/api/tasks?page_size=3"
+		if cursor != "" {
+			path += "&cursor=" + url.QueryEscape(cursor)
+		}
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		return response
+	}
+	for _, limit := range []int64{8192, 4096} {
+		srv.syncMaxBytes = limit
+		var got []string
+		cursor := ""
+		for range len(want) {
+			response := fetch(cursor)
+			if response.Code != http.StatusOK || int64(response.Body.Len()) > limit {
+				t.Fatalf("limit=%d: status=%d bytes=%d", limit, response.Code, response.Body.Len())
+			}
+			var page historyPageResponse[taskmgr.Task]
+			if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
+				t.Fatal(err)
+			}
+			for _, task := range page.Items {
+				got = append(got, task.ID)
+			}
+			if page.HasMore != (page.NextCursor != "") {
+				t.Fatal("task page cursor disagrees with has_more")
+			}
+			cursor = page.NextCursor
+			if !page.HasMore {
+				break
+			}
+		}
+		if cursor != "" || !slices.Equal(got, want) {
+			t.Fatalf("limit=%d: got %v, want %v and no remaining cursor", limit, got, want)
+		}
+	}
+	srv.syncMaxBytes = 1024
+	if got := fetch("").Code; got != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized task returned %d, want 413", got)
 	}
 }
 

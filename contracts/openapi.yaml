@@ -1278,7 +1278,7 @@ paths:
                     items: {$ref: "#/components/schemas/Task"}
                   - $ref: "#/components/schemas/TaskHistoryPage"
         "400": {description: Invalid page size or cursor}
-        "413": {description: One task exceeds the 64 MiB page response limit}
+        "413": {description: One task and its envelope exceed the configured response limit (at most 64 MiB)}
         "204": {description: No task changes for a protocol v3 sync request}
     post:
       requestBody:

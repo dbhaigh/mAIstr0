@@ -5,28 +5,50 @@ import { experiencesList, factForm, factKey, factValue, factsList, learningSumma
 
 // --- Persistent memory & learning ---
 
+let memoryGeneration = 0;
+const memorySections = {
+  insights: { container: learningSummary, label: "learning insights", count: 1, render: renderLearning },
+  facts: { container: factsList, label: "remembered facts", count: 2, render: renderFacts },
+  experiences: { container: experiencesList, label: "experiences", count: 3, render: renderExperiences },
+  dialogues: { container: transcriptsList, label: "stored conversations", count: 2, render: renderTranscripts },
+};
+
 export async function refreshMemory() {
-  dashboardDOM.renderSkeleton(factsList, 2);
-  dashboardDOM.renderSkeleton(experiencesList, 3);
-  dashboardDOM.renderSkeleton(transcriptsList, 2);
-  try {
-    const query = memorySearch?.value.trim() || "";
-    const experienceURL = query
-      ? `/api/memory/experiences?q=${encodeURIComponent(query)}`
-      : "/api/memory/experiences";
-    const [insights, facts, experiences, dialogues] = await Promise.all([
-      fetchJSON("/api/memory/insights"),
-      fetchMemoryHistoryPage("facts", "/api/memory/facts", true),
-      fetchMemoryHistoryPage("experiences", experienceURL, true),
-      fetchMemoryHistoryPage("dialogues", "/api/memory/dialogues", true),
-    ]);
-    renderLearning(insights);
-    renderFacts(facts, memoryHistoryPages.facts.hasMore, memoryHistoryPages.facts.loading);
-    renderExperiences(experiences, memoryHistoryPages.experiences.hasMore, memoryHistoryPages.experiences.loading);
-    renderTranscripts(dialogues, memoryHistoryPages.dialogues.hasMore, memoryHistoryPages.dialogues.loading);
-  } catch (err) {
-    console.error("memory refresh failed", err);
+  memoryGeneration++;
+  await Promise.all(Object.keys(memorySections).map((name) => loadMemorySection(name)));
+}
+
+async function loadMemorySection(name, more = false) {
+  const generation = memoryGeneration;
+  const { container, label, count, render } = memorySections[name];
+  if (!container) return;
+  const state = memoryHistoryPages[name];
+  const query = name === "experiences" && memorySearch?.value.trim();
+  const url = `/api/memory/${name}` + (query ? `?q=${encodeURIComponent(query)}` : "");
+  if (more && state.url !== url) more = false;
+  if (more) {
+    if (state.loading || !state.hasMore || !state.nextCursor) return;
+    container.querySelector(".history-error")?.remove();
+    container.setAttribute("aria-busy", "true");
+    appendMemoryLoadMore(container, name, true, true);
+  } else {
+    dashboardDOM.renderSkeleton(container, count);
   }
+
+  let result;
+  try {
+    result = state ? await fetchMemoryHistoryPage(name, url, !more) : await fetchJSON(url);
+  } catch {
+    if (generation !== memoryGeneration) return;
+    console.error("Memory request failed", name);
+    if (more) container.querySelector(".history-load-more")?.remove();
+    else container.replaceChildren();
+    dashboardDOM.appendLoadError(container, label, () => loadMemorySection(name, more));
+    return;
+  } finally {
+    if (generation === memoryGeneration) container.setAttribute("aria-busy", "false");
+  }
+  if (generation === memoryGeneration) render(result, state?.hasMore);
 }
 
 async function fetchMemoryHistoryPage(name, baseURL, reset = false) {
@@ -53,7 +75,10 @@ async function fetchMemoryHistoryPage(name, baseURL, reset = false) {
       ? { items: response, next_cursor: "", has_more: false }
       : response;
     if (generation !== state.generation) return state.items;
-    const items = Array.isArray(page?.items) ? page.items : [];
+    if (!Array.isArray(page?.items) || (page.has_more && !page.next_cursor)) {
+      throw new Error(`invalid ${name} history page`);
+    }
+    const items = page.items;
     if (reset) {
       state.items = items;
     } else {
@@ -70,19 +95,6 @@ async function fetchMemoryHistoryPage(name, baseURL, reset = false) {
   }
 }
 
-async function loadMoreMemoryHistory(name) {
-  const state = memoryHistoryPages[name];
-  if (!state || state.loading || !state.hasMore || !state.nextCursor) return;
-  try {
-    await fetchMemoryHistoryPage(name, state.url);
-  } catch (err) {
-    console.error(`loading more ${name} failed`, err);
-  }
-  if (name === "facts") renderFacts(state.items, state.hasMore, state.loading);
-  if (name === "experiences") renderExperiences(state.items, state.hasMore, state.loading);
-  if (name === "dialogues") renderTranscripts(state.items, state.hasMore, state.loading);
-}
-
 function appendMemoryLoadMore(container, name, hasMore, loading) {
   if (!container || !hasMore) return;
   container.querySelector(".history-load-more")?.remove();
@@ -91,7 +103,7 @@ function appendMemoryLoadMore(container, name, hasMore, loading) {
   button.type = "button";
   button.textContent = loading ? "Loading…" : "Load more";
   button.disabled = loading;
-  button.addEventListener("click", () => loadMoreMemoryHistory(name));
+  button.addEventListener("click", () => loadMemorySection(name, true));
   container.appendChild(button);
 }
 

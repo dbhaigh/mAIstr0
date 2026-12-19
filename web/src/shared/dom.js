@@ -98,6 +98,7 @@ export const dashboardDOM = ((root) => {
       top.setAttribute("aria-hidden", "true");
       bottom.setAttribute("aria-hidden", "true");
       container.replaceChildren(top, content, bottom);
+      container.setAttribute("aria-busy", "false");
       container.classList.add("virtual-list-container");
       state = { top, content, bottom, items: [], options, frame: 0, heights: new Map(), observer: null };
       state.onScroll = () => {
@@ -105,6 +106,7 @@ export const dashboardDOM = ((root) => {
         const raf = root.requestAnimationFrame || ((callback) => root.setTimeout(callback, 16));
         state.frame = raf(() => {
           state.frame = 0;
+          if (virtualState.get(container) !== state) return;
           renderVirtualList(container, state.items, state.options);
         });
       };
@@ -127,7 +129,6 @@ export const dashboardDOM = ((root) => {
       virtualState.set(container, state);
     }
 
-    container.setAttribute("aria-busy", "false");
     state.items = items;
     state.options = options;
     const keyOf = options.keyOf || ((item, index) => item.id ?? index);
@@ -199,6 +200,21 @@ export const dashboardDOM = ((root) => {
     renderVirtualList(container, state.items, state.options);
   }
 
+  function appendLoadError(container, label, retry) {
+    const message = document.createElement("div");
+    message.className = "history-error";
+    message.setAttribute("role", "alert");
+    message.textContent = `Unable to load ${label}. `;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "icon-button";
+    button.textContent = "Retry";
+    button.setAttribute("aria-label", `Retry loading ${label}`);
+    button.addEventListener("click", retry);
+    message.appendChild(button);
+    container.appendChild(message);
+  }
+
   function renderSkeleton(container, count = 3) {
     if (!container) return;
     const state = virtualState.get(container);
@@ -225,6 +241,7 @@ export const dashboardDOM = ((root) => {
   }
 
   return Object.freeze({
+    appendLoadError,
     appendVirtualListItem,
     getVirtualRange,
     patchKeyedChildren,

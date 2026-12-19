@@ -39,8 +39,13 @@ changes continue arriving. Task-history collection has a short startup wait.
 Memory and task-history requests default to 64 MiB and a 10-minute timeout.
 Configuration can raise the per-request limit to 256 MiB and the timeout to
 3600 seconds. A single record larger than the active limit is rejected
-explicitly. Paging keeps the transfer's upper watermark fixed until the
-transfer completes.
+explicitly. Each continuation must advance at least one origin without
+losing progress on another. Pulls reject a non-legacy position beyond the
+bound or a changed upper watermark, including on the final page. A rejected
+pull does not import partial records or advance the persisted peer watermark.
+
+Dashboard [task-list pagination](./api.md#tasks-and-workflows) uses a separate
+cursor and a 64 MiB ceiling even when the configured sync limit is higher.
 
 The `/metrics` endpoint exposes bounded sync-page counters and peer watermark
 lag. Task-history and memory-sync diagnostic logs do not print record contents

@@ -9,6 +9,7 @@ import { dashboardDOM } from "./src/shared/dom.js";
 import { dashboardFormat } from "./src/shared/format.js";
 import { dashboardSnapshot } from "./src/shared/snapshot.js";
 import { dashboardViewModel } from "./src/shared/view-model.js";
+import "./snapshot_test.js";
 
 const require = createRequire(import.meta.url);
 const typescript = require("typescript");
@@ -79,6 +80,8 @@ const applySnapshotSource = source.slice(applySnapshotStart, source.indexOf("\nf
 const discoverySource = source.slice(source.indexOf("function visibleNetworkPeers("), source.indexOf("function renderTasks("));
 const taskSourceStart = source.lastIndexOf("function renderTaskHistoryTable(");
 const taskSource = source.slice(taskSourceStart, source.indexOf("async function copyText(", taskSourceStart));
+const taskPagingStart = source.indexOf("const taskHistoryPageSize =");
+const taskPagingSource = source.slice(taskPagingStart, source.indexOf("async function refreshDiscovery(", taskPagingStart));
 const resourceHistorySource = source.slice(source.indexOf("function gpuGaugeMarkup("), source.indexOf("const TASK_ACTIVE_STATES"));
 const engineStatusSource = readModuleSource("src", "components", "node-card.js");
 const pairingDialogSource = readModuleSource("src", "components", "pairing-dialog.js");
@@ -890,259 +893,6 @@ test("Pairing access retains the generated PIN across TLS status refreshes and s
   assert.deepEqual(JSON.parse(requests[1].options.body), { require_pairing_verification: true });
   assert.equal(dashboardState.pairing.status.require_pairing_verification, true);
   assert.match(policyState.textContent, /existing trust is unchanged/);
-});
-
-test("SSE snapshots parse safely and merge live task updates without losing history", () => {
-  const snapshots = [];
-  const errors = [];
-  const connectionChanges = [];
-  const frames = [];
-  class FakeEventSource {
-    static instances = [];
-
-    constructor(url) {
-      this.url = url;
-      this.readyState = 0;
-      this.listeners = new Map();
-      FakeEventSource.instances.push(this);
-    }
-
-    addEventListener(name, callback) {
-      this.listeners.set(name, callback);
-    }
-
-    close() {
-      this.readyState = 2;
-    }
-
-    open() {
-      this.readyState = 1;
-      this.onopen();
-    }
-  }
-  const connection = dashboardSnapshot.connectDashboardEvents(
-    (snapshot) => snapshots.push(snapshot),
-    {
-      EventSourceImpl: FakeEventSource,
-      onError: (error) => errors.push(error),
-      onConnectionChange: (connected) => connectionChanges.push(connected),
-      setTimeoutImpl: () => 1,
-      clearTimeoutImpl: () => {},
-      setIntervalImpl: () => 1,
-      clearIntervalImpl: () => {},
-      requestAnimationFrameImpl: (callback) => {
-        frames.push(callback);
-        return frames.length;
-      },
-    },
-  );
-  const eventSource = connection.currentSource;
-  assert.equal(eventSource.url, "/api/events");
-  eventSource.open();
-  eventSource.onmessage({ data: '{"nodes":[{"id":"node-a"}]}' });
-  eventSource.onmessage({ data: "{" });
-  eventSource.onerror();
-  assert.deepEqual(connectionChanges, [true, false]);
-  frames.shift()();
-  assert.deepEqual(snapshots, [{ nodes: [{ id: "node-a" }] }]);
-  assert.equal(errors.length, 1);
-  connection.close();
-
-  const merged = dashboardSnapshot.mergeTaskSnapshot(
-    [
-      { id: "old", updated_at: "2026-10-16T00:00:00Z" },
-      { id: "same", updated_at: "2026-10-16T01:00:00Z", status: "running" },
-    ],
-    [
-      { id: "same", updated_at: "2026-10-16T02:00:00Z", status: "completed" },
-      { id: "new", updated_at: "2026-10-16T03:00:00Z" },
-    ],
-    false,
-    true,
-  );
-  assert.deepEqual(merged.tasks.map((task) => task.id), ["new", "same", "old"]);
-  assert.equal(merged.tasks[1].status, "completed");
-  assert.equal(merged.fullTaskHistoryLoaded, true);
-});
-
-test("SSE reconnects with capped exponential backoff and stops on close", () => {
-  let now = 0;
-  let nextTimerID = 0;
-  const timers = new Map();
-  const schedule = (callback, delay, interval = 0) => {
-    const id = ++nextTimerID;
-    timers.set(id, { callback, due: now + delay, interval });
-    return id;
-  };
-  const clear = (id) => timers.delete(id);
-  const advance = (duration) => {
-    const target = now + duration;
-    while (true) {
-      let nextID = null;
-      let nextTimer = null;
-      for (const [id, timer] of timers) {
-        if (timer.due <= target && (!nextTimer || timer.due < nextTimer.due)) {
-          nextID = id;
-          nextTimer = timer;
-        }
-      }
-      if (!nextTimer) break;
-      now = nextTimer.due;
-      if (nextTimer.interval > 0) nextTimer.due += nextTimer.interval;
-      else timers.delete(nextID);
-      nextTimer.callback();
-    }
-    now = target;
-  };
-  class FakeEventSource {
-    static instances = [];
-
-    constructor(url) {
-      this.url = url;
-      this.readyState = 0;
-      FakeEventSource.instances.push(this);
-    }
-
-    addEventListener() {}
-
-    close() {
-      this.readyState = 2;
-    }
-  }
-  const connection = dashboardSnapshot.connectDashboardEvents(() => {}, {
-    EventSourceImpl: FakeEventSource,
-    setTimeoutImpl: (callback, delay) => schedule(callback, delay),
-    clearTimeoutImpl: clear,
-    setIntervalImpl: (callback, delay) => schedule(callback, delay, delay),
-    clearIntervalImpl: clear,
-    nowImpl: () => now,
-    randomImpl: () => 0.5,
-    reconnectBaseDelayMs: 1000,
-    reconnectMaxDelayMs: 3000,
-  });
-
-  FakeEventSource.instances[0].onerror();
-  advance(999);
-  assert.equal(FakeEventSource.instances.length, 1);
-  advance(1);
-  assert.equal(FakeEventSource.instances.length, 2);
-  FakeEventSource.instances[1].onerror();
-  advance(1999);
-  assert.equal(FakeEventSource.instances.length, 2);
-  advance(1);
-  assert.equal(FakeEventSource.instances.length, 3);
-  FakeEventSource.instances[2].onerror();
-  advance(2999);
-  assert.equal(FakeEventSource.instances.length, 3);
-  advance(1);
-  assert.equal(FakeEventSource.instances.length, 4);
-
-  connection.close();
-  advance(10000);
-  assert.equal(FakeEventSource.instances.length, 4);
-  assert.equal(FakeEventSource.instances[3].readyState, 2);
-});
-
-test("SSE heartbeat timeout marks a silent connection unavailable", () => {
-  let now = 0;
-  let nextTimerID = 0;
-  const timers = new Map();
-  const schedule = (callback, delay, interval = 0) => {
-    const id = ++nextTimerID;
-    timers.set(id, { callback, due: now + delay, interval });
-    return id;
-  };
-  const clear = (id) => timers.delete(id);
-  const advance = (duration) => {
-    const target = now + duration;
-    while (true) {
-      let nextID = null;
-      let nextTimer = null;
-      for (const [id, timer] of timers) {
-        if (timer.due <= target && (!nextTimer || timer.due < nextTimer.due)) {
-          nextID = id;
-          nextTimer = timer;
-        }
-      }
-      if (!nextTimer) break;
-      now = nextTimer.due;
-      if (nextTimer.interval > 0) nextTimer.due += nextTimer.interval;
-      else timers.delete(nextID);
-      nextTimer.callback();
-    }
-    now = target;
-  };
-  class FakeEventSource {
-    static instances = [];
-
-    constructor(url) {
-      this.url = url;
-      this.readyState = 0;
-      this.listeners = new Map();
-      FakeEventSource.instances.push(this);
-    }
-
-    addEventListener(name, callback) {
-      this.listeners.set(name, callback);
-    }
-
-    close() {
-      this.readyState = 2;
-    }
-
-    open() {
-      this.readyState = 1;
-      this.onopen();
-    }
-
-    emit(name, event) {
-      this.listeners.get(name)?.(event);
-    }
-  }
-  const connectionChanges = [];
-  const errors = [];
-  const connection = dashboardSnapshot.connectDashboardEvents(() => {}, {
-    EventSourceImpl: FakeEventSource,
-    onError: (error) => errors.push(error),
-    onConnectionChange: (connected) => connectionChanges.push(connected),
-    setTimeoutImpl: (callback, delay) => schedule(callback, delay),
-    clearTimeoutImpl: clear,
-    setIntervalImpl: (callback, delay) => schedule(callback, delay, delay),
-    clearIntervalImpl: clear,
-    nowImpl: () => now,
-    randomImpl: () => 0.5,
-    heartbeatTimeoutMs: 10000,
-    heartbeatCheckIntervalMs: 1000,
-  });
-  const source = connection.currentSource;
-  source.open();
-  source.emit("heartbeat", { data: "ping" });
-  advance(10000);
-
-  assert.deepEqual(connectionChanges, [true, false]);
-  assert.equal(source.readyState, 2);
-  assert.equal(errors.length, 1);
-  assert.match(errors[0].message, /heartbeat timed out/);
-  connection.close();
-});
-
-test("Snapshot scheduling coalesces frames and skips identical snapshots", () => {
-  const frames = [];
-  const snapshots = [];
-  const scheduler = dashboardSnapshot.createSnapshotScheduler(
-    (snapshot) => snapshots.push(snapshot),
-    { requestAnimationFrameImpl: (callback) => { frames.push(callback); return frames.length; } },
-  );
-  assert.equal(scheduler.enqueue({ revision: 1 }), true);
-  assert.equal(scheduler.enqueue({ revision: 2 }), true);
-  assert.equal(scheduler.enqueue({ revision: 2 }), false);
-  assert.equal(frames.length, 1);
-  frames.shift()();
-  assert.deepEqual(snapshots, [{ revision: 2 }]);
-  assert.equal(scheduler.enqueue({ revision: 2 }), false);
-  assert.equal(scheduler.enqueue({ revision: 3 }), true);
-  frames.shift()();
-  assert.deepEqual(snapshots, [{ revision: 2 }, { revision: 3 }]);
 });
 
 test("Keyed DOM diff reuses stable nodes and replaces only changed items", () => {
@@ -2294,14 +2044,18 @@ test("Visible paired nodes are not presented as offline because registry health 
   assert.doesNotMatch(list.cards[0].innerHTML, /Offline/);
 });
 
-test("Tasks are searchable and filterable in an expandable table", () => {
+function historyElements() {
   const rows = [];
-  const tables = [];
   const createElement = (tagName) => {
     const element = {
       tagName,
       className: "",
-      innerHTML: "",
+      classList: { add() {} },
+      get innerHTML() { return this._html || ""; },
+      set innerHTML(value) {
+        this.replaceChildren();
+        this._html = value;
+      },
       dataset: {},
       hidden: false,
       children: [],
@@ -2314,6 +2068,11 @@ test("Tasks are searchable and filterable in an expandable table", () => {
         return this.parentNode.children[this.parentNode.children.indexOf(this) + 1] || null;
       },
       appendChild(child) { this.insertBefore(child, null); },
+      replaceChildren(...children) {
+        this._html = "";
+        for (const child of [...this.children]) child.remove();
+        children.forEach((child) => this.appendChild(child));
+      },
       insertBefore(child, anchor) {
         if (child.parentNode) {
           const previous = child.parentNode;
@@ -2336,35 +2095,43 @@ test("Tasks are searchable and filterable in an expandable table", () => {
       },
       setAttribute(name, value) { this.attributes[name] = value; },
       querySelector(selector) {
-      if (selector === ".task-expand-btn") {
-        this.expandButton ||= {
-          listeners: {},
-          attributes: {},
-          addEventListener(type, listener) { this.listeners[type] = listener; },
-          setAttribute(name, value) { this.attributes[name] = value; },
-        };
-        return this.expandButton;
-      }
-      return null;
+        if (selector === ".task-expand-btn") {
+          this.expandButton ||= createElement("button");
+          return this.expandButton;
+        }
+        return this.children.find((child) => child.className.split(" ").includes(selector.slice(1)));
       },
       querySelectorAll: () => [],
       addEventListener(type, listener) { this.listeners[type] = listener; },
+      removeEventListener(type) { delete this.listeners[type]; },
     };
     return element;
   };
+  return { createElement, rows };
+}
+
+function taskHistoryHarness(fetchJSON = async () => {}) {
+  const { createElement, rows } = historyElements();
+  const tables = [];
   const tasksList = {
+    children: tables,
+    attributes: {},
     _innerHTML: "",
     set innerHTML(value) {
       this._innerHTML = value;
-      if (value === "") {
-        rows.length = 0;
-        tables.length = 0;
-      }
+      rows.length = 0;
+      tables.length = 0;
     },
     get innerHTML() { return this._innerHTML; },
     appendChild(table) { tables.push(table); table.parentNode = this; },
-    querySelector() { return null; },
-    setAttribute() {},
+    replaceChildren(...children) {
+      this.innerHTML = "";
+      children.forEach((child) => this.appendChild(child));
+    },
+    querySelector(selector) {
+      return tables.find((child) => child.className.split(" ").includes(selector.slice(1)));
+    },
+    setAttribute(name, value) { this.attributes[name] = value; },
     addEventListener() {},
     querySelectorAll(selector) {
       return selector === ".task-details-row:not([hidden])"
@@ -2372,8 +2139,8 @@ test("Tasks are searchable and filterable in an expandable table", () => {
         : [];
     },
   };
-  const taskHistorySearch = { value: "compiler", addEventListener() {} };
-  const taskHistoryStatus = { value: "completed", addEventListener() {} };
+  const taskHistorySearch = { value: "", addEventListener() {} };
+  const taskHistoryStatus = { value: "all", addEventListener() {} };
   const taskHistoryCount = { textContent: "" };
   const context = vm.createContext({
     tasksList,
@@ -2384,16 +2151,31 @@ test("Tasks are searchable and filterable in an expandable table", () => {
       createElement,
     },
     dashboardViewModel,
-    dashboardDOM,
+    dashboardSnapshot,
+    loadedDashboardPanels: new Set(["tasks-panel"]),
+    statNodes: null, statModels: null, statLoad: null, statMemory: null, statVersion: null,
+    updateClusterTitle() {},
+    taskHistoryPage: { items: [], nextCursor: "", hasMore: false, loading: false, generation: 0, initialized: false, filterKey: "" },
+    URLSearchParams,
     formatTimestamp: dashboardFormat.formatTimestamp,
     escapeHtml: (value) => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
-    dashboardState: { tasks: [] },
-    fetchJSON: async () => {},
+    dashboardState: { tasks: [], nodes: [], pairing: {} },
+    fetchJSON,
     submitStatus: null,
     copyText: async () => {},
   });
-  vm.runInContext(taskSource, context);
+  vm.runInContext(readModuleSource("src", "shared", "dom.js"), context);
+  vm.runInContext(taskSource + "\n" + taskPagingSource + "\n" + applySnapshotSource, context);
+  const visibleIDs = () => (tasksList.__taskTableState?.rows.children || [])
+    .filter((row) => row.className.startsWith("task-history-row "))
+    .map((row) => row.dataset.taskId);
+  return { context, rows, tables, visibleIDs, tasksList, taskHistorySearch, taskHistoryStatus, taskHistoryCount };
+}
 
+test("Tasks are searchable and filterable in an expandable table", () => {
+  const { context, rows, tables, taskHistorySearch, taskHistoryStatus, taskHistoryCount } = taskHistoryHarness();
+  taskHistorySearch.value = "compiler";
+  taskHistoryStatus.value = "completed";
   context.renderTasks([
     {
       id: "task-2",
@@ -2524,10 +2306,125 @@ test("Tasks are searchable and filterable in an expandable table", () => {
   assert.match(rows[0].innerHTML, /<span class="badge failed">failed<\/span>/);
 });
 
+test("Live task history adds matching tasks to an empty page and ignores older updates", async () => {
+  const { context, visibleIDs, rows, taskHistoryStatus } = taskHistoryHarness(async () => []);
+  taskHistoryStatus.value = "running";
+  await context.refreshTaskHistory(true);
+  const running = { id: "A", status: "running", updated_at: "2026-01-01" };
+  const completed = { ...running, status: "completed", updated_at: "2026-01-02" };
+  const added = { id: "B", status: "running", updated_at: "2026-01-03" };
+  context.applySnapshot({ tasks: [running] });
+  assert.deepEqual(visibleIDs(), ["A"]);
+  context.applySnapshot({ tasks: [added, completed] });
+  assert.deepEqual(visibleIDs(), ["B"]);
+  context.applySnapshot({ tasks: [running] });
+  assert.deepEqual(visibleIDs(), ["B"]);
+  assert.match(rows[0].innerHTML, /badge running/);
+});
+
+test("Live task history compares sequences before timestamps for the same origin", async () => {
+  const task = { id: "A", origin: "worker", sequence: 1, status: "running", updated_at: "2026-01-02" };
+  const { context, rows } = taskHistoryHarness(async () => [task]);
+  await context.refreshTaskHistory(true);
+  context.applySnapshot({ tasks: [{ ...task, sequence: 2, status: "completed", updated_at: "2026-01-01" }] });
+  context.applySnapshot({ tasks: [task] });
+  assert.match(rows[0].innerHTML, /badge completed/);
+});
+
+test("Live task updates survive delayed pages without losing older rows or the cursor", async () => {
+  const requests = [];
+  let finish;
+  const { context, visibleIDs, rows } = taskHistoryHarness((url) => {
+    requests.push(url);
+    return new Promise((resolve) => { finish = resolve; });
+  });
+  const earlier = { id: "old", status: "completed", updated_at: "2026-01-01" };
+  const pending = { id: "A", status: "running", updated_at: "2026-01-02" };
+  const done = { ...pending, status: "completed", updated_at: "2026-01-03" };
+  const first = context.refreshTaskHistory(true);
+  context.applySnapshot({ tasks: [done] });
+  finish({ items: [pending], next_cursor: "next", has_more: true });
+  await first;
+  assert.match(rows[0].innerHTML, /badge completed/);
+  const second = context.loadMoreTaskHistory();
+  assert.match(requests[1], /cursor=next/);
+  context.applySnapshot({ tasks: [{ ...done, id: "B", updated_at: "2026-01-04" }, done] });
+  finish({ items: [pending, earlier], has_more: false });
+  await second;
+  assert.deepEqual(visibleIDs(), ["B", "A", "old"]);
+  assert.ok(rows.every((row) => !row.innerHTML.includes("badge running")));
+  const details = rows.filter((row) => row.className === "task-details-row");
+  assert.equal(new Set(details.map((row) => row.id)).size, 3, "prepending a task must keep disclosure targets unique");
+  for (let i = 0; i < 55; i++) {
+    context.applySnapshot({ tasks: [{ ...done, id: `live-${i}`, updated_at: new Date(1800000000000 + i).toISOString() }] });
+  }
+  assert.equal(visibleIDs().length, 52);
+  assert.deepEqual(visibleIDs().slice(-2), ["A", "old"]);
+});
+
+test("Task history distinguishes a failed first page from empty and filtered results", async () => {
+  const { context, tasksList, taskHistorySearch } = taskHistoryHarness(async () => { throw new Error("private response"); });
+  await context.refreshTaskHistory(true);
+  const error = tasksList.querySelector(".history-error");
+  assert.equal(error?.attributes.role, "alert");
+  assert.match(error.textContent, /Unable to load task history/);
+  assert.doesNotMatch(error.textContent, /private response/);
+  assert.doesNotMatch(tasksList.innerHTML, /No tasks/);
+  assert.equal(tasksList.attributes["aria-busy"], "false");
+  context.fetchJSON = async () => [];
+  await error.children[0].listeners.click();
+  assert.ok(!tasksList.querySelector(".history-error"));
+  assert.match(tasksList.innerHTML, /No tasks submitted yet/);
+  taskHistorySearch.value = "not-found";
+  await context.refreshTaskHistory(true);
+  assert.match(tasksList.innerHTML, /No tasks match/);
+});
+
+test("Failed task continuation retains rows and retries the same cursor", async () => {
+  const requests = [];
+  const { context, tasksList, visibleIDs } = taskHistoryHarness(async (url) => {
+    requests.push(url);
+    if (requests.length === 1) return { items: [{ id: "first", updated_at: "2026-01-02" }], has_more: true, next_cursor: "page 2" };
+    if (requests.length === 2) throw new Error("offline");
+    return [{ id: "second", updated_at: "2026-01-01" }];
+  });
+  await context.refreshTaskHistory(true);
+  const more = context.loadMoreTaskHistory();
+  assert.equal(tasksList.attributes["aria-busy"], "true");
+  await more;
+  assert.deepEqual(visibleIDs(), ["first"]);
+  assert.equal(tasksList.attributes["aria-busy"], "false");
+  const error = tasksList.querySelector(".history-error");
+  assert.match(error.textContent, /Unable to load more tasks/);
+  await error.children[0].listeners.click();
+  assert.equal(requests[2], requests[1]);
+  assert.equal(new URL(requests[2], "https://dashboard.example").searchParams.get("cursor"), "page 2");
+  assert.deepEqual(visibleIDs(), ["first", "second"]);
+  assert.ok(!tasksList.querySelector(".history-error"));
+});
+
+test("Out-of-order task errors cannot clear a pending filter or overwrite its results", async () => {
+  const pending = [];
+  const { context, tasksList, taskHistorySearch, visibleIDs } = taskHistoryHarness(() =>
+    new Promise((resolve, reject) => pending.push({ resolve, reject })));
+  const a = context.refreshTaskHistory(true);
+  taskHistorySearch.value = "B";
+  const b = context.refreshTaskHistory(true);
+  taskHistorySearch.value = "C";
+  const c = context.refreshTaskHistory(true);
+  pending[0].reject(new Error("late"));
+  await a;
+  assert.equal(tasksList.attributes["aria-busy"], "true");
+  pending[2].resolve([{ id: "C" }]);
+  await c;
+  pending[1].reject(new Error("later"));
+  await b;
+  assert.deepEqual(visibleIDs(), ["C"]);
+  assert.equal(tasksList.attributes["aria-busy"], "false");
+  assert.ok(!tasksList.querySelector(".history-error"));
+});
+
 test("Task history loads cursor pages and restarts when filters change", async () => {
-  const start = source.indexOf("function taskHistoryURL(");
-  const end = source.indexOf("async function refreshDiscovery(", start);
-  const pagingSource = source.slice(start, end);
   const responses = [
     { items: [{ id: "task-new", updated_at: "2026-01-03" }], next_cursor: "next-1", has_more: true },
     { items: [{ id: "task-old", updated_at: "2026-01-02" }], next_cursor: "", has_more: false },
@@ -2547,7 +2444,7 @@ test("Task history loads cursor pages and restarts when filters change", async (
     renderTasks: () => {},
     console: { error: () => {} },
   });
-  vm.runInContext(pagingSource, context);
+  vm.runInContext(taskPagingSource, context);
 
   await context.refreshTaskHistory(true);
   await context.loadMoreTaskHistory();
@@ -2565,37 +2462,162 @@ test("Task history loads cursor pages and restarts when filters change", async (
   assert.deepEqual(Array.from(pageState.items, (task) => task.id), ["filtered-task"]);
 });
 
+function memoryHarness(fetchJSON) {
+  const { createElement } = historyElements();
+  const context = vm.createContext({
+    fetchJSON,
+    document: { createElement },
+    escapeHtml: dashboardFormat.escapeHtml,
+    factForm: null,
+    factsList: createElement("div"),
+    experiencesList: createElement("div"),
+    transcriptsList: createElement("div"),
+    learningSummary: createElement("div"),
+    memorySearch: createElement("input"),
+    memoryHistoryPages: Object.fromEntries(["facts", "experiences", "dialogues"].map((name) =>
+      [name, { items: [], nextCursor: "", hasMore: false, loading: false, generation: 0, url: "" }])),
+  });
+  context.memorySearch.value = "";
+  vm.runInContext(readModuleSource("src", "shared", "dom.js"), context);
+  vm.runInContext(readModuleSource("src", "views", "memory.js"), context);
+  return context;
+}
+
+function memoryCards(container) {
+  return container.querySelector(".virtual-list-items")?.children.map((card) => card.innerHTML).join("") || "";
+}
+
+test("A delayed memory refresh cannot repaint newer lists or insights", async () => {
+  const slow = Promise.withResolvers();
+  let round = 1;
+  const context = memoryHarness((url) => {
+    if (url.endsWith("insights")) return round === 1 ? slow.promise : { total_experiences: 12 };
+    if (url.includes("/facts")) return [{ key: "round", value: `facts-${round}` }];
+    return [];
+  });
+  const first = context.refreshMemory();
+  await Promise.resolve();
+  round = 2;
+  await context.refreshMemory();
+  assert.match(memoryCards(context.factsList), /facts-2/);
+  slow.resolve({ total_experiences: 11 });
+  await first;
+  assert.match(context.learningSummary.innerHTML, />12<\/span>/);
+  assert.match(memoryCards(context.factsList), /facts-2/);
+});
+
+test("Memory failures and retries are local to their section, including stale requests", async () => {
+  const delayed = Promise.withResolvers();
+  const requests = [];
+  let failure = "insights";
+  const context = memoryHarness(async (url) => {
+    requests.push(url);
+    if (failure && url.includes(failure)) throw new Error("private response");
+    if (url.endsWith("insights")) return { total_experiences: 7 };
+    if (url.includes("/facts")) {
+      if (url.includes("cursor=")) return [{ key: "more", value: "second" }];
+      return { items: [{ key: "first", value: "first" }], has_more: true, next_cursor: "next" };
+    }
+    if (url.includes("/experiences")) {
+      if (url.includes("q=old")) return delayed.promise;
+      return [{ id: 1, description: "current result" }];
+    }
+    return [{ id: "transcript" }];
+  });
+  await context.refreshMemory();
+  const error = context.learningSummary.querySelector(".history-error");
+  assert.equal(error?.attributes.role, "alert");
+  assert.doesNotMatch(error.textContent, /private response/);
+  assert.match(memoryCards(context.experiencesList), /current result/);
+  await context.factsList.querySelector(".history-load-more").listeners.click();
+  assert.match(memoryCards(context.factsList), /first.*second/s);
+  failure = "";
+  await error.children[0].listeners.click();
+  assert.match(context.learningSummary.innerHTML, />7<\/span>/);
+  assert.ok(!context.learningSummary.querySelector(".history-error"));
+  assert.match(memoryCards(context.factsList), /second/);
+
+  context.memorySearch.value = "old";
+  const old = context.refreshMemory();
+  context.memorySearch.value = "new query";
+  failure = "experiences";
+  await context.refreshMemory();
+  const failed = context.experiencesList.querySelector(".history-error");
+  assert.equal(failed?.attributes.role, "alert");
+  assert.equal(context.experiencesList.attributes["aria-busy"], "false");
+  assert.equal(context.memoryHistoryPages.experiences.loading, false);
+  assert.match(memoryCards(context.transcriptsList), /transcript/);
+  failure = "";
+  await failed.children[0].listeners.click();
+  assert.equal(requests.at(-1), "/api/memory/experiences?q=new%20query&page_size=30");
+  delayed.reject(new Error("stale request"));
+  await old;
+  assert.match(memoryCards(context.experiencesList), /current result/);
+  assert.ok(!context.experiencesList.querySelector(".history-error"));
+});
+
 test("Memory history requests cursor pages for the load-more controls", async () => {
-  const start = source.indexOf("async function fetchMemoryHistoryPage(");
-  const end = source.indexOf("function renderLearning(", start);
-  const pagingSource = source.slice(start, end);
   const responses = [
-    { items: [{ id: 1 }], next_cursor: "memory-next", has_more: true },
-    { items: [{ id: 2 }], next_cursor: "", has_more: false },
+    { items: [{ id: 1, description: "kept" }], next_cursor: "memory-next", has_more: true },
+    { items: [], has_more: true },
+    { items: [{ id: 1, description: "updated" }, { id: 2, description: "added" }], next_cursor: "", has_more: false },
   ];
   const requests = [];
-  const context = vm.createContext({
-    memoryHistoryPages: {
-      experiences: { items: [], nextCursor: "", hasMore: false, loading: false, generation: 0, url: "" },
-    },
-    fetchJSON: async (url) => { requests.push(url); return responses.shift(); },
-    document: { createElement: () => ({ addEventListener() {} }) },
-    renderFacts: () => {},
-    renderExperiences: () => {},
-    renderTranscripts: () => {},
-    console: { error: () => {} },
+  const context = memoryHarness(async (url) => {
+    if (!url.includes("/experiences")) return [];
+    requests.push(url);
+    return responses.shift();
   });
-  vm.runInContext(pagingSource, context);
+  const list = context.experiencesList;
+  context.memorySearch.value = "cache";
 
-  await context.fetchMemoryHistoryPage("experiences", "/api/memory/experiences?q=cache", true);
-  await context.fetchMemoryHistoryPage("experiences", "/api/memory/experiences?q=cache");
+  await context.refreshMemory();
+  await list.querySelector(".history-load-more").listeners.click();
   assert.equal(requests[0], "/api/memory/experiences?q=cache&page_size=30");
   assert.match(requests[1], /cursor=memory-next/);
+  assert.match(memoryCards(list), /kept/);
+  await list.querySelector(".history-error").children[0].listeners.click();
+  assert.equal(requests[2], requests[1]);
+  assert.ok(!list.querySelector(".history-error"));
+  assert.match(memoryCards(list), /updated.*added/s);
   assert.deepEqual(
     Array.from(context.memoryHistoryPages.experiences.items, (item) => item.id),
     [1, 2],
   );
   assert.equal(context.memoryHistoryPages.experiences.hasMore, false);
+});
+
+test("An old memory continuation cannot replace a pending search or clear its busy state", async () => {
+  const more = Promise.withResolvers();
+  const search = Promise.withResolvers();
+  const context = memoryHarness((url) => {
+    if (!url.includes("/experiences")) return [];
+    if (url.includes("q=new")) return search.promise;
+    if (url.includes("cursor=")) return more.promise;
+    return { items: [{ id: 1 }], next_cursor: "next", has_more: true };
+  });
+  const list = context.experiencesList;
+  const frames = [];
+  context.requestAnimationFrame = (callback) => frames.push(callback);
+  await context.refreshMemory();
+  const old = list.querySelector(".history-load-more").listeners.click();
+  list.listeners.scroll();
+  frames.shift()();
+  assert.equal(list.attributes["aria-busy"], "true", "scrolling must not finish a pending page");
+  list.listeners.scroll();
+  context.memorySearch.value = "new";
+  const current = context.refreshMemory();
+  frames.shift()();
+  more.resolve([{ id: 2, description: "stale" }]);
+  await old;
+  assert.equal(list.attributes["aria-busy"], "true");
+  assert.equal(context.memoryHistoryPages.experiences.loading, true);
+  assert.ok(list.querySelector(".skeleton-card"));
+  search.resolve([{ id: 3, description: "fresh" }]);
+  await current;
+  assert.match(memoryCards(list), /fresh/);
+  assert.doesNotMatch(memoryCards(list), /stale/);
+  assert.equal(list.attributes["aria-busy"], "false");
 });
 
 test("Overview recent activity uses the shared expandable task history table", () => {

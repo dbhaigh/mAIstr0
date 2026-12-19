@@ -94,10 +94,17 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 			if status == "all" {
 				status = ""
 			}
-			page, err := s.tasks.PageRecent(
-				pageCursor, r.URL.Query().Get("q"), taskmgr.Status(status),
-				pageRequest.Limit, maxHistoryPageBytes-historyPageEnvelopeRoom,
-			)
+			maxBytes := min(s.maxSyncBytes(), maxHistoryPageBytes)
+			query := r.URL.Query().Get("q")
+			limit := pageRequest.Limit
+			if maxBytes <= historyPageEnvelopeRoom {
+				limit = 1
+			}
+			page, err := s.tasks.PageRecent(pageCursor, query, taskmgr.Status(status), limit, historyPagePayloadLimit(maxBytes))
+			if errors.Is(err, taskmgr.ErrPageRecordTooLarge) && maxBytes > historyPageEnvelopeRoom {
+				// A single task may fit with its actual envelope even if it exceeds the reserved budget.
+				page, err = s.tasks.PageRecent(pageCursor, query, taskmgr.Status(status), 1, maxBytes)
+			}
 			if err != nil {
 				if errors.Is(err, taskmgr.ErrPageRecordTooLarge) {
 					http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
@@ -109,7 +116,7 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 			writeHistoryPage(w, pageRequest, page.Items, memory.HistoryCursor{
 				UpdatedAt: page.NextCursor.UpdatedAt,
 				Key:       page.NextCursor.ID,
-			}, page.HasMore, s.maxSyncBytes())
+			}, page.HasMore, maxBytes)
 			return
 		}
 	}
