@@ -129,7 +129,9 @@ service to manage stopped nodes from the dashboard; see
   guidance before enabling distributed engines.
 
 See [pairing and security](./docs/pairing-and-security.md) before enrolling
-nodes.
+nodes. Its
+[claim-to-test map](./docs/security-claim-coverage.md) links material security
+statements to the existing automated coverage.
 
 ## Development
 

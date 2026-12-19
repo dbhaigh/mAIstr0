@@ -1,5 +1,8 @@
 # Pairing and security
 
+See the [security claim-to-test map](./security-claim-coverage.md) for existing
+automated coverage and claims that rely on operator or deployment controls.
+
 mAIstr0 is local-first. Inference and orchestration run on configured engines
 and cluster nodes; a cloud service is not required. Cluster peers authenticate
 with self-signed certificates whose SHA-256 fingerprints are pinned during
