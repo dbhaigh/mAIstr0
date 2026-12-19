@@ -1,6 +1,8 @@
 package taskmgr
 
 import (
+	"encoding/json"
+	"math/rand/v2"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -33,6 +35,43 @@ func BenchmarkTaskSyncMerge10K(b *testing.B) {
 		if err := manager.Close(); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func BenchmarkTaskSyncPageSplit(b *testing.B) {
+	const maxBytes = int64(1 << 20)
+	for _, fixture := range []struct {
+		name  string
+		count int
+	}{{"10K", 10_000}, {"100K", 100_000}} {
+		b.Run(fixture.name, func(b *testing.B) {
+			tasks := benchmarkSyncTasks(fixture.count)
+			rng := rand.New(rand.NewPCG(11, 17))
+			rng.Shuffle(len(tasks), func(i, j int) { tasks[i], tasks[j] = tasks[j], tasks[i] })
+			referencePages, err := SplitTasks(tasks, maxBytes)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for range b.N {
+				pages, err := SplitTasks(tasks, maxBytes)
+				if err != nil {
+					b.Fatal(err)
+				}
+				for _, page := range pages {
+					body, err := json.Marshal(page)
+					if err != nil {
+						b.Fatal(err)
+					}
+					if int64(len(body)) > maxBytes {
+						b.Fatalf("page size = %d bytes, exceeds %d-byte limit", len(body), maxBytes)
+					}
+				}
+			}
+			b.ReportMetric(float64(fixture.count), "tasks/op")
+			b.ReportMetric(float64(len(referencePages)), "pages/op")
+		})
 	}
 }
 

@@ -117,6 +117,19 @@ The shared bbolt, `x/sys`, and other modules are not in this exclusive set.
 The consensus package remains tested functionality; this dependency result is
 not evidence by itself that it should be removed.
 
+### Re-check (2026-12-18)
+
+The October dependency-graph statement above is superseded. On Windows/amd64
+with Go 1.27.5, `go list -deps ./cmd/maistr0` includes
+`github.com/maistr0/maistr0/internal/consensus`. A release-style binary strips
+the symbol table, so its `go tool nm` output cannot answer whether code was
+linked; an otherwise identical unstripped CLI build contains live
+`github.com/hashicorp/raft` symbols. Consensus is therefore both in the
+current CLI compile graph and represented in the linked executable. Do not
+propose removing it as a binary-size cleanup without a separate product and
+matched-size analysis. The 2026-12-18 release-style size/startup comparison is
+recorded in [performance evaluation](./performance-evaluation.md#release-binary-size-and-cli-startup-re-check-2026-12-18).
+
 ## Quality
 
 Commands and results:
@@ -260,4 +273,4 @@ before changing implementation.
 | 7 | Coverage is lowest in `internal/selfupdate` (28.4%), `cmd/maistr0` (30.5%), `internal/testutil` (35.7%), and `internal/inferroute` (41.2%). Prioritize lifecycle and routing error-path tests. | Medium risk reduction | Low-Medium |
 | 8 | `dupl` reported 13 production-source clone groups. The node/orchestrator sync groups are large, but their authority and merge behavior differ; assess shared pure transformations rather than extracting whole flows. | Medium maintenance | Medium-High |
 | 9 | LOC is concentrated: orchestrator 13,448, nodeagent 8,005, and memory 4,051 LOC; together they account for 47.9% of measured production Go LOC. Use responsibility boundaries and ownership evidence, not file-size limits, to select further splits. | Medium maintainability | High |
-| 10 | Nine external modules are only reachable through `internal/consensus`, but the CLI dependency graph and binary do not include them. Removing them would not shrink the measured CLI binaries and could remove tested functionality. | Low unless consensus is retired | High |
+| 10 | Historical 2026-10 claim that consensus-only dependencies were absent from the CLI graph is superseded by the 2026-12-18 re-check above. Consensus is currently linked and removing it would remove tested functionality. | Low unless consensus is retired | High |

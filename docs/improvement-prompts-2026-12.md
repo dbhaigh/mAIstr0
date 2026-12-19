@@ -1,17 +1,200 @@
-# Improvement prompt series — 2026-12-11
+# Improvement prompt series — refreshed 2026-12-18
 
-Self-contained instruction pack for an LLM agent working on this repository.
-Companion to (and partially superseding) [`code-review-2026-12.md`](./code-review-2026-12.md):
-that review's claims were re-verified independently on 2026-12-11 and hold; where a
-prompt here overlaps one from that document, this pack reflects the current state
-(their Phase A1 cleanup is already done, several items have moved).
+This self-contained prompt pack is maintained against the current repository.
+The original review snapshot from 2026-12-11 is retained below for history;
+its completion claims and measurements are superseded by this refresh.
 
-**Baseline reviewed:** `main` @ `e4d1734`, release 0.1.1.27.
+**Current review baseline:** `main` @ `aad43e4` (2026-12-18), release 0.1.1.27.
 
-## Verification status at review time
+## Current review and prompt status
 
-Measured on Windows/amd64 with `GOFLAGS=-buildvcs=false` (the repo's documented
-restricted-environment requirement):
+The review confirms that the main structural and performance phases from the
+December 11 pack have since landed. P0–P10 are complete: startup composition
+and precedence tests, fuzz smoke coverage, restricted-environment subprocess
+flags, dangerous-path tests, orchestrator subsystem moves, shared paging and
+transport primitives, the DeepSeek boundary, memory-sync optimization, and
+the expanded benchmark gate. Do not rerun those prompts as new work.
+
+The earlier claim of triplicated paging code is now stale. `internal/syncpage`
+owns the common cursor/page algorithm; task and memory stores adapt their record
+types, and `internal/memorysync.Exchange` is shared by task and memory
+transports. The DeepSeek adapter package has also been removed after its
+boundary was resolved. The large orchestrator extraction is complete; its
+remaining package size is not evidence that more code should be split without
+a concrete ownership boundary.
+
+The review does not recommend source deletion based only on line or clone
+counts. The prior dead-code and duplication inventory removed proven-unreachable
+helpers and records why remaining sync, streaming, and update paths retain
+different authority, merge, or protocol behavior. Require the same call-graph
+and semantic evidence for future deletions; P11's frontend work remains
+conditional on a net reduction rather than a mechanical rewrite.
+
+One evidence-backed optimization remains outside P0–P10: the memory-sync
+round-two record notes that `taskmgr.SplitTasks` repeatedly calls stateless
+`PageTasks`, rebuilding and sorting the full task set once per output page.
+This is on the production push path because `tasksync.Transfer.Dispatch` calls
+`SplitTasks`. `memory.SplitSnapshot` already demonstrates the existing
+`syncpage.Pager` pattern. P17 below scopes the change to bulk task-history
+splitting; `PageTasks` must remain stateless for independent HTTP page requests.
+
+The old P11–P16 descriptions below are historical and must not be replayed as
+written. Dashboard organization remains optional maintenance;
+route-to-OpenAPI drift checking is already implemented in
+`contracts/contracts_test.go`; and race-detector issues should only be changed
+when reproduced as code failures. The update-path map (P12), security
+claim-to-test map (P14), matched binary/startup re-check (P16), and current
+production-duplication audit are complete below. They did not justify
+extracting update helpers, adding security tests, setting a binary-size budget,
+or merging semantically distinct clone groups. P18's one-pass encoding
+prototype was measured and rejected because it regressed latency and
+allocations. P11 remains deliberately low priority. P13 is complete. P15
+remains conditional on a reproducible product/test failure; toolchain
+limitations alone are not a code refactor target.
+
+### P17. Reuse the shared pager for task-history push splitting
+
+> In `internal/taskmgr`, make `SplitTasks` sort and prepare its records once
+> using the existing `syncpage.Pager`, following `memory.SplitSnapshot`.
+> Factor task-record construction so `PageTasks` and `SplitTasks` use the same
+> mapping. Keep `PageTasks` stateless for the GET snapshot handler. Preserve
+> per-origin watermarks, legacy sequence assignment, deterministic duplicate
+> ordering, nil-task filtering, byte accounting, oversized-record errors, page
+> order, and JSON output. Add a focused parity test comparing split pages with
+> the existing repeated-`PageTasks` behavior, plus a benchmark covering shuffled
+> 10K and 100K histories with 1 MiB pages and per-page JSON marshaling. Collect
+> before/after samples with benchstat; do not add the new benchmark to
+> `build/benchmark-gate.json` unless the approved baseline is requalified.
+> Acceptance: focused tests and package tests pass, benchmark output shows the
+> page count and allocations, and the repository's build, vet, test, dashboard,
+> and contract-drift checks pass.
+
+> **Status:** Implemented and measured. With 1 MiB pages, the 10K case improved
+> from 15.04 to 11.31 ms/op and 12.71 to 10.01 MiB/op; the 100K case improved
+> from 585.3 to 108.8 ms/op and 274.43 to 55.32 MiB/op. Page counts were
+> unchanged. See the [full benchmark record](./performance-evaluation.md#task-history-push-page-splitting-2026-12-18).
+
+### P18. Measure single-pass memory page encoding
+
+> Investigate the measured duplicate-encoding cost in memory snapshot pushes.
+> The 2026-12-18 `SplitSnapshot` profile attributes about 40% of CPU to
+> per-record JSON sizing and 38% to marshaling completed pages; `MarshalPages`
+> then wraps those page values for transport. First profile the current
+> `memory.SplitSnapshot` and `memorysync.MarshalPages` path with representative
+> 10K/100K fixtures. Prototype a design that carries encoded record bytes through
+> page sizing and assembles each final wrapped page once. Keep the current
+> implementation unless repeated benchmarks show a material win with comparable
+> allocation/peak-memory results. Preserve JSON field order/escaping and empty
+> arrays, wrapper/envelope byte limits, page boundaries, error behavior,
+> watermarks, and decoded wire contracts. Compare output against the current
+> implementation on characterization fixtures, including escaping, omitted
+> fields, empty kinds, and oversized records. Do not add a pool or retain
+> scratch buffers without evidence. Acceptance: report paired benchstat and
+> allocation results on the 10K/100K `MemorySnapshotSplit` workloads; retain
+> only a measured, parity-tested change; run memorysync contract tests, full Go
+> checks, dashboard tests, and fixture-drift validation. Do not move the
+> approved benchmark baseline without its documented requalification.
+
+> **Status:** Prototype rejected. Exact-byte parity tests passed, but benchstat
+> measured 10K time/bytes/allocations at 17.96 ms, 10.92 MiB, 121 versus
+> 23.89 ms, 28.88 MiB, 10,326; 100K measured 159.4 ms, 65.04 MiB, 554.5
+> versus 187.1 ms, 231.41 MiB, 101,857. No production code was retained.
+> See [the full measurements](./performance-evaluation.md#rejected-memory-page-single-pass-encoding-2026-12-18).
+
+## Completed review follow-ups (reviewed 2026-12-18)
+
+The prompts below are kept as an audit trail. Their findings and completion
+decisions are recorded after each prompt.
+
+### A. Map executable-update flows before extracting shared code
+
+> In this repository, trace the four update mechanisms listed in
+> `docs/code-review-2026-12.md` through their current entry points, verification,
+> staging/apply, rejoin, rollback, and cleanup paths. Produce
+> `docs/update-paths.md` with state diagrams and a transition-to-test matrix.
+> Search existing tests before adding any. Identify only truly identical
+> verification/apply steps; extract a helper only when both callers have the
+> same inputs, failure semantics, trust policy, and lifecycle. Preserve
+> signature/digest verification, explicit opt-in, rejoin-before-restart, and
+> recovery behavior. Acceptance: every transition has a named automated test
+> or an explicit reason; shared extraction, if justified, removes duplicate
+> production code without introducing a generic workflow framework; relevant
+> package and full repository checks pass.
+
+> **Status:** Completed. [Update paths](./update-paths.md) maps the central,
+> peer, local-executable, and controller paths to state transitions and tests.
+> `applyRequestedUpgrade` already owns the common idle/rejoin/replacement
+> lifecycle; source-specific trust and controller authority are not identical,
+> so no additional helper was extracted.
+
+### B. Close security-claim coverage gaps, not covered behavior
+
+> Map each material security claim in `README.md` and
+> `docs/pairing-and-security.md` to the current tests. Start with the existing
+> PIN, fingerprint, loopback-only, logging-redaction, signed-update, digest, and
+> rejoin tests in `internal/peeridentity`, `internal/logging`,
+> `internal/selfupdate`, and `cmd/maistr0`. Add a test only for a named,
+> untested claim/transition. Do not copy test fixtures or validation logic
+> between packages if an existing shared helper owns the behavior. Acceptance:
+> a concise claim-to-test map, no unexplained material claim gaps, deterministic
+> tests, and unchanged fail-closed behavior.
+
+> **Status:** Completed. The [claim-to-test map](./security-claim-coverage.md)
+> covers the material positive claims. Existing tests already cover pairing,
+> trust, discovery, redaction, signed-update, digest, and rejoin paths. No
+> named untested security transition justified another test; operational and
+> timing claims are called out as not unit-testable.
+
+### C. Requalify binary-size and startup-cost evidence
+
+> Measure the current release-style `cmd/maistr0` artifact and startup path
+> against a clean baseline using the exact same Go version, GOOS/GOARCH, tags,
+> linker flags, and build command. Record raw sizes and repeated startup
+> measurements; separate binary size from cold-start latency and do not infer
+> either from dependency counts. Verify whether `internal/consensus` is in the
+> actual CLI dependency graph before proposing removal. Add a CI budget only if
+> matched results support a stable threshold and normal toolchain/release
+> changes can be handled explicitly. Acceptance: reproducible comparison,
+> evidence-based recommendation, no removed product functionality merely to
+> meet an arbitrary line or byte target.
+
+> **Status:** Completed. Matched release-style Windows/Linux amd64 sizes differ
+> by 0.0251%/0.0228%; 30 warmed `--version` launches show overlapping
+> process-start distributions. No size budget is justified. The CLI graph
+> includes `internal/consensus`, and an unstripped build has linked Raft
+> symbols; the older contrary statement in `lean-baseline.md` is superseded.
+> See [re-measurement details](./performance-evaluation.md#release-binary-size-and-cli-startup-re-check-2026-12-18).
+
+### D. Re-evaluate remaining production duplication
+
+> Re-run the repository's pinned duplicate-code scan and compare its production
+> clone groups with `docs/cleanup-inventory.md`. For each remaining group,
+> inspect callers and failure/authority/locking semantics. Consolidate only
+> behaviorally identical code behind the narrowest existing owner; keep
+> protocol-specific writers, distinct authority/merge rules, platform
+> implementations, and persistence adapters separate where behavior differs.
+> Add focused parity tests before changing owners. Acceptance: report clone
+> groups before/after, net production LOC removed (if any), targeted tests,
+> and proof that wire/storage contracts and error behavior are preserved.
+
+> **Status:** Completed. The pinned `dupl@v1.1.0 -threshold 80` scan found 45
+> groups, matching the prior scan. Remaining production candidates include
+> storage-adapter parity, backend-specific protocol code, platform locks, and
+> capacity reservations with different semantics. The closest update-signing
+> pairs retain distinct validation and error behavior. No production lines
+> were removed, so no parity tests or contract changes were needed.
+
+The security and update prompts are primarily maintainability/risk work, not
+runtime speedups. Task-history paging is the retained performance change; P18
+is documented as rejected above.
+Do not claim whole-system speed gains from a synthetic microbenchmark; profile
+the actual changed path and report allocation, CPU, peak-memory, and end-to-end
+latency separately.
+
+## Historical verification snapshot — 2026-12-11
+
+The following describes `main` @ `e4d1734`, not the current review baseline.
+It was measured on Windows/amd64 with `GOFLAGS=-buildvcs=false`:
 
 - Clean HEAD: `go build ./...`, `go vet ./...`, and full `go test -count=1 ./...`
   all **green**, including `cmd/maistr0` and the 50–63 s `internal/integration`
@@ -38,9 +221,11 @@ restricted-environment requirement):
    fixtures, `contracts/PORTING.md`, CI fixture-drift gate.
 3. **Hygiene signals** — no TODO/FIXME/nolint in prod code, justified lint
    exclusions, deliberate `.gitignore`, archived measurement JSONs.
-4. **Lean dependency surface** — 9 direct deps; `hashicorp/raft` + 8 transitives
-   reachable only through `internal/consensus` and excluded from the shipped CLI
-   binary (measured in `docs/lean-baseline.md`).
+4. **Lean dependency surface** — 9 direct deps. The October baseline's claim
+   that `internal/consensus` was excluded from the CLI dependency graph and
+   binary is superseded: the current graph includes consensus and an unstripped
+   CLI build contains linked Raft symbols. Do not remove it for size alone;
+   see the [matched re-check](./performance-evaluation.md#release-binary-size-and-cli-startup-re-check-2026-12-18).
 5. **Security depth with honesty** — mTLS + cert pinning, in-memory-only keys,
    logger redaction, docs that state what the system is *not*. The three
    `InsecureSkipVerify` uses are the deliberate pin-verified pattern.
@@ -91,6 +276,12 @@ Respect the repo's own conventions (AGENTS.md, CONTRIBUTING.md):
 - Keep prompts, keys, PINs, and private material out of logs and examples.
 
 ---
+
+## Historical prompt text — superseded where marked above
+
+The following P0–P16 wording is retained as a review record. Do not execute it
+without consulting the current status above; several tasks are complete, and
+the original acceptance facts and measurements are stale.
 
 ## Phase 0 — Immediate (minutes each; unblock everything else)
 
@@ -216,14 +407,15 @@ Respect the repo's own conventions (AGENTS.md, CONTRIBUTING.md):
 
 ### P11. Frontend uplift with a code-reduction bias
 
-> Uplift dashboard testing without growing the codebase: split `web/app_test.js`
-> (3,147 lines) into per-view/component test files; migrate `web/src/shared/*.js`
-> (26 files, 5,632 lines) to TypeScript incrementally — migrate a module only if
-> the migration lets you delete code (dead branches, duplicated shape-checking) —
-> and add state-transition tests for the pairing dialog and task list. Keep
-> `npm run typecheck` green at every step and add an ESLint config only if it
-> surfaces real deletions. Acceptance: `node --test` passes with the new layout;
-> net line count of `web/src` does not increase; CI bundle-drift gate still passes.
+> Optional maintainability work, not a runtime optimization: the current
+> `web/app_test.js` is 2,989 lines and `web/src/shared` has 8 JavaScript files
+> and 1 TypeScript file. Split tests only along clear view/component ownership,
+> preserve all assertions and the current `node --test web/app_test.js` CI
+> behavior, and avoid bulk migration to TypeScript or adding lint tools solely
+> for language/tool adoption. Do not change production code unless a concrete
+> duplicate or defect is established. Acceptance: no lost test coverage,
+> `node --test web/app_test.js` and the bundle-drift gate pass, and the change
+> reduces ongoing maintenance cost without adding abstraction.
 
 ### P12. Update-path map and state machine
 
@@ -241,11 +433,10 @@ Respect the repo's own conventions (AGENTS.md, CONTRIBUTING.md):
 
 ### P13. Consumer-driven contract check
 
-> Strengthen the contract-first advantage: add a build-time/test check that every
-> route registered in the orchestrator/nodeagent handler tables exists in
-> `contracts/openapi.yaml`, failing CI when code drifts ahead of the spec (the
-> current gate only checks fixture regeneration). Acceptance: a deliberately added
-> undocumented route makes the check fail; probe route removed afterward.
+> **Done.** `contracts/contracts_test.go` now checks registered orchestrator
+> and node-agent routes against `contracts/openapi.yaml` and rejects missing
+> operations and stale registrations. Do not implement this prompt again;
+> retain the bidirectional route test as a contract guardrail.
 
 ### P14. Security-claim regression suite
 
@@ -276,7 +467,7 @@ Respect the repo's own conventions (AGENTS.md, CONTRIBUTING.md):
 
 ---
 
-## Sequencing rationale
+## Historical sequencing rationale (2026-12-11)
 
 - **P0 → P1 first** (minutes each): unblock the build, remove dead weight.
 - **P2–P4** are test-only or test-infrastructure changes: the fastest risk
@@ -293,15 +484,12 @@ Respect the repo's own conventions (AGENTS.md, CONTRIBUTING.md):
   detection, security claims become executable, and the measured-perf culture
   gains a binary-size budget.
 
-## Highest-value new work relative to what the repo already planned
+## Highest-value work — historical ranking from 2026-12-11
 
-The repo is unusually self-aware — it already ran a lean/DRY/fast baseline, a
-December 2026 review with its own prompt series, and a profile-guided
-optimization pass. Relative to that existing plan, the highest-value additions
-here are **P2 (fuzzing — still zero targets)**, **P7 (sync dedup — the biggest
-"less code" win)**, and **P9 (memory-sync round two — the only hot path with
-proven headroom)**. Everything else largely codifies or extends plans the repo
-already has; where a prompt here duplicates `code-review-2026-12.md`, prefer the
-wording in this pack (current-state aware).
+The original ranking was based on `e4d1734` and is superseded by the current
+status above. P2 (fuzzing), P7 (shared sync paging/transport), and P9
+(memory-sync optimization) are complete. Use P17 above for the next measured
+performance opportunity; retain P11–P16 as the structural and quality
+follow-up queue.
 
-*Generated 2026-12-11 against `main` @ `e4d1734` (release 0.1.1.27).*
+*Original pack generated 2026-12-11 against `main` @ `e4d1734`.*

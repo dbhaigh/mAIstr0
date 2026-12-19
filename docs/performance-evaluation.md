@@ -684,8 +684,9 @@ peak or retained heap; no peak-memory claim is made.
   CPU to sizing each record with the JSON size encoder and 38% to the final
   `json.Marshal` of each page, so every record is encoded twice. Removing that
   changes how page bytes are produced and is left as a follow-up.
-- `taskmgr.SplitTasks` and `PageTasks` repeat the per-page sort and could use
-  `syncpage.Pager`; that is outside P9's memory-sync scope.
+- Task-history push splitting was outside P9's scope and has since been
+  optimized with `syncpage.Pager`; see
+  [the task-history measurement](#task-history-push-page-splitting-2026-12-18).
 
 Reproduce against a baseline worktree by alternating the two checkouts and
 passing the combined outputs to the pinned `benchstat` command:
@@ -736,3 +737,126 @@ compatible candidates, not that a documented 100-stream limit was reached.
 See [router controls](./configuration.md#router-controls) for the distinction.
 These results characterize the benchmark fixture and retain the historical
 Windows failures as a host-sensitive diagnostic rather than a capacity claim.
+
+## Task-history push page splitting (2026-12-18)
+
+`tasksync.Transfer.Dispatch` calls `taskmgr.SplitTasks` before marshaling and
+posting task-history pages. Previously, `SplitTasks` called stateless
+`PageTasks` for every page, rebuilding the record slice and sorting the full
+snapshot each time. It now constructs the records once and uses the existing
+`syncpage.Pager`, following `memory.SplitSnapshot`. `PageTasks` remains
+stateless for independently requested GET pages. Tests compare split pages and
+their JSON with the repeated-`PageTasks` reference across multiple origins,
+legacy records, duplicate keys, nil entries, and page boundaries.
+
+Ten-sample `benchstat` comparison on Windows/amd64 (AMD Ryzen AI 9 HX 370,
+Go 1.27.5, `-cpu=2`, `-benchtime=200ms`) used shuffled synthetic task histories,
+1 MiB pages, and the same benchmark harness on both sides. The benchmark
+includes `SplitTasks` and per-page JSON marshaling; it does not include HTTP
+transport or peer latency.
+
+The before and after runs used:
+
+```powershell
+$env:GOFLAGS = '-buildvcs=false'
+go test ./internal/taskmgr -run '^$' -bench '^BenchmarkTaskSyncPageSplit$' -benchmem -count=10 -benchtime=200ms -cpu=2
+```
+
+The comparison used `golang.org/x/perf/cmd/benchstat` at
+`v0.0.0-20261009192801-be2c69fb417e`.
+
+| Workload | Time/op | Bytes/op | Allocs/op | Pages/op |
+|---|---:|---:|---:|---:|
+| 10K tasks | 15.04 -> 11.31 ms (-24.79%) | 12.71 -> 10.01 MiB (-21.21%) | 10.12k -> 10.10k (-0.13%) | 3 -> 3 |
+| 100K tasks | 585.3 -> 108.8 ms (-81.41%) | 274.43 -> 55.32 MiB (-79.84%) | 100.7k -> 100.5k (-0.16%) | 21 -> 21 |
+
+`benchstat` reported p<0.001 for the time and byte reductions. The benchmark's
+1 MiB page cap is configurable and intentionally exercises many-page splitting;
+it is lower than the default 64 MiB sync limit, so these numbers are not a
+production-latency claim for the default configuration. The benchmark was not
+added to the approved regression gate; doing so requires the documented
+baseline requalification.
+
+## Rejected memory page single-pass encoding (2026-12-18)
+
+The existing `BenchmarkMemorySnapshotSplit` measured the push splitter plus
+per-page JSON marshaling. A one-pass prototype cached each encoded record and
+assembled pages from `json.RawMessage`, then ran the same 10K/100K fixtures,
+1 MiB page limit, and 10-sample benchmark. A targeted wire-parity test passed
+for all record kinds, escaping, optional fields, empty arrays, watermarks, page
+boundaries, and the node-ID wrapper. The prototype was discarded because it
+was slower and allocated substantially more.
+
+The command was:
+
+```powershell
+$env:GOFLAGS = '-buildvcs=false'
+go test ./internal/memory -run '^$' -bench '^BenchmarkMemorySnapshotSplit(Encoded)?$' -benchmem -count=10
+```
+
+The raw benchmark samples were compared using
+`golang.org/x/perf/cmd/benchstat@v0.0.0-20261009192801-be2c69fb417e`:
+
+| Workload | Typed page path | One-pass prototype | Change |
+|---|---:|---:|---:|
+| 10K time/op | 17.96 ms | 23.89 ms | +33.04% (p<0.001) |
+| 10K bytes/op | 10.92 MiB | 28.88 MiB | +164.42% (p<0.001) |
+| 10K allocs/op | 121 | 10,326 | +8,433.88% (p<0.001) |
+| 100K time/op | 159.4 ms | 187.1 ms | +17.40% (p<0.001) |
+| 100K bytes/op | 65.04 MiB | 231.41 MiB | +255.82% (p<0.001) |
+| 100K allocs/op | 554.5 | 101,857 | +18,269.16% (p<0.001) |
+
+These are allocation counts/bytes, not a peak-RSS measurement. The prototype
+was removed; no page-encoding API, wire-format change, or production
+optimization was retained. The next attempt would need a bounded reusable
+encoder that avoids one allocation per record and demonstrates lower
+end-to-end transfer cost before adding more complexity.
+
+## Release binary size and CLI startup re-check (2026-12-18)
+
+Matched the clean `aad43e4` baseline against the current worktree with Go
+1.27.5, `GOFLAGS=-buildvcs=false`, `CGO_ENABLED=0`, `GOOS`/`GOARCH` set per
+target, and the release settings from `build/build.ps1`: `-trimpath` and
+`-ldflags "-s -w -X github.com/maistr0/maistr0/internal/version.Value=0.1.1.27"`.
+Both builds used the same `go build ... .\cmd\maistr0` command and temporary
+output paths; no `dist` artifact was overwritten.
+
+The release-style build command for each target was:
+
+```powershell
+$env:GOFLAGS = '-buildvcs=false'
+$env:CGO_ENABLED = '0'
+$version = '0.1.1.27'
+$ldflags = "-s -w -X github.com/maistr0/maistr0/internal/version.Value=$version"
+$env:GOOS = 'windows'; $env:GOARCH = 'amd64'
+go build -trimpath -ldflags $ldflags -o "$env:TEMP\maistr0-windows-amd64.exe" .\cmd\maistr0
+$env:GOOS = 'linux'; $env:GOARCH = 'amd64'
+go build -trimpath -ldflags $ldflags -o "$env:TEMP\maistr0-linux-amd64" .\cmd\maistr0
+```
+
+The clean `aad43e4` worktree ran the same commands with distinct output names.
+
+| Target | Clean `aad43e4` | Current worktree | Difference |
+|---|---:|---:|---:|
+| Windows/amd64 | 18,348,032 bytes | 18,352,640 bytes | +4,608 (+0.0251%) |
+| Linux/amd64 | 17,965,216 bytes | 17,969,312 bytes | +4,096 (+0.0228%) |
+
+Startup was measured separately by launching the Windows binary with
+`--version`, redirecting both output streams, and timing process start through
+exit with `Stopwatch`. After three warmups per binary, 30 measured launches
+were interleaved baseline/candidate. This is a warmed CLI parse-and-exit
+measurement, not cold service startup or full node/orchestrator readiness.
+
+| Binary | Runs | Minimum | p50 | p95 | Maximum |
+|---|---:|---:|---:|---:|---:|
+| Clean baseline | 30 | 10.957 ms | 15.712 ms | 19.822 ms | 20.450 ms |
+| Current worktree | 30 | 11.007 ms | 16.447 ms | 20.083 ms | 20.884 ms |
+
+The sub-millisecond median difference is within this shared Windows host's
+process-start noise; it does not support a startup regression or an
+improvement claim. These matched sizes do not support adding a binary-size
+budget. The current compile graph includes `internal/consensus`; an unstripped
+CLI build contains linked `hashicorp/raft` symbols. The release binary's
+`-s -w` flags remove symbol-table evidence, so the package graph and unstripped
+link are the basis for that dependency conclusion, not the stripped binary's
+symbol scan.
