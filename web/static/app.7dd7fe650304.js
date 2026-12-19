@@ -134,6 +134,8 @@
   };
   var taskHistoryPage = {
     items: [],
+    pageIDs: /* @__PURE__ */ new Set(),
+    failure: "",
     nextCursor: "",
     hasMore: false,
     loading: false,
@@ -640,6 +642,7 @@
         top.setAttribute("aria-hidden", "true");
         bottom.setAttribute("aria-hidden", "true");
         container.replaceChildren(top, content, bottom);
+        container.setAttribute("aria-busy", "false");
         container.classList.add("virtual-list-container");
         state = { top, content, bottom, items: [], options, frame: 0, heights: /* @__PURE__ */ new Map(), observer: null };
         state.onScroll = () => {
@@ -647,6 +650,7 @@
           const raf = root2.requestAnimationFrame || ((callback) => root2.setTimeout(callback, 16));
           state.frame = raf(() => {
             state.frame = 0;
+            if (virtualState.get(container) !== state) return;
             renderVirtualList(container, state.items, state.options);
           });
         };
@@ -667,7 +671,6 @@
         }
         virtualState.set(container, state);
       }
-      container.setAttribute("aria-busy", "false");
       state.items = items;
       state.options = options;
       const keyOf = options.keyOf || ((item, index) => item.id ?? index);
@@ -733,6 +736,20 @@
       state.heights.delete(node.dataset.virtualKey);
       renderVirtualList(container, state.items, state.options);
     }
+    function appendLoadError(container, label, retry) {
+      const message = document.createElement("div");
+      message.className = "history-error";
+      message.setAttribute("role", "alert");
+      message.textContent = `Unable to load ${label}. `;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "icon-button";
+      button.textContent = "Retry";
+      button.setAttribute("aria-label", `Retry loading ${label}`);
+      button.addEventListener("click", retry);
+      message.appendChild(button);
+      container.appendChild(message);
+    }
     function renderSkeleton(container, count = 3) {
       if (!container) return;
       const state = virtualState.get(container);
@@ -758,6 +775,7 @@
       container.replaceChildren(...placeholders);
     }
     return Object.freeze({
+      appendLoadError,
       appendVirtualListItem,
       getVirtualRange,
       patchKeyedChildren,
@@ -2103,14 +2121,19 @@ ${escapeHtml(tr.output.node_reply)}</div>
         const raf = globalThis.requestAnimationFrame || ((callback) => setTimeout(callback, 16));
         state.frame = raf(() => {
           state.frame = 0;
+          if (container.__taskTableState !== state) return;
           renderTaskHistoryTable(container, state.tasks, state.idPrefix, state.linkNodes);
         });
       };
       container.addEventListener?.("scroll", state.onScroll, { passive: true });
       container.__taskTableState = state;
     }
+    if (state.tasks !== tasks && (state.heights.size || state.expanded.size)) {
+      const visible = new Set(tasks.map((task) => task.id));
+      for (const id of state.heights.keys()) if (!visible.has(id)) state.heights.delete(id);
+      for (const id of state.expanded) if (!visible.has(id)) state.expanded.delete(id);
+    }
     state.tasks = tasks;
-    container.setAttribute?.("aria-busy", "false");
     state.idPrefix = idPrefix;
     state.linkNodes = linkNodes;
     const virtualized = tasks.length > 80;
@@ -2146,11 +2169,10 @@ ${escapeHtml(tr.output.node_reply)}</div>
     dashboardDOM.patchKeyedChildren(state.rows, tasks.slice(range.start, range.end), {
       keyOf: (task) => task.id,
       signatureOf: (task) => JSON.stringify({ task, idPrefix, linkNodes }),
-      renderItem: (t, visibleIndex) => {
-        const index = range.start + visibleIndex;
+      renderItem: (t) => {
         const status2 = validStatuses.has(t.status) ? t.status : "unknown";
         const isExpanded = state.expanded.has(t.id);
-        const detailsId = `${idPrefix}-details-${index}`;
+        const detailsId = `${idPrefix}-details-${encodeURIComponent(t.id)}`;
         const subtasks = t.subtasks || [];
         const completedCount = subtasks.filter((subtask) => subtask.status === "completed").length;
         const subtaskHTML = subtasks.map((s) => {
@@ -2271,26 +2293,14 @@ ${escapeHtml(tr.output.node_reply)}</div>
       if (height > 0) state.heights.set(row.dataset.taskId, height);
     });
   }
-  function renderTasks(tasks, hasMore = false, loading = false) {
+  function renderTasks(tasks, hasMore = false, loading = false, failure = "") {
     if (!tasksList) return;
     tasksList.querySelector?.(".history-load-more")?.remove();
+    tasksList.querySelector?.(".history-error")?.remove();
     tasksList.setAttribute?.("aria-busy", String(loading));
-    if (!tasks || tasks.length === 0) {
-      tasksList.__taskTableState?.table.remove?.();
-      delete tasksList.__taskTableState;
-      if (loading) {
-        dashboardDOM.renderSkeleton(tasksList, 3);
-        if (taskHistoryCount) taskHistoryCount.textContent = dashboardViewModel.taskHistoryCountLabel(0, 0);
-        return;
-      }
-      tasksList.innerHTML = '<p class="task-history-empty">No tasks submitted yet.</p>';
-      if (taskHistoryCount) taskHistoryCount.textContent = dashboardViewModel.taskHistoryCountLabel(0, 0);
-      appendTaskHistoryLoadMore(hasMore, loading);
-      return;
-    }
     const query = (taskHistorySearch?.value || "").trim().toLowerCase();
     const statusFilter = taskHistoryStatus?.value || "all";
-    const orderedTasks = [...tasks].filter((task) => {
+    const orderedTasks = (tasks || []).filter((task) => {
       const status2 = task.status || "unknown";
       if (statusFilter !== "all" && status2 !== statusFilter) return false;
       if (!query) return true;
@@ -2316,17 +2326,33 @@ ${escapeHtml(tr.output.node_reply)}</div>
       (a, b) => new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0)
     );
     if (taskHistoryCount) {
-      taskHistoryCount.textContent = dashboardViewModel.taskHistoryCountLabel(orderedTasks.length, tasks.length);
+      taskHistoryCount.textContent = failure && !orderedTasks.length ? "" : dashboardViewModel.taskHistoryCountLabel(orderedTasks.length, tasks?.length || 0);
     }
     if (orderedTasks.length === 0) {
-      tasksList.__taskTableState?.table.remove?.();
-      delete tasksList.__taskTableState;
-      tasksList.innerHTML = '<p class="task-history-empty">No tasks match the selected filters.</p>';
-      appendTaskHistoryLoadMore(hasMore, loading);
-      return;
+      const state = tasksList.__taskTableState;
+      if (state) {
+        tasksList.removeEventListener?.("scroll", state.onScroll);
+        delete tasksList.__taskTableState;
+      }
+      if (loading) {
+        dashboardDOM.renderSkeleton(tasksList, 3);
+        return;
+      }
+      const empty = query || statusFilter !== "all" ? "No tasks match the selected filters." : "No tasks submitted yet.";
+      tasksList.innerHTML = failure ? "" : `<p class="task-history-empty">${empty}</p>`;
+    } else {
+      renderTaskHistoryTable(tasksList, orderedTasks, "task-history");
     }
-    renderTaskHistoryTable(tasksList, orderedTasks, "task-history");
-    appendTaskHistoryLoadMore(hasMore, loading);
+    if (failure) {
+      const more = failure === "more";
+      dashboardDOM.appendLoadError(
+        tasksList,
+        more ? "more tasks" : "task history",
+        more ? loadMoreTaskHistory : () => refreshTaskHistory()
+      );
+    } else {
+      appendTaskHistoryLoadMore(hasMore, loading);
+    }
   }
   function appendTaskHistoryLoadMore(hasMore, loading) {
     if (!hasMore || !tasksList) return;
@@ -4200,26 +4226,47 @@ ${s.output || s.error || ""}`)
   });
 
   // src/views/memory.js
+  var memoryGeneration = 0;
+  var memorySections = {
+    insights: { container: learningSummary, label: "learning insights", count: 1, render: renderLearning },
+    facts: { container: factsList, label: "remembered facts", count: 2, render: renderFacts },
+    experiences: { container: experiencesList, label: "experiences", count: 3, render: renderExperiences },
+    dialogues: { container: transcriptsList, label: "stored conversations", count: 2, render: renderTranscripts }
+  };
   async function refreshMemory() {
-    dashboardDOM.renderSkeleton(factsList, 2);
-    dashboardDOM.renderSkeleton(experiencesList, 3);
-    dashboardDOM.renderSkeleton(transcriptsList, 2);
-    try {
-      const query = memorySearch?.value.trim() || "";
-      const experienceURL = query ? `/api/memory/experiences?q=${encodeURIComponent(query)}` : "/api/memory/experiences";
-      const [insights, facts, experiences, dialogues] = await Promise.all([
-        fetchJSON("/api/memory/insights"),
-        fetchMemoryHistoryPage("facts", "/api/memory/facts", true),
-        fetchMemoryHistoryPage("experiences", experienceURL, true),
-        fetchMemoryHistoryPage("dialogues", "/api/memory/dialogues", true)
-      ]);
-      renderLearning(insights);
-      renderFacts(facts, memoryHistoryPages.facts.hasMore, memoryHistoryPages.facts.loading);
-      renderExperiences(experiences, memoryHistoryPages.experiences.hasMore, memoryHistoryPages.experiences.loading);
-      renderTranscripts(dialogues, memoryHistoryPages.dialogues.hasMore, memoryHistoryPages.dialogues.loading);
-    } catch (err) {
-      console.error("memory refresh failed", err);
+    memoryGeneration++;
+    await Promise.all(Object.keys(memorySections).map((name) => loadMemorySection(name)));
+  }
+  async function loadMemorySection(name, more = false) {
+    const generation = memoryGeneration;
+    const { container, label, count, render } = memorySections[name];
+    if (!container) return;
+    const state = memoryHistoryPages[name];
+    const query = name === "experiences" && memorySearch?.value.trim();
+    const url = `/api/memory/${name}` + (query ? `?q=${encodeURIComponent(query)}` : "");
+    if (more && state.url !== url) more = false;
+    if (more) {
+      if (state.loading || !state.hasMore || !state.nextCursor) return;
+      container.querySelector(".history-error")?.remove();
+      container.setAttribute("aria-busy", "true");
+      appendMemoryLoadMore(container, name, true, true);
+    } else {
+      dashboardDOM.renderSkeleton(container, count);
     }
+    let result;
+    try {
+      result = state ? await fetchMemoryHistoryPage(name, url, !more) : await fetchJSON(url);
+    } catch {
+      if (generation !== memoryGeneration) return;
+      console.error("Memory request failed", name);
+      if (more) container.querySelector(".history-load-more")?.remove();
+      else container.replaceChildren();
+      dashboardDOM.appendLoadError(container, label, () => loadMemorySection(name, more));
+      return;
+    } finally {
+      if (generation === memoryGeneration) container.setAttribute("aria-busy", "false");
+    }
+    if (generation === memoryGeneration) render(result, state?.hasMore);
   }
   async function fetchMemoryHistoryPage(name, baseURL, reset = false) {
     const state = memoryHistoryPages[name];
@@ -4243,7 +4290,10 @@ ${s.output || s.error || ""}`)
       const response = await fetchJSON(url);
       const page = Array.isArray(response) ? { items: response, next_cursor: "", has_more: false } : response;
       if (generation !== state.generation) return state.items;
-      const items = Array.isArray(page?.items) ? page.items : [];
+      if (!Array.isArray(page?.items) || page.has_more && !page.next_cursor) {
+        throw new Error(`invalid ${name} history page`);
+      }
+      const items = page.items;
       if (reset) {
         state.items = items;
       } else {
@@ -4259,18 +4309,6 @@ ${s.output || s.error || ""}`)
       if (generation === state.generation) state.loading = false;
     }
   }
-  async function loadMoreMemoryHistory(name) {
-    const state = memoryHistoryPages[name];
-    if (!state || state.loading || !state.hasMore || !state.nextCursor) return;
-    try {
-      await fetchMemoryHistoryPage(name, state.url);
-    } catch (err) {
-      console.error(`loading more ${name} failed`, err);
-    }
-    if (name === "facts") renderFacts(state.items, state.hasMore, state.loading);
-    if (name === "experiences") renderExperiences(state.items, state.hasMore, state.loading);
-    if (name === "dialogues") renderTranscripts(state.items, state.hasMore, state.loading);
-  }
   function appendMemoryLoadMore(container, name, hasMore, loading) {
     if (!container || !hasMore) return;
     container.querySelector(".history-load-more")?.remove();
@@ -4279,7 +4317,7 @@ ${s.output || s.error || ""}`)
     button.type = "button";
     button.textContent = loading ? "Loading…" : "Load more";
     button.disabled = loading;
-    button.addEventListener("click", () => loadMoreMemoryHistory(name));
+    button.addEventListener("click", () => loadMemorySection(name, true));
     container.appendChild(button);
   }
   function renderLearning(insights) {
@@ -4763,8 +4801,9 @@ ${s.output || s.error || ""}`)
       refreshInFlight = false;
     }
   }
+  var taskHistoryPageSize = 50;
   function taskHistoryURL(cursor = "") {
-    const params = new URLSearchParams({ page_size: "50" });
+    const params = new URLSearchParams({ page_size: String(taskHistoryPageSize) });
     const query = (taskHistorySearch2?.value || "").trim();
     const status2 = taskHistoryStatus2?.value || "all";
     if (query) params.set("q", query);
@@ -4773,85 +4812,76 @@ ${s.output || s.error || ""}`)
     return `/api/tasks?${params}`;
   }
   function normalizeHistoryPage(response) {
-    return Array.isArray(response) ? { items: response, next_cursor: "", has_more: false } : {
-      items: Array.isArray(response?.items) ? response.items : [],
-      next_cursor: response?.next_cursor || "",
-      has_more: Boolean(response?.has_more)
+    if (Array.isArray(response)) return { items: response, next_cursor: "", has_more: false };
+    if (!Array.isArray(response?.items)) throw new Error("invalid task history page");
+    if (response.has_more && !response.next_cursor) throw new Error("task history page omitted its continuation cursor");
+    return {
+      items: response.items,
+      next_cursor: response.next_cursor || "",
+      has_more: Boolean(response.has_more)
     };
   }
-  function sortTaskHistory(items) {
-    return items.sort(
-      (a, b) => new Date(b.updated_at || b.created_at || 0).getTime() - new Date(a.updated_at || a.created_at || 0).getTime()
-    );
+  function taskTime(task) {
+    return new Date(task.updated_at || task.created_at || 0).getTime();
   }
-  async function refreshTaskHistory(reset = false) {
-    const query = (taskHistorySearch2?.value || "").trim();
-    const status2 = taskHistoryStatus2?.value || "all";
-    const filterKey = JSON.stringify([query, status2]);
-    if (reset || !taskHistoryPage2.initialized || filterKey !== taskHistoryPage2.filterKey) {
+  function mergeTaskHistory(tasks, source2) {
+    const byID = new Map(taskHistoryPage2.items.map((task) => [task.id, task]));
+    for (const task of tasks) {
+      if (source2 === "page") taskHistoryPage2.pageIDs.add(task.id);
+      const current = byID.get(task.id);
+      if (current) {
+        const sameOrigin = task.origin && task.origin === current.origin;
+        const order = sameOrigin && task.sequence && current.sequence && task.sequence !== current.sequence ? task.sequence - current.sequence : taskTime(task) - taskTime(current);
+        if (order < 0 || order === 0 && source2 === "page") continue;
+      }
+      byID.set(task.id, task);
+    }
+    let liveCount = 0;
+    taskHistoryPage2.items = [...byID.values()].sort((a, b) => taskTime(b) - taskTime(a) || b.id.localeCompare(a.id)).filter((task) => taskHistoryPage2.pageIDs.has(task.id) || ++liveCount <= taskHistoryPageSize);
+  }
+  function refreshTaskHistory(reset = false) {
+    return requestTaskHistory(reset ? "reset" : "refresh");
+  }
+  function loadMoreTaskHistory() {
+    return requestTaskHistory("more");
+  }
+  async function requestTaskHistory(mode) {
+    const filterKey = taskHistoryURL();
+    if (mode === "reset" || !taskHistoryPage2.initialized || filterKey !== taskHistoryPage2.filterKey) {
       taskHistoryPage2.generation++;
       taskHistoryPage2.items = [];
+      taskHistoryPage2.pageIDs = /* @__PURE__ */ new Set();
       taskHistoryPage2.nextCursor = "";
       taskHistoryPage2.hasMore = false;
       taskHistoryPage2.loading = false;
       taskHistoryPage2.initialized = false;
       taskHistoryPage2.filterKey = filterKey;
-      reset = true;
+      mode = "reset";
     }
     if (taskHistoryPage2.loading) return;
+    if (mode === "more" && (!taskHistoryPage2.hasMore || !taskHistoryPage2.nextCursor)) return;
     const generation = taskHistoryPage2.generation;
+    taskHistoryPage2.failure = "";
     taskHistoryPage2.loading = true;
     renderTasks(taskHistoryPage2.items, taskHistoryPage2.hasMore, true);
     try {
-      const page = normalizeHistoryPage(await fetchJSON(taskHistoryURL()));
+      const url = mode === "more" ? taskHistoryURL(taskHistoryPage2.nextCursor) : filterKey;
+      const page = normalizeHistoryPage(await fetchJSON(url));
       if (generation !== taskHistoryPage2.generation) return;
-      if (reset) {
-        taskHistoryPage2.items = page.items;
+      mergeTaskHistory(page.items, "page");
+      if (mode !== "refresh") {
         taskHistoryPage2.nextCursor = page.next_cursor;
         taskHistoryPage2.hasMore = page.has_more;
-      } else {
-        const updated = new Map(taskHistoryPage2.items.map((task) => [task.id, task]));
-        for (const task of page.items) updated.set(task.id, task);
-        taskHistoryPage2.items = sortTaskHistory([...updated.values()]);
-        taskHistoryPage2.hasMore ||= page.has_more;
       }
       taskHistoryPage2.initialized = true;
-    } catch (err) {
-      console.error("task history refresh failed", err);
-    } finally {
-      if (generation === taskHistoryPage2.generation) {
-        taskHistoryPage2.loading = false;
-        renderTasks(taskHistoryPage2.items, taskHistoryPage2.hasMore, false);
-      }
-    }
-  }
-  async function loadMoreTaskHistory() {
-    const filterKey = JSON.stringify([
-      (taskHistorySearch2?.value || "").trim(),
-      taskHistoryStatus2?.value || "all"
-    ]);
-    if (filterKey !== taskHistoryPage2.filterKey) {
-      await refreshTaskHistory(true);
-      return;
-    }
-    if (taskHistoryPage2.loading || !taskHistoryPage2.hasMore || !taskHistoryPage2.nextCursor) return;
-    const generation = taskHistoryPage2.generation;
-    taskHistoryPage2.loading = true;
-    renderTasks(taskHistoryPage2.items, taskHistoryPage2.hasMore, true);
-    try {
-      const page = normalizeHistoryPage(await fetchJSON(taskHistoryURL(taskHistoryPage2.nextCursor)));
+    } catch {
       if (generation !== taskHistoryPage2.generation) return;
-      const updated = new Map(taskHistoryPage2.items.map((task) => [task.id, task]));
-      for (const task of page.items) updated.set(task.id, task);
-      taskHistoryPage2.items = sortTaskHistory([...updated.values()]);
-      taskHistoryPage2.nextCursor = page.next_cursor;
-      taskHistoryPage2.hasMore = page.has_more;
-    } catch (err) {
-      console.error("loading more task history failed", err);
+      taskHistoryPage2.failure = mode === "more" ? "more" : "refresh";
+      console.error("Task history request failed", mode);
     } finally {
       if (generation === taskHistoryPage2.generation) {
         taskHistoryPage2.loading = false;
-        renderTasks(taskHistoryPage2.items, taskHistoryPage2.hasMore, false);
+        renderTasks(taskHistoryPage2.items, taskHistoryPage2.hasMore, false, taskHistoryPage2.failure);
       }
     }
   }
@@ -4864,7 +4894,6 @@ ${s.output || s.error || ""}`)
         if (cursor) params.set("cursor", cursor);
         const page = normalizeHistoryPage(await fetchJSON(`/api/tasks?${params}`));
         tasks.push(...page.items);
-        if (page.has_more && !page.next_cursor) throw new Error("task history page omitted its continuation cursor");
         cursor = page.next_cursor;
       } while (cursor);
       await copyText(taskText(tasks), copyTasksBtn);
@@ -4874,9 +4903,8 @@ ${s.output || s.error || ""}`)
     }
   }
   function mergeLiveTaskHistory(tasks) {
-    if (!taskHistoryPage2.initialized || !taskHistoryPage2.items.length) return;
-    const updates = new Map((tasks || []).map((task) => [task.id, task]));
-    taskHistoryPage2.items = sortTaskHistory(taskHistoryPage2.items.map((task) => updates.get(task.id) || task));
+    if (!taskHistoryPage2.initialized && !taskHistoryPage2.loading) return;
+    mergeTaskHistory(tasks, "live");
   }
   async function refreshDiscovery() {
     try {
@@ -5026,7 +5054,7 @@ ${s.output || s.error || ""}`)
         model: item.model
       }))
     }));
-    const taskSignature = JSON.stringify(dashboardState2.tasks.map((task) => [task.id, task.updated_at]));
+    const taskSignature = JSON.stringify(dashboardState2.tasks.map((task) => [task.id, task.updated_at, task.sequence, task.status]));
     const activitySignature = JSON.stringify(taskState);
     const peerState = (snap.discovery || []).map((peer) => ({
       id: peer.id,
@@ -5091,7 +5119,7 @@ ${s.output || s.error || ""}`)
       signatures.discovery = peerSignature;
     }
     if (loadedDashboardPanels.has("tasks-panel") && taskSignature !== signatures.tasks) {
-      renderTasks(taskHistoryPage2.items, taskHistoryPage2.hasMore, taskHistoryPage2.loading);
+      renderTasks(taskHistoryPage2.items, taskHistoryPage2.hasMore, taskHistoryPage2.loading, taskHistoryPage2.failure);
       signatures.tasks = taskSignature;
     }
     if (overviewChanged) refreshOverviewTimes();

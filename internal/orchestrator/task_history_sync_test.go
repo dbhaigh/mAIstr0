@@ -135,12 +135,16 @@ func TestTaskHistorySyncCommitsOnlyAfterAllPages(t *testing.T) {
 	}
 	watermarks := taskmgr.SnapshotWatermarks(remoteTasks)
 
-	for _, failSecondPage := range []bool{false, true} {
-		name := "completed transfer"
-		if failSecondPage {
-			name = "interrupted transfer"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		failSecond   bool
+		repeatCursor bool
+	}{
+		{name: "completed transfer"},
+		{name: "interrupted transfer", failSecond: true},
+		{name: "repeated cursor", repeatCursor: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			followupPages := 0
 			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.Path != "/tasks" {
@@ -154,7 +158,7 @@ func TestTaskHistorySyncCommitsOnlyAfterAllPages(t *testing.T) {
 				}
 				if cursor != nil {
 					followupPages++
-					if failSecondPage {
+					if tc.failSecond || (tc.repeatCursor && followupPages > 1) {
 						http.Error(w, "injected page failure", http.StatusInternalServerError)
 						return
 					}
@@ -171,6 +175,9 @@ func TestTaskHistorySyncCommitsOnlyAfterAllPages(t *testing.T) {
 					return
 				}
 				if more {
+					if tc.repeatCursor && cursor != nil {
+						nextCursor = cursor
+					}
 					if err := memory.SetSyncPageResponseHeader(w, nextCursor); err != nil {
 						http.Error(w, err.Error(), http.StatusInternalServerError)
 						return
@@ -195,7 +202,10 @@ func TestTaskHistorySyncCommitsOnlyAfterAllPages(t *testing.T) {
 			}
 			gotTasks := len(manager.All())
 			gotWatermarks := store.PeerWatermarks("worker")
-			if failSecondPage {
+			if tc.failSecond || tc.repeatCursor {
+				if followupPages != 1 {
+					t.Fatalf("requested %d follow-up pages after a bad second page, want 1", followupPages)
+				}
 				if gotTasks != 0 || len(gotWatermarks) != 0 {
 					t.Fatalf("interrupted transfer applied %d tasks and watermarks %v", gotTasks, gotWatermarks)
 				}

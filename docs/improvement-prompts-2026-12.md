@@ -4,7 +4,212 @@ This self-contained prompt pack is maintained against the current repository.
 The original review snapshot from 2026-12-11 is retained below for history;
 its completion claims and measurements are superseded by this refresh.
 
-**Current review baseline:** `main` @ `aad43e4` (2026-12-18), release 0.1.1.27.
+**Review baseline:** `e4b5392` (2026-12-18), release 0.1.1.27.
+The [0.1.1.28 changelog](../changelog.md#01128-2026-12-19) covers the resulting fixes.
+
+## Completed prompts P19 to P25
+
+This pass covered task history, paged synchronization and dashboard refreshes,
+not the entire product. After the earlier P11 and P15 work recorded below,
+P19–P24 were implemented in order. P25 was measurement-only.
+
+- **P19:** `PageRecent` keeps the cache protected from validation or rebuild
+  through page selection. The concurrent test checks 2,000 reads of one
+  permanent task; the focused suite passed 20 repetitions.
+- **P20:** Task and memory pulls reject stalled or regressing cursors and
+  changed bounds. A bad second page stops the pull without importing
+  partial tasks or updating peer watermarks.
+- **P21:** Paged tasks use the configured budget up to 64 MiB. Handler tests
+  traverse three tasks exactly once at 8,192 and 4,096 bytes and verify
+  HTTP 413 for a single task that cannot fit.
+- **P22–P23:** The Tasks panel reconciles loaded pages and a bounded live
+  window by ID, ignores older updates, and distinguishes request failures
+  from empty results. Retrying a continuation preserves the cursor.
+- **P24:** Memory sections render and retry independently. Deferred-response
+  tests cover stale successes and errors, search resets and pagination.
+- **P25:** [Receiver measurements](./performance-evaluation.md#memory-snapshot-receiver-assembly-2026-12-18)
+  found fewer allocated bytes but more retained heap and no demonstrated
+  latency gain. The slice-reuse overlay was discarded.
+
+The observations below come from temporary Go test overlays with synthetic
+data and Node VM probes of the dashboard source, not a live cluster. The
+existing task-manager, memory-sync, shared pager, two history handler tests
+and 89 dashboard tests passed at the review revision. These probes describe
+specific cases, not production failure rates.
+
+The original prompts below are an audit trail, not an outstanding queue.
+Use their reproducers and acceptance criteria when investigating a regression.
+
+### Execution rules for P19 to P25
+
+- Read `AGENTS.md`, `CONTRIBUTING.md`, the named paths and their current
+  callers/tests. Check for intervening fixes. For P19–P24 reproduce first,
+  add a focused failing regression test, then make the smallest correction.
+  If the case no longer reproduces, report the evidence instead of refactoring.
+- Preserve API and storage formats, compatibility paths, authority checks,
+  lock order and cancellation. No new dependencies, broad rewrites, raw
+  content in diagnostics, or changes to goldens or gate baselines. Update
+  relevant docs and `changelog.md` for user-visible changes.
+- Run focused checks first. For dashboard changes run `npm --prefix web run
+  typecheck` and `npm --prefix web run build`; regenerate rather than hand-edit
+  the embedded assets. For implementation changes run `go build ./...`,
+  `go vet ./...`, `go test ./...`, `node --test web/app_test.js`, and the
+  documented race checks for concurrency changes. Report the reproducer,
+  changed files, before/after behavior, exact results, skipped checks and
+  remaining risks. Stop for review; do not commit or push.
+
+### P19. Keep task-history reads consistent during writes
+
+**Observed:** With one permanent task, a writer changing its timestamp and
+invalidating the cache under the manager lock, 239 of 10,000 unfiltered
+first-page reads returned zero items in one run. This is a gap between lock
+acquisitions, not evidence of an unsynchronized memory access.
+
+> Follow "Execution rules for P19 to P25" in `docs/improvement-prompts-2026-12.md`.
+> Fix `Manager.PageRecent` in `internal/taskmgr/paging.go`. It releases the
+> lock after checking or rebuilding the cache and reacquires it to iterate.
+> `invalidateRecentTasksLocked` in `model.go` can clear the slice in between.
+> Compare `Recent` in `query.go`. Ensure the cache is valid under the same
+> lock that protects its use, including the rebuild path. Keep the shared
+> read fast path; do not clone all history, upgrade a held read lock, or
+> return mutable task pointers. Extend `recent_cache_test.go` or `paging_test.go`
+> with a bounded concurrent reader/writer case using one always-present
+> matching task. Join the writer, avoid sleeps, exercise warm and invalidated
+> states, and assert every first page contains that task. Preserve timestamp
+> and ID ordering, filters, byte limits, cursors and clone isolation. Run
+> `go test -count=20 ./internal/taskmgr -run 'Recent|PageRecent'` and the
+> orchestrator history handler tests. A clean race detector alone is not proof.
+
+### P20. Require forward progress and a fixed snapshot during sync
+
+**Observed:** In three-response memory pulls a repeated continuation cursor
+was accepted and a changed upper watermark of 4 replaced the initial 3.
+Both returned success. The [sync protocol](./memory-sync.md) specifies a
+fixed upper watermark; the test did not demonstrate lost production records.
+
+> Follow "Execution rules for P19 to P25" in `docs/improvement-prompts-2026-12.md`.
+> In `internal/memorysync/exchange.go`, make `Exchange.FetchPages` enforce the
+> documented fixed upper watermark and forward progress for both task and
+> memory pulls. Trace `syncpage.fill`, the bbolt pager, both `Transfer.Fetch`
+> adapters and the memory body's final-watermark fallback before editing.
+> Compare per-origin positions, not encoded strings. A continuation must
+> advance at least one position without losing prior progress. Distinguish
+> the initial request's peer watermarks from its page cursor. Reject a
+> repeated or regressing cursor or conflicting upper bound before merging
+> that page or requesting another. Do not let a conflicting terminal body
+> silently override the pinned upper bound. Preserve legitimate mixed-version
+> fallbacks, legacy numbering, empty v3 responses, compression, byte/status
+> accounting and cancellation. Use finite fake responses in
+> `internal/memorysync/transport_test.go` and a task adapter or caller test.
+> Assert a bad second page stops at two requests, returns an attributed error
+> without record content, and cannot advance persisted peer watermarks.
+> Include a successful multi-origin transition and a valid final page.
+> Run `go test ./internal/memorysync ./internal/tasksync ./internal/memory ./internal/orchestrator ./internal/nodeagent`.
+
+### P21. Size task pages against the response budget
+
+**Observed:** With three tasks containing 3,000-character descriptions,
+`GET /api/tasks?page_size=3` returned 200 (10,860 bytes) at the default
+limit but 413 at 8,192 bytes. A one-task page including its cursor fit
+(3,880 bytes). The handler selects items against 64 MiB even when the writer
+enforces a smaller configured limit.
+
+> Follow "Execution rules for P19 to P25" in `docs/improvement-prompts-2026-12.md`.
+> Fix only the paged task-list branch in `internal/orchestrator/api_task_handlers.go`.
+> Trace `PageRecent`, `historyPagePayloadLimit`, `writeHistoryPage` and the
+> analogous memory handlers. Use a consistent effective budget for selection
+> and final encoding, respecting the configured response limit and the
+> documented 64 MiB ceiling. Account for the cursor/envelope; do not raise the
+> configured cap or bypass the final encoded-size check. In
+> `history_paging_test.go`, use `httptest` with an 8,192-byte limit and three
+> individually fitting tasks that exceed it together. Request three, follow
+> each cursor and assert HTTP 200, each complete body within budget, every ID
+> exactly once in order and no terminal cursor. Also cover one oversized task
+> (413), default sizing, filter-bound cursors, legacy arrays and sync-header
+> requests. Do not change replication limits or invent new response fields.
+> Run `go test ./internal/orchestrator ./internal/taskmgr ./contracts`.
+
+### P22. Show newly arrived tasks without reverting newer results
+
+**Observed:** After loading an empty history, merging live task A left the
+list empty. With A already loaded, merging B and completed A omitted B.
+An older running A then replaced completed A. The server's live snapshot
+contains only the most recent 50 tasks, not the entire filtered history.
+
+> Follow "Execution rules for P19 to P25" in `docs/improvement-prompts-2026-12.md`.
+> Trace `internal/orchestrator/server_snapshot.go`, `web/src/app.ts`
+> (`applySnapshot`, `mergeLiveTaskHistory`, refresh and load-more), and
+> `web/src/components/task-list.js`. Make the open Tasks panel reflect new
+> matching tasks even after an empty first page. Reconcile updates by ID
+> without allowing an older snapshot or delayed page to overwrite a newer
+> task. Preserve already loaded older pages, active filters, deduplication,
+> ordering and the server-issued continuation. Absence from a 50-task
+> snapshot is not deletion. Avoid unlimited history growth or a new fetch
+> for every event. In `web/app_test.js` drive the real snapshot-to-render
+> path with empty-to-first, new plus updated, newer-then-older, a status
+> filter transition, and a delayed page overlapping live updates. Assert
+> visible rows and successful continuation, not just the backing array.
+
+### P23. Distinguish a task-history error from an empty list
+
+**Observed:** Rejecting the first history fetch logged `task history refresh
+failed` but rendered **No tasks submitted yet.** The reset clears rows before
+fetching and the `finally` block renders them as an ordinary empty result.
+
+> Follow "Execution rules for P19 to P25" in `docs/improvement-prompts-2026-12.md`.
+> In `web/src/app.ts` and `web/src/components/task-list.js`, represent failed
+> history requests separately from successful empty results. Keep state and
+> types consistent in `web/src/shared/state.js` and `web/src/shared/types.ts`.
+> Show an accessible, non-sensitive failure message and a way to retry. Do
+> not present another filter's rows as current. A failed load-more must keep
+> existing rows and its retry cursor. A stale rejection must not clear the
+> current loading state or overwrite a newer success. Extend `web/app_test.js`
+> to check first-load failure, successful empty and filtered-empty results,
+> load-more failure followed by retry, and out-of-order completion. Verify
+> the rendered text, busy state and retry URL; do not change task submission
+> or the HTTP contract.
+
+### P24. Prevent stale or partial memory refreshes from hiding valid data
+
+**Observed:** Delaying the first insights response until the second refresh
+finished caused the first refresh to repaint older insights and facts.
+Separately, when only insights failed, new facts reached state but were
+never rendered. Individual page generations do not guard the outer render.
+
+> Follow "Execution rules for P19 to P25" in `docs/improvement-prompts-2026-12.md`.
+> Fix refresh ownership in `web/src/views/memory.js`. Trace `refreshMemory`,
+> `fetchMemoryHistoryPage`, `loadMoreMemoryHistory` and the debounced search.
+> Ensure only the current refresh can publish results or errors, including
+> insights. Let successful sections render if a sibling fails; replace each
+> failed section's skeleton with an accessible error and retry path. Preserve
+> per-list cursors, deduplication, search parameters and legacy arrays. Use
+> deferred promises in `web/app_test.js`, not timers: finish refresh B before
+> A's insights resolve, reject a stale request, fail only insights, then fail
+> only experiences. Assert current DOM content, loading flags, and working
+> pagination for the successful lists. Verify a retry clears the error.
+
+### P25. Measure the cost of assembling received memory snapshots
+
+**Hypothesis only:** `memorysync.Transfer.Fetch` accumulates four record
+slices and then appends them into a second snapshot. The existing
+`BenchmarkMemoryHistoryPageTransfer` measures page generation and encoding,
+not this receiver. P18's rejected encoding prototype is unrelated.
+
+> Follow "Execution rules for P19 to P25" in `docs/improvement-prompts-2026-12.md`.
+> This is a measurement-only task. In `internal/memorysync` benchmark the
+> actual `Transfer.Fetch` path with deterministic 10K and 100K mixed-record
+> snapshots split into 1 MiB pages. Prepare fixtures outside the timer;
+> provide fresh response bodies and bounded request tracking per iteration.
+> Verify record order/counts, final watermarks, status and byte accounting.
+> Profile allocations to separate JSON decoding, accumulation and the final
+> slice copies in `transport.go`. Compare against a temporary variant that
+> reuses the accumulated slices only if ownership permits it. Check empty
+> results still encode arrays rather than null, including a v3 204. Report
+> matched repeated samples with benchstat, allocations and peak live memory;
+> distinguish in-process measurements from network latency. Discard the
+> experimental production change. Recommend a separate implementation only
+> if parity holds and the comparison shows a material benefit. Do not change
+> the benchmark gate or its baseline.
 
 ## Current review and prompt status
 
@@ -27,19 +232,14 @@ The review does not recommend source deletion based only on line or clone
 counts. The prior dead-code and duplication inventory removed proven-unreachable
 helpers and records why remaining sync, streaming, and update paths retain
 different authority, merge, or protocol behavior. Require the same call-graph
-and semantic evidence for future deletions; P11's frontend work remains
-conditional on a net reduction rather than a mechanical rewrite.
+and semantic evidence for future deletions.
 
-One evidence-backed optimization remains outside P0–P10: the memory-sync
-round-two record notes that `taskmgr.SplitTasks` repeatedly calls stateless
-`PageTasks`, rebuilding and sorting the full task set once per output page.
-This is on the production push path because `tasksync.Transfer.Dispatch` calls
-`SplitTasks`. `memory.SplitSnapshot` already demonstrates the existing
-`syncpage.Pager` pattern. P17 below scopes the change to bulk task-history
-splitting; `PageTasks` must remain stateless for independent HTTP page requests.
+P17 is complete: `tasksync.Transfer.Dispatch` calls `taskmgr.SplitTasks`,
+which uses `syncpage.Pager` to prepare records once per bulk push.
+`PageTasks` remains stateless for independent HTTP page requests.
 
 The old P11–P16 descriptions below are historical and must not be replayed as
-written. Dashboard organization remains optional maintenance;
+written. The scoped dashboard cleanup (P11) is complete;
 route-to-OpenAPI drift checking is already implemented in
 `contracts/contracts_test.go`; and race-detector issues should only be changed
 when reproduced as code failures. The update-path map (P12), security
@@ -48,9 +248,20 @@ production-duplication audit are complete below. They did not justify
 extracting update helpers, adding security tests, setting a binary-size budget,
 or merging semantically distinct clone groups. P18's one-pass encoding
 prototype was measured and rejected because it regressed latency and
-allocations. P11 remains deliberately low priority. P13 is complete. P15
-remains conditional on a reproducible product/test failure; toolchain
-limitations alone are not a code refactor target.
+allocations. P13 is complete.
+
+**P11 completed before P19:** Four snapshot tests now share a single test
+module with one clock and EventSource simulation. `node --test web/app_test.js`
+retained all 89 test names and 552 assertion lines. Combined test source
+fell from 3,147 to 3,068 lines; typecheck passed and rebuilding the bundle
+produced no drift. No production change or new dependency was needed.
+
+**P15 locally qualified before P19:** On Go 1.27.5, three consecutive native
+Windows `.\build\test-race.ps1 -GoTestArgs @('-count=1','-timeout=300s','./...')`
+runs passed (59 tested packages each), as did the Linux qualification command
+`go test -race -count=1 -timeout=180s ./...` under Ubuntu WSL (57 tested
+packages). Neither historical issue reproduced. No test was weakened or
+platform caveat removed. Local results do not establish hosted CI status.
 
 ### P17. Reuse the shared pager for task-history push splitting
 
@@ -488,8 +699,7 @@ the original acceptance facts and measurements are stale.
 
 The original ranking was based on `e4d1734` and is superseded by the current
 status above. P2 (fuzzing), P7 (shared sync paging/transport), and P9
-(memory-sync optimization) are complete. Use P17 above for the next measured
-performance opportunity; retain P11–P16 as the structural and quality
-follow-up queue.
+(memory-sync optimization) are complete. See the current status above rather
+than treating P11–P18 as an outstanding queue.
 
 *Original pack generated 2026-12-11 against `main` @ `e4d1734`.*

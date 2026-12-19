@@ -860,3 +860,73 @@ CLI build contains linked `hashicorp/raft` symbols. The release binary's
 `-s -w` flags remove symbol-table evidence, so the package graph and unstripped
 link are the basis for that dependency conclusion, not the stripped binary's
 symbol scan.
+
+## Memory snapshot receiver assembly (2026-12-18)
+
+**Decision (P25): keep the current receiver.** Reusing the accumulated slices
+reduced total allocated bytes, but did not demonstrate faster fetches and
+kept more memory live while the caller held the result. The node syncer
+can [retain snapshots for several peers](../internal/nodeagent/syncer_component.go)
+at once. The experiment does not justify shipping this change as-is. Only
+the [benchmark](../internal/memorysync/fetch_benchmark_test.go) and empty
+result checks were retained. The benchmark gate and baseline are unchanged.
+
+`BenchmarkMemorySnapshotFetch` measures [Transfer.Fetch](../internal/memorysync/transport.go)
+after the P20 cursor checks. Unlike `BenchmarkMemoryHistoryPageTransfer`, it
+includes request construction, response reading, decoding, page accumulation
+and final assembly, not page generation. The in-process client replays
+uncompressed v3 bodies with fresh readers and resets request tracking on
+each fetch. No network, TLS, gzip or store merge is timed. The synthetic
+fixtures interleave equal numbers of experiences, facts, performance records
+and dialogues from one origin. Splitting at 1 MiB and encoding happen outside
+the timer. A preflight compares all fields, record order, version and
+watermarks with the source. Every iteration checks counts, status and bytes.
+Both builds passed the empty-array checks for HTTP 200 and v3 204.
+
+The temporary Go overlay changed only the last four appends in `Fetch`:
+it assigned each nonempty accumulated slice to `emptySnapshot()` instead.
+The accumulator starts empty and belongs to one fetch; neither the client
+nor another caller holds its backing arrays. Both paths shallow-copy nested
+data, but reuse also retains spare capacity from slice growth.
+
+Ten paired runs alternated copy-first and reuse-first on Windows/amd64,
+AMD Ryzen AI 9 HX 370, Go 1.27.5. Each precompiled test binary ran once per
+pair with `-test.run=^$ -test.bench=^BenchmarkMemorySnapshotFetch$
+-test.benchmem -test.benchtime=1s -test.cpu=2 -test.count=1`. To repeat the
+production workload from the repository root:
+
+```powershell
+go test ./internal/memorysync -run '^$' -bench '^BenchmarkMemorySnapshotFetch$' -benchmem -benchtime=1s -cpu=2 -count=10
+```
+
+`benchstat` (`golang.org/x/perf` at `v0.0.0-20261009192801-be2c69fb417e`)
+medians, production copy to experimental reuse:
+
+- **10K** (3 pages, 2,270,007 bytes): 15.07 to 14.28 ms/op (p=0.481);
+  15.20 to 13.49 MiB/op (-11.27%); 15,193 to 15,184 allocations/op (-0.06%).
+- **100K** (22 pages, 22,948,939 bytes): 143.1 to 140.1 ms/op (p=0.529);
+  206.8 to 189.8 MiB/op (-8.21%); 153,388.5 to 153,378.5 allocations/op
+  (-0.01%). Both allocation metrics had p<0.001 at both sizes.
+
+Separate 100K `alloc_space` profiles used an 8,192-byte sampling rate and
+four timed fetches plus the preflight. Filtering to `memorysync.Transfer.Fetch`
+and dividing by five attributed about 83.56 MiB/fetch to page accumulation,
+59.55 MiB to page JSON decoding, 46.67 MiB to body reads and 16.98 MiB to
+the final slice copies. The overlay removed the last allocation site, not
+the larger accumulation or decoding costs.
+
+Separate instrumented runs sampled `/gc/heap/live:bytes` after forced GCs
+with the fixture retained: before the pull, before and after each decode,
+after each of the four merge appends and each final assignment, and after
+return with the snapshot still reachable. Median of three runs per build:
+
+- **10K** (24 samples/run): peak live heap 7.05 to 6.65 MiB; live heap above
+  the fixture just after return **increased** from 2.24 to 2.60 MiB.
+- **100K** (138 samples/run): peak live heap 64.07 to 61.93 MiB; live heap
+  above the fixture just after return **increased** from 22.32 to 24.62 MiB.
+
+The highest samples moved from final assembly to page accumulation. These
+are sampled Go heap peaks including the fixture, not continuous maxima or
+process RSS. Forced GCs affect object lifetimes and were not used inside
+the timed loop. The allocation reduction is not a latency or overall
+memory-footprint guarantee.

@@ -1,5 +1,19 @@
 # Dashboard guide
 
+## Task history and memory
+
+Open **Cluster & Workload > Tasks** to search history or filter by status.
+Choose **Load more tasks** to see older results. Live updates keep the pages
+you loaded and show up to 50 additional recent tasks. Changing the search or
+status starts a new list. If a request fails, choose **Retry**. A failed
+continuation keeps the current rows and retries from the same position.
+
+In **Memory & Learning**, insights, remembered facts, the experience log and
+stored conversations load separately. **Retry** reloads only the failed
+section. **Load more** extends a list without replacing earlier pages.
+Searching the experience log starts a new refresh; late responses from the
+previous search cannot overwrite it.
+
 ## Pairing access
 
 On a node, **Setup > Pairing access** shows its one-use invitation PIN above
@@ -144,131 +158,6 @@ download and local-model selection.
    models are eligible for automatic planning, subtask execution, and final
    answer synthesis, alongside ordinary cluster models. Chat does not pin a
    specific group; scheduler selection still applies.
-3. To explicitly select the group instead of using automatic task planning,
-   send an OpenAI-compatible request to the orchestrator's
-   `POST /v1/chat/completions` with the exact model name shown on its card.
-   For example, save this as `shard-chat.json`, replacing `model` with your
-   ready group's model:
-
-   ```json
-   {
-     "model": "Llama-3.2-3B-Instruct-Q4_K_M",
-     "messages": [
-       {"role": "user", "content": "Rank ten classical composers and explain each ranking with examples."}
-     ],
-     "stream": false
-   }
-   ```
-
-   ```powershell
-   curl.exe --fail-with-body `
-     -H "Content-Type: application/json" `
-     --data-binary "@shard-chat.json" `
-     "http://127.0.0.1:7450/v1/chat/completions"
-   ```
-
-The group is **one logical model**. Send prompts to the orchestrator, not to
-individual shard workers. All requests share the head and are serialized,
-including planning and synthesis; more shard members increase usable model
-memory, not the number of independently running copies.
-
-If chat reports `select planning model: scheduler: no compatible model for
-subtasks: plan`, the planner could not find an eligible model; this is not an
-error in the composer prompt. Update/restart the orchestrator to a build with
-shard-task routing, verify that a group is **ready**, and submit again. Older
-builds could route direct OpenAI requests to a shard head but could not use it
-for task planning. If no group is ready, resolve its startup error or make a
-normal cluster model available first.
-
-If a working head times out with `Client.Timeout exceeded while awaiting headers`,
-older task routing requested a non-streaming response: the head could be busy
-generating without returning the completed answer before the fixed ten-minute
-limit. Current builds consume streaming responses internally and flush proxy
-chunks promptly. For a slow distributed model, set `dispatch_timeout_seconds`
-to `1800` in the orchestrator configuration and restart with
-`-orchestrator-config <path>` to allow thirty minutes. This also applies to
-planning and synthesis. See [generation timeouts and progress](./configuration.md#capacity-timeouts-and-synchronization).
-The application log reports elapsed time and output/reasoning byte counts,
-not private generated text. Low GPU utilization alone does not identify the
-bottleneck: inspect the head's prompt-evaluation and generation timings and
-worker/network behavior before assuming the model has hung.
-
-Failed cards offer **Delete failed group**. This stops any remaining group
-processes, releases its reservations, and removes the saved group. Errors are
-displayed and the card is retained if cleanup fails. Deletion does not remove
-downloaded runtimes or original model weights. Fix the reported cause and
-Ctrl-click eligible nodes to create a replacement group.
-
-### Stop, start, or restart a shard group
-
-Use the buttons on its card under **Job routing → Shard groups**:
-
-- **Stop** (ready/degraded): wait for active inference to finish, stop the head
-  followed by the workers, and release member capacity. The group becomes
-  **stopped**; its model, placement history, pinned nodes, and ID remain saved.
-- **Start** (stopped/failed): retry the saved group with the same model and ID.
-  Placement is recalculated using current device memory, preserving pinned
-  nodes and the previous head selection when available. Workers start before
-  the head. A ready group is eligible for inference and automatic tasks again.
-- **Restart**: drain and stop the group, then replan and start it. It does not
-  restart just the head or create a second group. A failed group can also be
-  retried this way.
-
-Controls are disabled while an operation is in progress. Startup may take up
-to ten minutes for a large head. A stopped group is unavailable for new prompts
-and remains stopped across application restarts. Stop/restart waits rather
-than aborting active inference; queued/new requests may receive an unavailable
-error once stopping begins. Cleanup/startup failures are shown on the card;
-resolve the cause and retry. Engines in another group cannot be taken over.
-
-The equivalent API calls use an empty request body:
-
-```powershell
-curl.exe --fail-with-body -X POST "http://127.0.0.1:7450/api/shards/GROUP_ID/stop"
-curl.exe --fail-with-body -X POST "http://127.0.0.1:7450/api/shards/GROUP_ID/start"
-curl.exe --fail-with-body -X POST "http://127.0.0.1:7450/api/shards/GROUP_ID/restart"
-```
-
-Each successful call returns `200` and the updated group. Start on a ready
-group and stop on a stopped group are idempotent. Concurrent lifecycle
-operations return `409`.
-
-The Go process integration tests prove control-plane lifecycle and routing with
-fake engines, not tensor correctness, hardware compatibility, or throughput.
-Record real-machine evidence in the
-[hardware validation checklist](./hardware-validation.md). See
-[managed process configuration](./configuration.md#managed-engine-processes),
-the [planner](./shard-planner.md), and
-[troubleshooting](./sharding-troubleshooting.md).
-### Use a shard group
-
-If task planning or assignment reports **no compatible model**, mAIstr0 first
-checks ready cluster models, then tries readable local GGUF weights on an idle
-node. If none fit, it automatically downloads a recommended public Hugging Face
-GGUF, verifies its size and SHA-256, installs a missing official llama.cpp
-runtime, and starts a managed single-node group before retrying assignment.
-This also works when no model is available for the initial planning step.
-Active groups and operator-configured heads are never replaced.
-
-The initial download recommendations are Qwen2.5 Instruct 3B and 7B Q4_K_M.
-Downloads require internet access and roughly 2.1 GB or 4.7 GB of disk space
-respectively; temporary download space is required until verification finishes.
-The source repositories' model licenses still apply.
-Only single-file public GGUF models are supported, not gated repositories,
-arbitrary URLs, model scripts, or other weight formats. Placement still requires
-known free GPU memory with the normal safety reserve and KV-cache allowance;
-host RAM is not substituted for GPU memory. If every node is busy or the task
-requires unsupported capabilities (for example vision), recovery returns an
-explicit error rather than replacing a model or weakening the requirements.
-See [model acquisition](./api.md#compatible-model-acquisition) for manual
-download and local-model selection.
-
-1. Open **Shard groups** under **Job routing** and check that the group is
-   **ready**. A failed or degraded group cannot answer prompts.
-2. In dashboard **mAIstr0** chat, submit your request normally. Ready shard
-   models are eligible for automatic planning, subtask execution, and final
-   answer synthesis, alongside ordinary cluster models. Chat does not pin a
-   specific group; scheduler selection still applies.
 3. To explicitly select a ready group, use the [OpenAI-compatible API example](./api.md#explicit-shard-chat-request).
 
 The group is **one logical model**. Send prompts to the orchestrator, not to
@@ -277,21 +166,14 @@ including planning and synthesis; more shard members increase usable model
 memory, not the number of independently running copies.
 
 If chat reports `select planning model: scheduler: no compatible model for
-subtasks: plan`, the planner could not find an eligible model; this is not an
-error in the composer prompt. Update/restart the orchestrator to a build with
-shard-task routing, verify that a group is **ready**, and submit again. Older
-builds could route direct OpenAI requests to a shard head but could not use it
-for task planning. If no group is ready, resolve its startup error or make a
-normal cluster model available first.
+subtasks: plan`, the planner could not find an eligible model. Verify that a
+group is **ready** before resubmitting. If no group is ready, resolve its
+startup error or make a local cluster model available first.
 
-If a working head times out with `Client.Timeout exceeded while awaiting headers`,
-older task routing requested a non-streaming response: the head could be busy
-generating without returning the completed answer before the fixed ten-minute
-limit. Current builds consume streaming responses internally and flush proxy
-chunks promptly. For a slow distributed model, set `dispatch_timeout_seconds`
-to `1800` in the orchestrator configuration and restart with
-`-orchestrator-config <path>` to allow thirty minutes. This also applies to
-planning and synthesis. See [generation timeouts and progress](./configuration.md#capacity-timeouts-and-synchronization).
+If a working head times out, check `dispatch_timeout_seconds` in the
+orchestrator configuration. Its default of 1800 seconds (30 minutes) includes
+waiting for the group's request slot. It also applies to planning and
+synthesis. See [generation timeouts and progress](./configuration.md#capacity-timeouts-and-synchronization).
 The application log reports elapsed time and output/reasoning byte counts,
 not private generated text. Low GPU utilization alone does not identify the
 bottleneck: inspect the head's prompt-evaluation and generation timings and
@@ -325,7 +207,7 @@ than aborting active inference; queued/new requests may receive an unavailable
 error once stopping begins. Cleanup/startup failures are shown on the card;
 resolve the cause and retry. Engines in another group cannot be taken over.
 
-Equivalent API lifecycle calls are in the [shard-group API examples](./api.md#shard-group-api-examples).
+See the [equivalent API lifecycle calls](./api.md#shard-group-lifecycle).
 
 The Go process integration tests prove control-plane lifecycle and routing with
 fake engines, not tensor correctness, hardware compatibility, or throughput.

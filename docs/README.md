@@ -8,15 +8,19 @@ guides below.
 - [API reference](./api.md)
 - [Coding-client compatibility matrix](./client-compatibility.md)
 - [Harness integration qualification](./harness-qualification.md)
+- [Interactive agent backends](./agent-backends.md)
 - [Dashboard workflows](./dashboard.md)
 - [Dashboard architecture](./dashboard-architecture.md)
+- [Dashboard source, build and tests](../web/README.md)
 - [Dashboard events, measurements, and delta proposal](./dashboard-events.md)
 - [Configuration](./configuration.md)
 - [Node service controller](./node-service-controller.md)
+- [Executable update paths](./update-paths.md)
 - [Engine support and network guidance](./engines.md)
 - [Memory and task synchronization](./sync.md) and
   [sync protocol details](./memory-sync.md)
 - [Pairing and security](./pairing-and-security.md)
+- [Security claims and test coverage](./security-claim-coverage.md)
 - [Sharding troubleshooting](./sharding-troubleshooting.md)
 
 ## Architecture and operations
@@ -34,6 +38,7 @@ guides below.
 - [First-time vLLM deployment on demand](./vllm-on-demand-design.md)
 - [Hardware validation](./hardware-validation.md)
 - [Development and validation](./development.md)
+- [Release builds and verification](./development.md#release-builds)
 - [Test health and determinism](./test-health.md)
 - [CI quality gates](./ci-quality-gates.md)
 - Run `python scripts/check_doc_links.py` from the repository root to validate
@@ -48,7 +53,10 @@ guides below.
 - [Sync traffic measurements](./sync-traffic.md)
 - [Cleanup inventory](./cleanup-inventory.md)
 - [Dispatcher retries](./dispatcher-retries.md)
-- [Engineering improvement assessment](./engineering-improvement-plan.md)
+- [December review](./code-review-2026-12.md) and
+  [historical handoff](./handoff-2026-12-16.md)
+- [Improvement prompts and results through P25](./improvement-prompts-2026-12.md)
+- [October engineering improvement assessment](./engineering-improvement-plan.md)
 - [Security review](./security-review.md)
 - [Open items](../improvements.md)
 - [Archived October 2026 improvement phases](./archive/improvements-2026-10.md)

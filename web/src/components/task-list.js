@@ -38,6 +38,7 @@ export function renderTaskHistoryTable(container, tasks, idPrefix, linkNodes = f
       const raf = globalThis.requestAnimationFrame || ((callback) => setTimeout(callback, 16));
       state.frame = raf(() => {
         state.frame = 0;
+        if (container.__taskTableState !== state) return;
         renderTaskHistoryTable(container, state.tasks, state.idPrefix, state.linkNodes);
       });
     };
@@ -45,8 +46,12 @@ export function renderTaskHistoryTable(container, tasks, idPrefix, linkNodes = f
     container.__taskTableState = state;
   }
 
+  if (state.tasks !== tasks && (state.heights.size || state.expanded.size)) {
+    const visible = new Set(tasks.map((task) => task.id));
+    for (const id of state.heights.keys()) if (!visible.has(id)) state.heights.delete(id);
+    for (const id of state.expanded) if (!visible.has(id)) state.expanded.delete(id);
+  }
   state.tasks = tasks;
-  container.setAttribute?.("aria-busy", "false");
   state.idPrefix = idPrefix;
   state.linkNodes = linkNodes;
   const virtualized = tasks.length > 80;
@@ -86,11 +91,10 @@ export function renderTaskHistoryTable(container, tasks, idPrefix, linkNodes = f
   dashboardDOM.patchKeyedChildren(state.rows, tasks.slice(range.start, range.end), {
     keyOf: (task) => task.id,
     signatureOf: (task) => JSON.stringify({ task, idPrefix, linkNodes }),
-    renderItem: (t, visibleIndex) => {
-    const index = range.start + visibleIndex;
+    renderItem: (t) => {
     const status = validStatuses.has(t.status) ? t.status : "unknown";
     const isExpanded = state.expanded.has(t.id);
-    const detailsId = `${idPrefix}-details-${index}`;
+    const detailsId = `${idPrefix}-details-${encodeURIComponent(t.id)}`;
     const subtasks = t.subtasks || [];
     const completedCount = subtasks.filter((subtask) => subtask.status === "completed").length;
     const subtaskHTML = subtasks.map((s) => {
@@ -220,26 +224,14 @@ export function renderTaskHistoryTable(container, tasks, idPrefix, linkNodes = f
   });
 }
 
-export function renderTasks(tasks, hasMore = false, loading = false) {
+export function renderTasks(tasks, hasMore = false, loading = false, failure = "") {
   if (!tasksList) return;
   tasksList.querySelector?.(".history-load-more")?.remove();
+  tasksList.querySelector?.(".history-error")?.remove();
   tasksList.setAttribute?.("aria-busy", String(loading));
-  if (!tasks || tasks.length === 0) {
-    tasksList.__taskTableState?.table.remove?.();
-    delete tasksList.__taskTableState;
-    if (loading) {
-      dashboardDOM.renderSkeleton(tasksList, 3);
-      if (taskHistoryCount) taskHistoryCount.textContent = dashboardViewModel.taskHistoryCountLabel(0, 0);
-      return;
-    }
-    tasksList.innerHTML = '<p class="task-history-empty">No tasks submitted yet.</p>';
-    if (taskHistoryCount) taskHistoryCount.textContent = dashboardViewModel.taskHistoryCountLabel(0, 0);
-    appendTaskHistoryLoadMore(hasMore, loading);
-    return;
-  }
   const query = (taskHistorySearch?.value || "").trim().toLowerCase();
   const statusFilter = taskHistoryStatus?.value || "all";
-  const orderedTasks = [...tasks]
+  const orderedTasks = (tasks || [])
     .filter((task) => {
       const status = task.status || "unknown";
       if (statusFilter !== "all" && status !== statusFilter) return false;
@@ -257,17 +249,31 @@ export function renderTasks(tasks, hasMore = false, loading = false) {
       new Date(b.updated_at || b.created_at || 0) - new Date(a.updated_at || a.created_at || 0)
     );
   if (taskHistoryCount) {
-    taskHistoryCount.textContent = dashboardViewModel.taskHistoryCountLabel(orderedTasks.length, tasks.length);
+    taskHistoryCount.textContent = failure && !orderedTasks.length
+      ? "" : dashboardViewModel.taskHistoryCountLabel(orderedTasks.length, tasks?.length || 0);
   }
   if (orderedTasks.length === 0) {
-    tasksList.__taskTableState?.table.remove?.();
-    delete tasksList.__taskTableState;
-    tasksList.innerHTML = '<p class="task-history-empty">No tasks match the selected filters.</p>';
-    appendTaskHistoryLoadMore(hasMore, loading);
-    return;
+    const state = tasksList.__taskTableState;
+    if (state) {
+      tasksList.removeEventListener?.("scroll", state.onScroll);
+      delete tasksList.__taskTableState;
+    }
+    if (loading) {
+      dashboardDOM.renderSkeleton(tasksList, 3);
+      return;
+    }
+    const empty = query || statusFilter !== "all" ? "No tasks match the selected filters." : "No tasks submitted yet.";
+    tasksList.innerHTML = failure ? "" : `<p class="task-history-empty">${empty}</p>`;
+  } else {
+    renderTaskHistoryTable(tasksList, orderedTasks, "task-history");
   }
-  renderTaskHistoryTable(tasksList, orderedTasks, "task-history");
-  appendTaskHistoryLoadMore(hasMore, loading);
+  if (failure) {
+    const more = failure === "more";
+    dashboardDOM.appendLoadError(tasksList, more ? "more tasks" : "task history",
+      more ? loadMoreTaskHistory : () => refreshTaskHistory());
+  } else {
+    appendTaskHistoryLoadMore(hasMore, loading);
+  }
 }
 
 function appendTaskHistoryLoadMore(hasMore, loading) {

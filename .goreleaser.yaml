@@ -24,19 +24,7 @@ builds:
 
 # Darwin builds use the cgo tray backend and are built natively by
 # build/build-macos.sh on a macOS runner.
-upx:
-  - enabled: true
-    ids:
-      - maistr0
-    goos:
-      - linux
-      - windows
-    goarch:
-      - amd64
-      - arm64
-    compress: best
-    lzma: true
-
+# Only compress archives: the updater reads Go build info from the binary.
 archives:
   - id: binaries
     ids:

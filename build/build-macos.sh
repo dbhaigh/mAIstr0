@@ -38,7 +38,7 @@ for arch in arm64 amd64; do
 	trap 'rm -rf "$stage" "$archive_stage"' EXIT
 	cp "$root/dist/darwin-$arch/maistr0" "$stage/"
 	mkdir -p "$stage/docs" "$stage/packaging/launchd"
-	cp LICENSE README.md changelog.md SECURITY.md "$stage/"
+	cp LICENSE README.md changelog.md SECURITY.md "$archive_stage/"
 	cp docs/*.md docs/*.json docs/*.jsonl "$stage/docs/"
 	cp packaging/launchd/com.maistr0.agent.plist packaging/launchd/install.sh \
 		packaging/launchd/uninstall.sh "$stage/packaging/launchd/"

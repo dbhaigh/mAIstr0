@@ -14,9 +14,10 @@
 - Added `t.Parallel()` to isolated discovery, syncinterval, hub, workpool,
   heartbeat, snapshot-publishing, capacity-gate, and task-cache tests. The
   workpool goroutine-count test and tests that call `t.Setenv` remain serial.
-- CI now runs `go test -short -shuffle=on -count=1 -timeout=120s ./...`.
+- CI runs `go test -short -shuffle=on -count=1 -timeout=300s ./...`.
+  See [CI quality gates](./ci-quality-gates.md) for the separate full suite.
 
-## Inventory
+## Inventory at the time of the audit
 
 ### Fixed ports
 
@@ -148,7 +149,7 @@ The package elapsed sum decreased by 8.5%. The discovery package had the
 largest targeted improvement; several small package increases show why the
 single-run aggregate should be treated as indicative, not a benchmark claim.
 
-## Validation
+## Historical validation
 
 | Command | Result |
 |---|---|

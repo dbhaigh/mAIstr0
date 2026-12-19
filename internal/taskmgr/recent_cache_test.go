@@ -106,3 +106,42 @@ func TestRecentCacheInvalidatesAfterTaskWrite(t *testing.T) {
 		t.Fatalf("mutating cached result changed stored task: %#v", stored)
 	}
 }
+
+func TestPageRecentDuringCacheInvalidation(t *testing.T) {
+	manager := NewManager()
+	defer closeutil.Discard(manager)
+	task := &Task{ID: "permanent"}
+	manager.tasks[task.ID] = task
+	manager.Recent(1)
+
+	changed := manager.Changes()
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			manager.mu.Lock()
+			task.UpdatedAt = task.UpdatedAt.Add(time.Second)
+			manager.invalidateRecentTasksLocked()
+			manager.mu.Unlock()
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-done
+	}()
+	<-changed
+	for range 2_000 {
+		page, err := manager.PageRecent(nil, "", "", 1, 4096)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Items) != 1 || page.Items[0].ID != task.ID {
+			t.Fatalf("first page lost the only task: %+v", page)
+		}
+	}
+}

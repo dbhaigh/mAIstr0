@@ -1,5 +1,11 @@
 # Open items
 
+The [December improvement series through P25](./docs/improvement-prompts-2026-12.md#completed-prompts-p19-to-p25)
+has no outstanding implementation prompts. P19–P24 addressed task paging,
+sync and dashboard refreshes. The [P25 receiver experiment](./docs/performance-evaluation.md#memory-snapshot-receiver-assembly-2026-12-18)
+reduced allocated bytes but retained more memory without a demonstrated
+latency gain. No production optimization was retained.
+
 See the [lean baseline](./docs/lean-baseline.md) for historical measurements
 and ranked follow-up opportunities. The current prompt pack and completed
 implementation records are in

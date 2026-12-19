@@ -29,16 +29,15 @@ func (m *Manager) PageRecent(cursor *PageCursor, query string, status Status, li
 	query = strings.ToLower(strings.TrimSpace(query))
 
 	m.mu.RLock()
-	valid := m.recentTasksValid
-	m.mu.RUnlock()
-	if !valid {
+	if m.recentTasksValid {
+		defer m.mu.RUnlock()
+	} else {
+		m.mu.RUnlock()
 		m.mu.Lock()
+		defer m.mu.Unlock()
 		m.ensureRecentTasksLocked()
-		m.mu.Unlock()
 	}
 
-	m.mu.RLock()
-	defer m.mu.RUnlock()
 	var page TaskPage
 	var usedBytes int64
 	for _, task := range m.recentTasks {

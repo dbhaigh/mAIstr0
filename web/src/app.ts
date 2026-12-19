@@ -118,8 +118,10 @@ export async function refresh(): Promise<void> {
   }
 }
 
+const taskHistoryPageSize = 50;
+
 function taskHistoryURL(cursor = ""): string {
-  const params = new URLSearchParams({ page_size: "50" });
+  const params = new URLSearchParams({ page_size: String(taskHistoryPageSize) });
   const query = (taskHistorySearch?.value || "").trim();
   const status = taskHistoryStatus?.value || "all";
   if (query) params.set("q", query);
@@ -129,91 +131,86 @@ function taskHistoryURL(cursor = ""): string {
 }
 
 function normalizeHistoryPage(response: TaskHistoryResponse): NormalizedTaskHistoryPage {
-  return Array.isArray(response)
-    ? { items: response, next_cursor: "", has_more: false }
-    : {
-      items: Array.isArray(response?.items) ? response.items : [],
-      next_cursor: response?.next_cursor || "",
-      has_more: Boolean(response?.has_more),
-    };
+  if (Array.isArray(response)) return { items: response, next_cursor: "", has_more: false };
+  if (!Array.isArray(response?.items)) throw new Error("invalid task history page");
+  if (response.has_more && !response.next_cursor) throw new Error("task history page omitted its continuation cursor");
+  return {
+    items: response.items,
+    next_cursor: response.next_cursor || "",
+    has_more: Boolean(response.has_more),
+  };
 }
 
-function sortTaskHistory(items: Task[]): Task[] {
-  return items.sort((a, b) =>
-    new Date(b.updated_at || b.created_at || 0).getTime() -
-    new Date(a.updated_at || a.created_at || 0).getTime()
-  );
+function taskTime(task: Task): number {
+  return new Date(task.updated_at || task.created_at || 0).getTime();
 }
 
-export async function refreshTaskHistory(reset = false): Promise<void> {
-  const query = (taskHistorySearch?.value || "").trim();
-  const status = taskHistoryStatus?.value || "all";
-  const filterKey = JSON.stringify([query, status]);
-  if (reset || !taskHistoryPage.initialized || filterKey !== taskHistoryPage.filterKey) {
+function mergeTaskHistory(tasks: Task[], source: "page" | "live"): void {
+  const byID = new Map(taskHistoryPage.items.map((task) => [task.id, task]));
+  for (const task of tasks) {
+    if (source === "page") taskHistoryPage.pageIDs.add(task.id);
+    const current = byID.get(task.id);
+    if (current) {
+      const sameOrigin = task.origin && task.origin === current.origin;
+      const order = sameOrigin && task.sequence && current.sequence && task.sequence !== current.sequence
+        ? task.sequence - current.sequence
+        : taskTime(task) - taskTime(current);
+      if (order < 0 || (order === 0 && source === "page")) continue;
+    }
+    byID.set(task.id, task);
+  }
+  // Keep every explicitly loaded row plus at most one page of live arrivals.
+  let liveCount = 0;
+  taskHistoryPage.items = [...byID.values()]
+    .sort((a, b) => taskTime(b) - taskTime(a) || b.id.localeCompare(a.id))
+    .filter((task) => taskHistoryPage.pageIDs.has(task.id) || ++liveCount <= taskHistoryPageSize);
+}
+
+export function refreshTaskHistory(reset = false): Promise<void> {
+  return requestTaskHistory(reset ? "reset" : "refresh");
+}
+
+export function loadMoreTaskHistory(): Promise<void> {
+  return requestTaskHistory("more");
+}
+
+async function requestTaskHistory(mode: "reset" | "refresh" | "more"): Promise<void> {
+  const filterKey = taskHistoryURL();
+  if (mode === "reset" || !taskHistoryPage.initialized || filterKey !== taskHistoryPage.filterKey) {
     taskHistoryPage.generation++;
     taskHistoryPage.items = [];
+    taskHistoryPage.pageIDs = new Set();
     taskHistoryPage.nextCursor = "";
     taskHistoryPage.hasMore = false;
     taskHistoryPage.loading = false;
     taskHistoryPage.initialized = false;
     taskHistoryPage.filterKey = filterKey;
-    reset = true;
+    mode = "reset";
   }
   if (taskHistoryPage.loading) return;
+  if (mode === "more" && (!taskHistoryPage.hasMore || !taskHistoryPage.nextCursor)) return;
   const generation = taskHistoryPage.generation;
+  taskHistoryPage.failure = "";
   taskHistoryPage.loading = true;
   renderTasks(taskHistoryPage.items, taskHistoryPage.hasMore, true);
   try {
-    const page = normalizeHistoryPage(await fetchJSON(taskHistoryURL()));
+    const url = mode === "more" ? taskHistoryURL(taskHistoryPage.nextCursor) : filterKey;
+    const page = normalizeHistoryPage(await fetchJSON(url));
     if (generation !== taskHistoryPage.generation) return;
-    if (reset) {
-      taskHistoryPage.items = page.items;
+    mergeTaskHistory(page.items, "page");
+    if (mode !== "refresh") {
       taskHistoryPage.nextCursor = page.next_cursor;
       taskHistoryPage.hasMore = page.has_more;
-    } else {
-      const updated = new Map(taskHistoryPage.items.map((task): [string, Task] => [task.id, task]));
-      for (const task of page.items) updated.set(task.id, task);
-      taskHistoryPage.items = sortTaskHistory([...updated.values()]);
-      taskHistoryPage.hasMore ||= page.has_more;
     }
     taskHistoryPage.initialized = true;
-  } catch (err) {
-    console.error("task history refresh failed", err);
-  } finally {
-    if (generation === taskHistoryPage.generation) {
-      taskHistoryPage.loading = false;
-      renderTasks(taskHistoryPage.items, taskHistoryPage.hasMore, false);
-    }
-  }
-}
-
-export async function loadMoreTaskHistory(): Promise<void> {
-  const filterKey = JSON.stringify([
-    (taskHistorySearch?.value || "").trim(),
-    taskHistoryStatus?.value || "all",
-  ]);
-  if (filterKey !== taskHistoryPage.filterKey) {
-    await refreshTaskHistory(true);
-    return;
-  }
-  if (taskHistoryPage.loading || !taskHistoryPage.hasMore || !taskHistoryPage.nextCursor) return;
-  const generation = taskHistoryPage.generation;
-  taskHistoryPage.loading = true;
-  renderTasks(taskHistoryPage.items, taskHistoryPage.hasMore, true);
-  try {
-    const page = normalizeHistoryPage(await fetchJSON(taskHistoryURL(taskHistoryPage.nextCursor)));
+  } catch {
     if (generation !== taskHistoryPage.generation) return;
-    const updated = new Map(taskHistoryPage.items.map((task): [string, Task] => [task.id, task]));
-    for (const task of page.items) updated.set(task.id, task);
-    taskHistoryPage.items = sortTaskHistory([...updated.values()]);
-    taskHistoryPage.nextCursor = page.next_cursor;
-    taskHistoryPage.hasMore = page.has_more;
-  } catch (err) {
-    console.error("loading more task history failed", err);
+    taskHistoryPage.failure = mode === "more" ? "more" : "refresh";
+    console.error("Task history request failed", mode);
   } finally {
     if (generation === taskHistoryPage.generation) {
       taskHistoryPage.loading = false;
-      renderTasks(taskHistoryPage.items, taskHistoryPage.hasMore, false);
+      renderTasks(taskHistoryPage.items, taskHistoryPage.hasMore, false, taskHistoryPage.failure);
     }
   }
 }
@@ -227,7 +224,6 @@ export async function copyAllTaskResults(): Promise<void> {
       if (cursor) params.set("cursor", cursor);
       const page = normalizeHistoryPage(await fetchJSON(`/api/tasks?${params}`));
       tasks.push(...page.items);
-      if (page.has_more && !page.next_cursor) throw new Error("task history page omitted its continuation cursor");
       cursor = page.next_cursor;
     } while (cursor);
     await copyText(taskText(tasks), copyTasksBtn);
@@ -238,9 +234,8 @@ export async function copyAllTaskResults(): Promise<void> {
 }
 
 function mergeLiveTaskHistory(tasks: Task[]): void {
-  if (!taskHistoryPage.initialized || !taskHistoryPage.items.length) return;
-  const updates = new Map((tasks || []).map((task): [string, Task] => [task.id, task]));
-  taskHistoryPage.items = sortTaskHistory(taskHistoryPage.items.map((task) => updates.get(task.id) || task));
+  if (!taskHistoryPage.initialized && !taskHistoryPage.loading) return;
+  mergeTaskHistory(tasks, "live");
 }
 
 export async function refreshDiscovery(): Promise<void> {
@@ -380,7 +375,7 @@ function applySnapshot(snap: DashboardSnapshot): void {
       model: item.model,
     })),
   }));
-  const taskSignature = JSON.stringify(dashboardState.tasks.map((task) => [task.id, task.updated_at]));
+  const taskSignature = JSON.stringify(dashboardState.tasks.map((task) => [task.id, task.updated_at, task.sequence, task.status]));
   const activitySignature = JSON.stringify(taskState);
   const peerState = (snap.discovery || []).map((peer) => ({
     id: peer.id, role: peer.role, address: peer.http_addr, peer_addr: peer.peer_addr, last_seen: peer.last_seen,
@@ -440,7 +435,7 @@ function applySnapshot(snap: DashboardSnapshot): void {
     signatures.discovery = peerSignature;
   }
   if (loadedDashboardPanels.has("tasks-panel") && taskSignature !== signatures.tasks) {
-    renderTasks(taskHistoryPage.items, taskHistoryPage.hasMore, taskHistoryPage.loading);
+    renderTasks(taskHistoryPage.items, taskHistoryPage.hasMore, taskHistoryPage.loading, taskHistoryPage.failure);
     signatures.tasks = taskSignature;
   }
   if (overviewChanged) refreshOverviewTimes();

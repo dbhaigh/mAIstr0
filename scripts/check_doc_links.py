@@ -17,15 +17,11 @@ HTML_ID_RE = re.compile(r"""(?:id|name)\s*=\s*["']([^"']+)["']""", re.IGNORECASE
 
 
 def markdown_files() -> list[Path]:
-    files = [
-        ROOT / "README.md",
-        ROOT / "improvements.md",
-        ROOT / "CHANGELOG.md",
-        ROOT / "CONTRIBUTING.md",
-        ROOT / "SECURITY.md",
-    ]
-    files.extend((ROOT / "docs").rglob("*.md"))
-    return sorted(path for path in files if path.is_file())
+    patterns = (
+        "*.md", ".github/*.md", "benchmarks/*.md", "contracts/*.md",
+        "docs/**/*.md", "packaging/**/*.md", "web/*.md",
+    )
+    return sorted(path for pattern in patterns for path in ROOT.glob(pattern) if path.is_file())
 
 
 def without_code(text: str) -> str:

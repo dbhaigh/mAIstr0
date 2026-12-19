@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 0.1.1.28 (2026-12-19)
+
+- Bumped the release version to `0.1.1.28`.
+- Fixed paged task history occasionally appearing empty during a task update.
+- Task lists now return smaller pages instead of HTTP 413 when multiple
+  tasks together exceed the configured response limit but fit separately.
+- The Tasks panel shows newly arrived tasks without losing loaded history
+  or rolling results back when an older page arrives.
+- Failed task-history requests now show a retry action instead of an empty
+  history. Retrying a failed page keeps existing results and the cursor.
+- The Memory tab ignores late results from earlier refreshes. If a section
+  fails, you can retry it without losing results from the other sections.
+- Memory and task-history pulls now stop when a peer repeats or regresses a
+  page cursor or changes the snapshot boundary during a transfer.
+- Task-history pushes now sort records once per transfer instead of once per
+  page. The [page-splitting benchmarks](./docs/performance-evaluation.md#task-history-push-page-splitting-2026-12-18)
+  measure splitting and encoding, not network latency.
 - Raised the required Go toolchain to 1.27.5 for standard-library advisories
   GO-2026-7037, GO-2026-7038, GO-2026-7049, GO-2026-7051, and GO-2026-7052.
 - Fixed Claude Code, Codex CLI, Gemini CLI, and OpenCode runs intermittently
@@ -12,9 +29,14 @@
   or awaiting reaping.
 - Updated macOS first-launch instructions for the current Gatekeeper approval
   flow.
-- Raised the per-package `go test` timeout in CI and `build/ci-local.*` from
-  120 to 300 seconds; hosted Windows runners take up to about 105 seconds for
-  the bbolt-heavy packages.
+- Windows and Linux releases now compress the archives, not the executables.
+  UPX hid the Go platform information needed to generate and verify updates.
+  Remove `MAISTR0_REQUIRE_UPX=1` from custom build jobs.
+- Added the systemd user unit to rapid-iteration Linux archives and the
+  README, license, changelog and security policy to macOS CLI archives.
+- Raised the per-package timeout for short and shuffled tests in CI and
+  `build/ci-local.*` from 120 to 300 seconds for slower Windows runners.
+  Full qualification still uses 180 seconds.
 - Memory-sync pagination now sorts a snapshot once when splitting it into
   pages and skips already-sent records before sorting. Splitting a 100K-record
   snapshot takes about half the time and a quarter of the allocated bytes;

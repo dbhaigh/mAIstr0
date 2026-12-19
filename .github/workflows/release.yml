@@ -86,9 +86,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends nsis unzip upx-ucl
-          sudo ln -sf /usr/bin/upx-ucl /usr/local/bin/upx
-          upx --version
+          sudo apt-get install --yes --no-install-recommends nsis unzip zip
           command -v makensis
       - name: Build and publish semantic release
         if: steps.version.outputs.iteration != 'true'
@@ -102,7 +100,7 @@ jobs:
       - name: Build Windows and Linux update artifacts for semantic release
         if: steps.version.outputs.iteration != 'true'
         shell: bash
-        run: MAISTR0_REQUIRE_UPX=1 bash build/build.sh
+        run: bash build/build.sh
       - name: Build and publish numeric iteration release
         if: steps.version.outputs.iteration == 'true'
         shell: bash
@@ -111,7 +109,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_REF_NAME#v}"
-          MAISTR0_REQUIRE_UPX=1 bash build/build.sh
+          bash build/build.sh
           mkdir -p dist/packages
           for target in windows-amd64 linux-amd64 linux-arm64 linux-ubuntu-amd64; do
             os="${target%-*}"
@@ -127,6 +125,8 @@ jobs:
               find "$folder" -exec touch -d "@$(git log -1 --format=%ct)" {} +
               (cd "$folder" && find . -type f | LC_ALL=C sort | zip -Xq "../$name.zip" -@)
             else
+              mkdir -p "$folder/packaging/systemd"
+              cp packaging/systemd/maistr0.service "$folder/packaging/systemd/"
               tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner \
                 -czf "dist/packages/$name.tar.gz" -C "$folder" .
             fi
