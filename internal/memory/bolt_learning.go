@@ -19,34 +19,31 @@ func perfKey(nodeID, model, taskType string) string {
 	return nodeID + "|" + model + "|" + strings.ToLower(taskType)
 }
 
-// performanceSnapshot is immutable after publication so learned-bias reads
-// do not contend with memory-store updates.
+// Readers only need the derived bias, not a second copy of each aggregate.
+// A present zero still takes precedence over the general fallback.
 type performanceSnapshot struct {
-	records map[string]Performance
+	biases map[string]float64
 }
 
 func (snapshot *performanceSnapshot) learnedBias(nodeID, model, taskType string) float64 {
 	if snapshot == nil {
 		return 0
 	}
-	performance, ok := snapshot.records[perfKey(nodeID, model, taskType)]
+	bias, ok := snapshot.biases[perfKey(nodeID, model, taskType)]
 	if !ok {
-		performance, ok = snapshot.records[perfKey(nodeID, model, "general")]
+		bias = snapshot.biases[perfKey(nodeID, model, "general")]
 	}
-	if !ok {
-		return 0
-	}
-	return learnedBias(performance)
+	return bias
 }
 
 func (s *boltStore) publishPerformanceSnapshot() {
-	records := make(map[string]Performance, len(s.perfCache))
+	biases := make(map[string]float64, len(s.perfCache))
 	for key, performance := range s.perfCache {
 		if performance != nil {
-			records[key] = *performance
+			biases[key] = learnedBias(*performance)
 		}
 	}
-	s.learnedBiases.Store(&performanceSnapshot{records: records})
+	s.learnedBiases.Store(&performanceSnapshot{biases: biases})
 }
 
 func (s *boltStore) loadPerfCache() {
@@ -111,7 +108,7 @@ func (s *boltStore) Performances() []Performance {
 // keeping whichever record has seen more evidence.
 func (s *boltStore) MergePerformances(incoming []Performance) {
 	previousWatermarks := s.Watermarks()
-	if err := s.mergePerformancesFrom(incoming, legacyOrigin); err != nil {
+	if err := s.mergePerformancesFrom(incoming, legacyOrigin, nil); err != nil {
 		logging.Errorf("memory", "memory: merge performances: %v", err)
 		return
 	}
@@ -120,72 +117,83 @@ func (s *boltStore) MergePerformances(incoming []Performance) {
 	}
 }
 
-func (s *boltStore) mergePerformancesFrom(incoming []Performance, sourceOrigin string) error {
+// mergePerformancesFrom reserves carried sequences in pending for the
+// caller's final transaction to publish. A nil pending publishes them in this
+// call's final transaction. Like the other record kinds, aggregates are
+// written in transactions bounded by maxMergeTxBytes; mu stays held so the
+// cache takes each transaction's aggregates as soon as it commits.
+func (s *boltStore) mergePerformancesFrom(incoming []Performance, sourceOrigin string, pending pendingWatermarks) error {
 	if len(incoming) == 0 {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	merged := make(map[string]Performance, len(incoming))
-	err := s.db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketPerf)
-		for _, in := range incoming {
-			if in.NodeID == "" || in.Model == "" {
-				continue
-			}
-			if in.TaskType == "" {
-				in.TaskType = "general"
-			}
-			key := perfKey(in.NodeID, in.Model, in.TaskType)
-			existing, ok := merged[key]
-			if !ok {
-				if cached := s.perfCache[key]; cached != nil {
-					existing, ok = *cached, true
-				}
-			}
-			if ok && existing.Attempts >= in.Attempts {
-				if in.Origin != "" && in.Sequence > 0 {
-					if err := updateRecordWatermark(tx, in.Origin, in.Sequence); err != nil {
-						return err
-					}
-				}
-				continue
-			}
-			if in.Origin == "" || in.Sequence == 0 {
-				sequence, err := nextOriginSequence(tx, sourceOrigin)
-				if err != nil {
-					return err
-				}
-				in.Origin, in.Sequence = sourceOrigin, sequence
-			} else if err := updateRecordWatermark(tx, in.Origin, in.Sequence); err != nil {
-				return err
-			}
-			buf, err := json.Marshal(in)
-			if err != nil {
-				return err
-			}
-			if err := b.Put([]byte(key), buf); err != nil {
-				return err
-			}
-			if err := putSyncIndexRecord(tx, syncIndexPerformance, []byte(key),
-				in.Origin, in.Sequence, buf); err != nil {
-				return err
-			}
-			merged[key] = in
+	reserved := pending
+	var finish func(*bolt.Tx) error
+	if reserved == nil {
+		reserved = make(pendingWatermarks)
+		finish = reserved.publish
+	}
+	merged := make(map[string]Performance)
+	changed := false
+	err := s.mergeInTransactions(len(incoming), func(tx *bolt.Tx, index int) (int, error) {
+		in := incoming[index]
+		if in.NodeID == "" || in.Model == "" {
+			return 0, nil
 		}
-		return nil
+		if in.TaskType == "" {
+			in.TaskType = "general"
+		}
+		key := perfKey(in.NodeID, in.Model, in.TaskType)
+		existing, ok := merged[key]
+		if !ok {
+			if cached := s.perfCache[key]; cached != nil {
+				existing, ok = *cached, true
+			}
+		}
+		if err := reserved.reserve(tx, in.Origin, in.Sequence); err != nil {
+			return 0, err
+		}
+		if ok && existing.Attempts >= in.Attempts {
+			if (in.Origin == "" || in.Sequence == 0) && existing.Origin == sourceOrigin && existing.Attempts == in.Attempts {
+				reserved.replay(existing.Origin, existing.Sequence)
+			}
+			return 0, nil
+		}
+		if in.Origin == "" || in.Sequence == 0 {
+			sequence, err := reserved.next(tx, sourceOrigin)
+			if err != nil {
+				return 0, err
+			}
+			in.Origin, in.Sequence = sourceOrigin, sequence
+		}
+		buf, err := json.Marshal(in)
+		if err != nil {
+			return 0, err
+		}
+		if err := tx.Bucket(bucketPerf).Put([]byte(key), buf); err != nil {
+			return 0, err
+		}
+		if err := putSyncIndexRecord(tx, syncIndexPerformance, []byte(key),
+			in.Origin, in.Sequence, buf); err != nil {
+			return 0, err
+		}
+		merged[key] = in
+		return len(buf), nil
+	}, finish, func() {
+		for key, performance := range merged {
+			s.perfCache[key] = &performance
+		}
+		changed = changed || len(merged) > 0
+		clear(merged)
+		s.invalidateWatermarksCacheLocked()
 	})
+	if changed {
+		s.publishPerformanceSnapshot()
+	}
 	if err != nil {
 		return fmt.Errorf("memory: persist merged performances: %w", err)
 	}
-	for key, performance := range merged {
-		copyOf := performance
-		s.perfCache[key] = &copyOf
-	}
-	if len(merged) > 0 {
-		s.publishPerformanceSnapshot()
-	}
-	s.invalidateWatermarksCacheLocked()
 	return nil
 }
 

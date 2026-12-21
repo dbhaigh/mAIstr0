@@ -2,8 +2,6 @@ package claudecode
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -166,7 +164,7 @@ func (b *Backend) CreateSession(title string, cfg agent.SessionConfig) (*agent.S
 	if cfg.CoordinatorModel != "" || cfg.MaxSteps != 0 || cfg.Temperature != 0 || cfg.SystemPrompt != "" {
 		return nil, ErrUnsupportedConfiguration
 	}
-	id, err := newSessionID()
+	id, err := agent.NewSessionUUID()
 	if err != nil {
 		return nil, fmt.Errorf("create Claude Code session ID: %w", err)
 	}
@@ -182,11 +180,11 @@ func (b *Backend) CreateSession(title string, cfg agent.SessionConfig) (*agent.S
 	b.mu.Lock()
 	b.sessions[id] = state
 	b.mu.Unlock()
-	return cloneSession(session), nil
+	return agent.CopySessionShallow(session), nil
 }
 
 func (b *Backend) RestoreSession(session *agent.Session) error {
-	if session == nil || !validSessionID(session.ID) {
+	if session == nil || !agent.ValidSessionUUID(session.ID) {
 		return errors.New("agent session and ID are required")
 	}
 	b.mu.Lock()
@@ -194,7 +192,7 @@ func (b *Backend) RestoreSession(session *agent.Session) error {
 	if _, exists := b.sessions[session.ID]; exists {
 		return errors.New("Claude Code session already exists")
 	}
-	restored := cloneSession(session)
+	restored := agent.CopySessionShallow(session)
 	restored.Harness = Name
 	restored.Active = false
 	b.sessions[restored.ID] = &sessionState{session: restored, started: true}
@@ -210,7 +208,7 @@ func (b *Backend) GetSession(id string) (*agent.Session, bool) {
 	}
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	return cloneSession(state.session), true
+	return agent.CopySessionShallow(state.session), true
 }
 
 func (b *Backend) ListSessions() []*agent.Session {
@@ -223,7 +221,7 @@ func (b *Backend) ListSessions() []*agent.Session {
 	sessions := make([]*agent.Session, 0, len(states))
 	for _, state := range states {
 		state.mu.Lock()
-		sessions = append(sessions, cloneSession(state.session))
+		sessions = append(sessions, agent.CopySessionShallow(state.session))
 		state.mu.Unlock()
 	}
 	return sessions
@@ -332,7 +330,7 @@ func (b *Backend) SendMessage(ctx context.Context, sessionID, userText string, s
 				return ErrProtocol
 			}
 			if data.Delta.Type == "text_delta" && data.Delta.Text != "" {
-				return emit(turnCtx, streamChan, agent.StreamEvent{
+				return agent.Emit(turnCtx, streamChan, agent.StreamEvent{
 					Type: agent.EventTextDelta, SessionID: sessionID, Content: data.Delta.Text,
 				})
 			}
@@ -358,14 +356,12 @@ func (b *Backend) SendMessage(ctx context.Context, sessionID, userText string, s
 			return nil, ErrProtocol
 		}
 		if errors.Is(turnCtx.Err(), context.Canceled) || errors.Is(turnCtx.Err(), context.DeadlineExceeded) {
-			message := interruptedMessage(time.Since(startedAt))
+			message := agent.CLIInterruptedMessage(messageID(), time.Since(startedAt))
 			state.mu.Lock()
 			state.session.Messages = append(state.session.Messages, message)
 			state.session.UpdatedAt = time.Now()
 			state.mu.Unlock()
-			emitInterrupted(streamChan, agent.StreamEvent{
-				Type: agent.EventInterrupted, SessionID: sessionID, Content: message.Content, Message: &message,
-			})
+			agent.EmitInterrupted(streamChan, sessionID, &message)
 			return &message, turnCtx.Err()
 		}
 		return nil, ErrProcessFailed
@@ -385,12 +381,12 @@ func (b *Backend) SendMessage(ctx context.Context, sessionID, userText string, s
 	state.session.Messages = append(state.session.Messages, *final)
 	state.session.UpdatedAt = final.Timestamp
 	state.mu.Unlock()
-	if err := emit(turnCtx, streamChan, agent.StreamEvent{
+	if err := agent.Emit(turnCtx, streamChan, agent.StreamEvent{
 		Type: agent.EventFinalMessage, SessionID: sessionID, Message: final, Content: final.Content,
 	}); err != nil {
 		return nil, err
 	}
-	if err := emit(turnCtx, streamChan, agent.StreamEvent{Type: agent.EventDone, SessionID: sessionID}); err != nil {
+	if err := agent.Emit(turnCtx, streamChan, agent.StreamEvent{Type: agent.EventDone, SessionID: sessionID}); err != nil {
 		return nil, err
 	}
 	return final, nil
@@ -459,73 +455,6 @@ func claudeArgs(sessionID string, resume bool) []string {
 		return append(args, "--resume", sessionID)
 	}
 	return append(args, "--session-id", sessionID)
-}
-
-func emit(ctx context.Context, stream chan<- agent.StreamEvent, event agent.StreamEvent) error {
-	if stream == nil {
-		return nil
-	}
-	select {
-	case stream <- event:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func emitInterrupted(stream chan<- agent.StreamEvent, event agent.StreamEvent) {
-	if stream == nil {
-		return
-	}
-	timer := time.NewTimer(50 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case stream <- event:
-	case <-timer.C:
-	}
-}
-
-func interruptedMessage(duration time.Duration) agent.Message {
-	return agent.Message{
-		ID: messageID(), Role: agent.RoleAssistant, Content: "Session interrupted.",
-		Timestamp: time.Now(), DurationMs: duration.Milliseconds(),
-	}
-}
-
-func cloneSession(session *agent.Session) *agent.Session {
-	cloned := *session
-	cloned.Messages = append([]agent.Message(nil), session.Messages...)
-	cloned.Memory = make(map[string]string, len(session.Memory))
-	for key, value := range session.Memory {
-		cloned.Memory[key] = value
-	}
-	return &cloned
-}
-
-func newSessionID() (string, error) {
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
-	}
-	raw[6] = raw[6]&0x0f | 0x40
-	raw[8] = raw[8]&0x3f | 0x80
-	encoded := hex.EncodeToString(raw[:])
-	return encoded[:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" + encoded[16:20] + "-" + encoded[20:], nil
-}
-
-func validSessionID(id string) bool {
-	if len(id) != 36 || id[8] != '-' || id[13] != '-' || id[18] != '-' || id[23] != '-' {
-		return false
-	}
-	for index, char := range id {
-		if index == 8 || index == 13 || index == 18 || index == 23 {
-			continue
-		}
-		if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 func messageID() string {

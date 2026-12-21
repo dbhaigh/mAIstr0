@@ -478,3 +478,37 @@ func (routingHistoryFixture) LearnedBias(string, string, string) float64 {
 func (history routingHistoryFixture) TokensPerSecond(nodeID, _, _ string) float64 {
 	return history[nodeID]
 }
+
+type planHistory struct {
+	routingHistoryFixture
+	reads int
+}
+
+func (h *planHistory) ThroughputSnapshot() func(string, string, string) float64 {
+	h.reads++
+	return h.TokensPerSecond
+}
+
+func TestAssignUsesOneHistoryWindowAndPreservesAllFactors(t *testing.T) {
+	nodes := []cluster.NodeStatus{
+		{ID: "first", Healthy: true, Models: []engine.Model{{Name: "demo"}}},
+		{ID: "second", Healthy: true, Models: []engine.Model{{Name: "demo"}}},
+	}
+	tasks := []Subtask{{ID: "one"}, {ID: "two", RoutingPreference: "latency"}}
+	history := &planHistory{routingHistoryFixture: routingHistoryFixture{"first": 5, "second": 100}}
+	want, err := AssignWithExperience(tasks, nodes, history.routingHistoryFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := AssignWithExperience(tasks, nodes, history)
+	if err != nil || history.reads != 1 || !reflect.DeepEqual(got, want) ||
+		got[0].Factors.EstimatedTokensPerSecond != 5 || got[1].Factors.EstimatedTokensPerSecond != 100 {
+		t.Fatalf("history reads=%d got=%+v want=%+v err=%v", history.reads, got, want, err)
+	}
+	for i := range nodes {
+		nodes[i].Models = nil
+	}
+	if _, err := AssignWithExperience(tasks, nodes, history); err == nil || history.reads != 1 {
+		t.Fatalf("ineligible nodes read history: reads=%d err=%v", history.reads, err)
+	}
+}

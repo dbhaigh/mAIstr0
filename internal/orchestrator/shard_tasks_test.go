@@ -312,6 +312,9 @@ func TestShardTaskUpstreamFailureClassification(t *testing.T) {
 		if out.err == nil {
 			t.Fatalf("upstream %d unexpectedly succeeded", code)
 		}
+		if code != http.StatusBadRequest && (!out.outcomeUnknown || out.retryable) {
+			t.Errorf("ambiguous shard outcome = %+v", out)
+		}
 		if code == 0 {
 			if !strings.Contains(out.err.Error(), "no assistant content") {
 				t.Fatalf("empty response error = %v", out.err)
@@ -528,7 +531,7 @@ func BenchmarkShardGenerationStreamManyChunks(b *testing.B) {
 	}
 }
 
-func TestShardGenerationCancelledOnDegradedGroupIsARetryableFailure(t *testing.T) {
+func TestShardGenerationCancelledOnDegradedGroupRequiresReconciliation(t *testing.T) {
 	streaming := make(chan struct{}, 1)
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -564,11 +567,8 @@ func TestShardGenerationCancelledOnDegradedGroupIsARetryableFailure(t *testing.T
 	}
 	select {
 	case out := <-done:
-		// Shard generation is inference only, so this is reported like a
-		// broken stream: retryable, and neither a caller cancellation nor an
-		// unknown outcome.
 		if !errors.Is(out.err, errShardGroupDegraded) || errors.Is(out.err, context.Canceled) ||
-			out.failureClass != "shard_execution_failure" || !out.retryable || out.outcomeUnknown {
+			out.failureClass != "outcome_unknown" || out.retryable || !out.outcomeUnknown {
 			t.Fatalf("cancelled generation outcome = %+v", out)
 		}
 	case <-time.After(2 * time.Second):

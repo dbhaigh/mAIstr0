@@ -1,10 +1,45 @@
 package memory
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestThroughputSnapshotIsIndependentOfLaterDispatches(t *testing.T) {
+	kv, err := Open(filepath.Join(t.TempDir(), "history.db"), "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, store := range []Store{kv, NewInMemoryStore()} {
+		t.Cleanup(func() {
+			if err := store.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		record := func(ms int64) {
+			t.Helper()
+			if _, err := store.Record(Experience{
+				NodeID: "node", Model: "Test", TaskType: "code", Output: "abcd", Success: true, DurationMs: ms,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		record(100)
+		history := store.(interface {
+			ThroughputSnapshot() func(string, string, string) float64
+			TokensPerSecond(string, string, string) float64
+		})
+		old := history.ThroughputSnapshot()
+		record(50)
+		if old("node", "test", "CODE") != 10 || old("other", "test", "code") != 0 ||
+			history.TokensPerSecond("node", "test", "code") != 15 ||
+			history.ThroughputSnapshot()("node", "test", "code") != 15 {
+			t.Fatalf("%T: history window or median changed", store)
+		}
+	}
+}
 
 func TestRoutingHistoryExposesMeasuredThroughputAndP95(t *testing.T) {
 	store := NewInMemoryStore()

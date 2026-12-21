@@ -18,7 +18,7 @@ import (
 )
 
 type CentralUpdateCoordinator interface {
-	Elected() bool
+	WriteFence() func() bool
 	HasNodesBehind(string) bool
 	BroadcastCentralUpdate(context.Context, UpgradeRequest) error
 }
@@ -73,13 +73,20 @@ func RunCentralUpdates(ctx context.Context, options CentralUpdateOptions) {
 
 func pollCentralUpdate(ctx context.Context, options CentralUpdateOptions) error {
 	coordinator := options.Coordinator()
-	if coordinator == nil || !coordinator.Elected() {
+	if coordinator == nil {
+		return nil
+	}
+	current := coordinator.WriteFence()
+	if !current() {
 		return nil
 	}
 	pendingPath := options.Distribution.Executable + ".central-update-pending"
 	pending, err := readPendingCentralUpdate(pendingPath, options.PublisherPublicKey)
 	if err != nil {
 		return fmt.Errorf("read pending central rollout: %w", err)
+	}
+	if !current() {
+		return nil
 	}
 	if pending != nil && pending.ManifestURL != options.ManifestURL {
 		if err := removePendingCentralUpdate(pendingPath); err != nil {
@@ -94,6 +101,9 @@ func pollCentralUpdate(ctx context.Context, options CentralUpdateOptions) error 
 				if err := coordinator.BroadcastCentralUpdate(ctx, UpgradeRequest{Central: pending}); err != nil {
 					return fmt.Errorf("broadcast central release %s after orchestrator restart: %w", pending.Catalog.Version, err)
 				}
+			}
+			if !current() {
+				return nil
 			}
 			if err := removePendingCentralUpdate(pendingPath); err != nil {
 				return fmt.Errorf("clear completed central rollout marker: %w", err)
@@ -111,6 +121,9 @@ func pollCentralUpdate(ctx context.Context, options CentralUpdateOptions) error 
 	if err != nil {
 		return err
 	}
+	if !current() {
+		return nil
+	}
 	switch version.Compare(catalog.Version, options.Distribution.Version) {
 	case -1:
 		return nil
@@ -127,6 +140,9 @@ func pollCentralUpdate(ctx context.Context, options CentralUpdateOptions) error 
 	update := CentralUpdateRequest{ManifestURL: options.ManifestURL, Catalog: catalog}
 	if err := writePendingCentralUpdate(pendingPath, update); err != nil {
 		return fmt.Errorf("persist central rollout before self-update: %w", err)
+	}
+	if !current() {
+		return errors.New("coordinator changed before central self-update")
 	}
 	logging.Infof("update", "central release %s is newer than orchestrator %s; staging self-update before cluster rollout",
 		catalog.Version, options.Distribution.Version)

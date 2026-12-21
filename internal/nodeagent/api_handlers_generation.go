@@ -2,6 +2,8 @@ package nodeagent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,6 +15,7 @@ import (
 	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/inferroute"
 	"github.com/maistr0/maistr0/internal/memory"
+	"github.com/maistr0/maistr0/internal/taskmgr"
 )
 
 func (a *Agent) handleExecute(w http.ResponseWriter, r *http.Request) {
@@ -24,22 +27,53 @@ func (a *Agent) handleExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	eng := a.engineForModel(req.Model, req.Engine)
-	if eng == nil {
-		err := apperr.NotFoundError(fmt.Errorf("model not found on this node: %s", req.Model))
-		writeJSONError(w, err, executeResponse{Error: err.Error()})
+	run := func() (generateIdempotencyResult, error) {
+		return a.executeAttempt(r.Context(), req)
+	}
+	var result generateIdempotencyResult
+	if attempt := r.Header.Get(inferroute.HeaderAttemptID); attempt != "" {
+		payload, encodeErr := json.Marshal(req)
+		if encodeErr != nil {
+			writeJSONError(w, apperr.InternalError(encodeErr), executeResponse{Error: "cannot identify execution request"})
+			return
+		}
+		result, err = a.generateIdempotency.do(r.Context(), executeAttemptKey(r, attempt), sha256.Sum256(payload), run)
+	} else {
+		result, err = run()
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, errIdempotencyKeyConflict), errors.Is(err, taskmgr.ErrOutcomeUnknown):
+			writeJSONError(w, apperr.ConflictError(err), executeResponse{Error: err.Error()})
+		case errors.Is(err, errIdempotencyCacheBusy), errors.Is(err, httpx.ErrAuthorityChanged):
+			writeJSONError(w, apperr.UnavailableError(err), executeResponse{Error: err.Error()})
+		case !result.attemptStarted && errors.Is(err, apperr.NotFound):
+			writeJSONError(w, err, executeResponse{Error: err.Error()})
+		case !result.attemptStarted:
+			writeJSON(w, http.StatusRequestTimeout, executeResponse{Error: "execution interrupted while waiting for capacity"})
+		case errors.Is(err, context.Canceled) || r.Context().Err() != nil:
+			writeJSON(w, http.StatusRequestTimeout, executeResponse{Error: "execution interrupted"})
+		default:
+			writeJSONError(w, apperr.InternalError(err), executeResponse{Error: err.Error()})
+		}
 		return
 	}
+	writeJSON(w, http.StatusOK, executeResponse{Output: result.output})
+}
 
-	release, err := a.executorComponent.beginExecution(r.Context())
+func (a *Agent) executeAttempt(ctx context.Context, req executeRequest) (generateIdempotencyResult, error) {
+	eng := a.engineForModel(req.Model, req.Engine)
+	if eng == nil {
+		return generateIdempotencyResult{}, apperr.NotFoundError(fmt.Errorf("model not found on this node: %s", req.Model))
+	}
+	release, err := a.executorComponent.beginExecution(ctx)
 	if err != nil {
-		writeJSON(w, http.StatusRequestTimeout, executeResponse{Error: "execution interrupted while waiting for capacity"})
-		return
+		return generateIdempotencyResult{}, err
 	}
 	defer release()
 
 	start := time.Now()
-	output, err := generateWithOptions(r.Context(), eng, req.Model, req.Prompt, engine.GenerationOptions{})
+	output, err := generateWithOptions(ctx, eng, req.Model, req.Prompt, engine.GenerationOptions{})
 	duration := time.Since(start).Milliseconds()
 
 	a.remember(memory.Experience{
@@ -55,15 +89,7 @@ func (a *Agent) handleExecute(w http.ResponseWriter, r *http.Request) {
 		Tags:        []string{"execute", req.SubtaskID},
 	})
 
-	if err != nil {
-		if errors.Is(err, context.Canceled) || r.Context().Err() != nil {
-			writeJSON(w, http.StatusRequestTimeout, executeResponse{Error: "execution interrupted"})
-			return
-		}
-		writeJSONError(w, apperr.InternalError(err), executeResponse{Error: err.Error()})
-		return
-	}
-	writeJSON(w, http.StatusOK, executeResponse{Output: output})
+	return generateIdempotencyResult{output: output, attemptStarted: true}, err
 }
 
 func (a *Agent) handleGenerate(w http.ResponseWriter, r *http.Request) {
@@ -214,19 +240,8 @@ func (a *Agent) handleChat(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusRequestTimeout, chatResponse{Model: modelName, DurationMs: duration, Error: "chat interrupted"})
 			return
 		}
-		// Fallback to Generate if Chat returned an error
-		var sb strings.Builder
-		for _, m := range req.Messages {
-			fmt.Fprintf(&sb, "<|im_start|>%s\n%s<|im_end|>\n", m.Role, m.Content)
-		}
-		sb.WriteString("<|im_start|>assistant\n")
-		var genErr error
-		reply, genErr = generateWithOptions(r.Context(), eng, modelName, sb.String(), options)
-		if genErr != nil {
-			writeJSONError(w, apperr.InternalError(fmt.Errorf("%s; fallback error: %w", err, genErr)),
-				chatResponse{Model: modelName, DurationMs: duration, Error: err.Error() + "; fallback error: " + genErr.Error()})
-			return
-		}
+		writeJSONError(w, apperr.InternalError(err), chatResponse{Model: modelName, DurationMs: duration, Error: err.Error()})
+		return
 	}
 
 	writeJSON(w, http.StatusOK, chatResponse{

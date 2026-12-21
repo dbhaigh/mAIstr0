@@ -2,6 +2,24 @@ package agent
 
 import "testing"
 
+func TestSessionCopyOwnershipAndAbsentMemory(t *testing.T) {
+	s := &Session{Messages: []Message{{Content: "original", ToolCalls: []ToolCall{{Name: "original"}}}}}
+	shallow := CopySessionShallow(s)
+	shallow.Memory["turn"] = "new"
+	shallow.Messages[0].Content = "changed"
+	deep := CloneSession(s)
+	deep.Messages[0].ToolCalls[0].Name = "changed"
+	if s.Memory != nil || deep.Memory != nil || s.Messages[0].Content != "original" ||
+		s.Messages[0].ToolCalls[0].Name != "original" {
+		t.Fatal("message or tool state escaped the session copy")
+	}
+	deep = CloneSession(shallow)
+	deep.Memory["turn"] = "changed"
+	if shallow.Memory["turn"] != "new" {
+		t.Fatal("cloned memory aliases the original")
+	}
+}
+
 func TestCloneMessageCopiesToolState(t *testing.T) {
 	original := Message{
 		ToolCalls:    []ToolCall{{Name: "cluster_status"}},

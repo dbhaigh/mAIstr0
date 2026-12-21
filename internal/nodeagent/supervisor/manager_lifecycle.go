@@ -109,9 +109,12 @@ func (m *Manager) Start(ctx context.Context, id string, plan *ShardPlan) error {
 		engine.status.RelayEndpoint = relayEndpoint
 		engine.mu.Unlock()
 	}
-	if !m.markReady(engine, runGeneration) {
+	if err := m.markReady(engine, runGeneration); err != nil {
 		_ = m.stopRelay(context.Background(), id)
-		return ErrProcessExited
+		if errors.Is(err, errRPCHandshake) {
+			return errors.Join(err, m.abortStartup(engine, runGeneration, err))
+		}
+		return err
 	}
 	return nil
 }
@@ -194,14 +197,15 @@ func (m *Manager) startAttempt(ctx context.Context, engine *managedEngine, state
 	engine.mu.Lock()
 	plan := cloneShardPlan(engine.launchPlan)
 	engine.mu.Unlock()
-	if err := m.waitForReadiness(startupCtx, engine, runGeneration, done, plan); err != nil {
+	err = m.waitForReadiness(startupCtx, engine, runGeneration, done, plan)
+	if err == nil {
+		err = m.markReady(engine, runGeneration)
+	}
+	if err != nil {
 		if stopErr := m.abortStartup(engine, runGeneration, err); stopErr != nil {
 			return errors.Join(err, stopErr)
 		}
 		return err
-	}
-	if !m.markReady(engine, runGeneration) {
-		return ErrProcessExited
 	}
 	return nil
 }
@@ -233,12 +237,12 @@ func (m *Manager) restartAfterCrash(engine *managedEngine, controlGeneration uin
 			startupCtx, cancel := context.WithTimeout(m.ctx, m.readinessTimeout(engine))
 			err = m.waitForReadiness(startupCtx, engine, runGeneration, done, plan)
 			cancel()
-			if err == nil && m.markReady(engine, runGeneration) {
-				logging.FileInfof("managed_engine", "managed engine %s restarted and is ready", engine.config.ID)
-				return
+			if err == nil {
+				err = m.markReady(engine, runGeneration)
 			}
 			if err == nil {
-				err = ErrProcessExited
+				logging.FileInfof("managed_engine", "managed engine %s restarted and is ready", engine.config.ID)
+				return
 			}
 			if stopErr := m.abortRestartAttempt(engine, runGeneration, controlGeneration, err); stopErr != nil {
 				engine.mu.Lock()
@@ -277,7 +281,7 @@ func (m *Manager) backoff(attempt int) time.Duration {
 }
 
 func isRetryable(err error) bool {
-	return !errors.Is(err, ErrStop) &&
+	return !errors.Is(err, ErrStop) && !errors.Is(err, errRPCHandshake) &&
 		(errors.Is(err, ErrStart) || errors.Is(err, ErrReadinessTimeout) || errors.Is(err, ErrProcessExited))
 }
 

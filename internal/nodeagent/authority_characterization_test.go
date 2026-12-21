@@ -3,6 +3,7 @@ package nodeagent
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -11,9 +12,48 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/config"
 	"github.com/maistr0/maistr0/internal/peeridentity"
 )
+
+type handoffReader struct{ agent *Agent }
+
+func (r handoffReader) Read([]byte) (int, error) {
+	r.agent.setOrchestratorID("current-orchestrator")
+	return 0, io.EOF
+}
+
+func TestStandaloneReplicationLosesAuthorityDuringUpload(t *testing.T) {
+	f := newAuthorityFixture(t, "replica-worker")
+	a := f.agent
+	a.mu.Lock()
+	a.peers = []cluster.NodeStatus{{ID: f.worker.ID(), Healthy: true, Leader: true}}
+	a.mu.Unlock()
+	for _, test := range []struct {
+		path, body string
+		handle     http.HandlerFunc
+	}{
+		{"/tasks/replica", `[{"id":"late","status":"completed"}]`, a.handleTaskReplica},
+		{"/memory/sync", `{"facts":[{"key":"late","scope":"cluster"}]}`, a.handlePeerMemorySyncPost},
+	} {
+		a.setOrchestratorID("")
+		if got := a.currentElectedOrchestratorID(); got != f.worker.ID() {
+			t.Fatalf("expected standalone leader, got %s", got)
+		}
+		body := io.MultiReader(handoffReader{a}, strings.NewReader(test.body))
+		req := httptest.NewRequest(http.MethodPost, test.path, body)
+		req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{certificateFromPEM(t, f.worker.CertificatePEM())}}
+		w := httptest.NewRecorder()
+		a.currentCoordinatorWriteFence(test.handle).ServeHTTP(w, req)
+		if w.Code != http.StatusForbidden {
+			t.Errorf("%s from a superseded standalone leader: got %d, want 403", test.path, w.Code)
+		}
+	}
+	if _, ok := a.orchestratorLink.tasks.Get("late"); ok || len(a.mem.Facts("cluster")) != 0 {
+		t.Error("imported state from the superseded standalone leader")
+	}
+}
 
 type authorityFixture struct {
 	agent    *Agent
@@ -77,6 +117,27 @@ func (f authorityFixture) callers(t *testing.T) []struct {
 		{name: "paired worker", certificate: certificateFromPEM(t, f.worker.CertificatePEM())},
 		{name: "previous orchestrator", certificate: certificateFromPEM(t, f.previous.CertificatePEM())},
 		{name: "current orchestrator", certificate: certificateFromPEM(t, f.current.CertificatePEM())},
+	}
+}
+
+func TestCoordinatorExecutionAdmissionRechecksHandoff(t *testing.T) {
+	f := newAuthorityFixture(t, "queued-worker")
+	a := f.agent
+	handler := a.currentCoordinatorWriteFence(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a.setOrchestratorID(f.previous.ID())
+		a.setOrchestratorID(f.current.ID())
+		release, err := a.executorComponent.beginExecution(r.Context())
+		if err == nil {
+			release()
+			t.Fatal("old admission reached engine after A-B-A coordinator handoff")
+		}
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/execute", nil)
+	req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{certificateFromPEM(t, f.current.CertificatePEM())}}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || a.executorComponent.activeTaskCount() != 0 || len(a.executorComponent.executionSlots) != 0 {
+		t.Fatalf("admission status=%d or capacity leaked", rec.Code)
 	}
 }
 
@@ -212,6 +273,28 @@ func TestCoordinatorHandoffMovesWriteAuthorityOverMutualTLS(t *testing.T) {
 		}
 		if wrote := writes.Load() != before; wrote != step.wantWrite {
 			t.Fatalf("%s: write reached handler = %t, want %t", step.name, wrote, step.wantWrite)
+		}
+	}
+}
+
+func TestTLSControlRequiresCurrentPairedOrchestrator(t *testing.T) {
+	fixture := newAuthorityFixture(t, "settings-node")
+	handler := fixture.agent.requireOrchestratorForTLS(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	for _, caller := range fixture.callers(t) {
+		r := httptest.NewRequest(http.MethodPatch, "/api/runtime-settings", nil)
+		if caller.certificate != nil {
+			r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{caller.certificate}}
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		want := http.StatusForbidden
+		if caller.name == "current orchestrator" || caller.name == "plaintext" {
+			want = http.StatusNoContent
+		}
+		if w.Code != want {
+			t.Errorf("%s: got %d, want %d", caller.name, w.Code, want)
 		}
 	}
 }

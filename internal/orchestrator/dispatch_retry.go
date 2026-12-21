@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/engine"
+	"github.com/maistr0/maistr0/internal/inferroute"
 	"github.com/maistr0/maistr0/internal/router"
 	"github.com/maistr0/maistr0/internal/scheduler"
 )
@@ -54,13 +54,13 @@ func dispatchContextFailure(ctx context.Context) error {
 func classifyUpstreamStatus(status int, body []byte) (string, bool) {
 	switch {
 	case status == http.StatusRequestTimeout:
-		return "timeout", true
+		return "timeout", false
 	case status == http.StatusTooManyRequests:
-		return "rate_limit", true
+		return "rate_limit", false
 	case status == http.StatusInternalServerError || status == http.StatusBadGateway ||
 		status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout:
-		return "upstream_5xx", true
-	case status == http.StatusNotFound && strings.Contains(strings.ToLower(string(body)), "model"):
+		return "upstream_5xx", false
+	case status == http.StatusNotFound && inferroute.MissingModelResponse(body):
 		return "stale_model", true
 	default:
 		return "client_error", false

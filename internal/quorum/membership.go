@@ -15,7 +15,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -796,12 +795,11 @@ func NormalizePeerAddress(address string) (string, error) {
 	if len(address) > 2048 {
 		return "", errors.New("peer address exceeds the quorum membership size limit")
 	}
-	parsed, err := url.Parse(address)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
-		(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+	normalized, ok := peeridentity.HTTPSPeerAddress(address)
+	if !ok {
 		return "", errors.New("peer address must be an https URL without user information")
 	}
-	return "https://" + parsed.Host, nil
+	return normalized, nil
 }
 
 func validateRaftAddress(address string) error {

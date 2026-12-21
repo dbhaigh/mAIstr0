@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -13,8 +14,9 @@ import (
 
 const maxLoggedOutputLine = 16 * 1024
 
-func (m *Manager) logProcessOutput(reader *os.File, id string) {
+func (m *Manager) logProcessOutput(reader *os.File, engine *managedEngine, generation uint64) {
 	defer closeutil.Discard(reader)
+	id := engine.config.ID
 	buffered := bufio.NewReaderSize(reader, 4096)
 	line := make([]byte, 0, 4096)
 	truncated := false
@@ -35,6 +37,16 @@ func (m *Manager) logProcessOutput(reader *os.File, id string) {
 			continue
 		}
 		if len(line) > 0 {
+			// llama.cpp can discard an incompatible RPC endpoint and still
+			// serve /health locally. Never retain or expose the diagnostic.
+			if bytes.Contains(line, []byte("RPC handshake failed for ")) ||
+				bytes.Contains(line, []byte("RPC server version mismatch:")) {
+				engine.mu.Lock()
+				if engine.runGeneration == generation && !engine.ready && engine.launchPlan != nil && engine.launchPlan.RPC != "" {
+					engine.rpcHandshakeFailed = true
+				}
+				engine.mu.Unlock()
+			}
 			m.logOutputLine(id, line, truncated)
 			line = line[:0]
 			truncated = false

@@ -143,6 +143,24 @@ func testRunner(t *testing.T, action string, args ...string) *Runner {
 	return runner
 }
 
+func TestResolvedWorkspaceBoundaries(t *testing.T) {
+	root, err := CanonicalDirectory(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(root, "work")
+	if !PathWithin(parent, parent) || !PathWithin(parent, filepath.Join(parent, "..cache")) ||
+		PathWithin(parent, root) || PathWithin(parent, filepath.Join(root, "worker")) {
+		t.Fatal("workspace check did not respect directory boundaries")
+	}
+	if _, err := CanonicalDirectory("relative"); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("relative path: %v", err)
+	}
+	if _, err := CanonicalDirectory(parent); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("missing directory: %v", err)
+	}
+}
+
 func TestRunnerIsDisabledByDefaultAndRejectsUnsupportedIsolation(t *testing.T) {
 	runner, err := NewRunner(DefaultConfig())
 	if err != nil {

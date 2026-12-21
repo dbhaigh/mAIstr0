@@ -234,12 +234,20 @@ func centralCatalogFixture(release string) ReleaseCatalog {
 
 type centralUpdateTestCoordinator struct {
 	elected     bool
+	retired     <-chan struct{}
 	nodesBehind bool
 	broadcasts  []UpgradeRequest
 }
 
-func (coordinator *centralUpdateTestCoordinator) Elected() bool {
-	return coordinator.elected
+func (coordinator *centralUpdateTestCoordinator) WriteFence() func() bool {
+	return func() bool {
+		select {
+		case <-coordinator.retired:
+			return false
+		default:
+			return coordinator.elected
+		}
+	}
 }
 
 func (coordinator *centralUpdateTestCoordinator) HasNodesBehind(string) bool {

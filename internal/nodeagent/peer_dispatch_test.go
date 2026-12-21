@@ -13,6 +13,26 @@ import (
 	"github.com/maistr0/maistr0/internal/taskmgr"
 )
 
+func TestPeerDispatchUnrecognizedNotFoundIsAmbiguous(t *testing.T) {
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "model result not found", http.StatusNotFound)
+	}))
+	defer worker.Close()
+	a := newTestAgent(t, "peer-dispatch")
+	assignment := scheduler.Assignment{
+		Subtask: scheduler.Subtask{ID: "work", TaskType: "general"},
+		NodeID:  a.cfg.NodeID, Address: worker.URL, Model: "model",
+	}
+	task, err := a.orchestratorLink.tasks.CreateChecked("peer dispatch", []scheduler.Assignment{assignment})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.peerComponent.dispatchToPeer(t.Context(), task.ID, assignment)
+	if got, ok := a.orchestratorLink.tasks.Get(task.ID); !ok || !got.HasUnknownDispatchOutcome() || got.Resumable {
+		t.Fatal("unrecognized 404 allowed peer execution to resume")
+	}
+}
+
 func TestPeerDispatchLostResponseRequiresReconciliation(t *testing.T) {
 	var calls atomic.Int32
 	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

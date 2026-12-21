@@ -19,6 +19,7 @@ import (
 	"github.com/maistr0/maistr0/internal/closeutil"
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/memory"
+	"github.com/maistr0/maistr0/internal/memorysync"
 )
 
 func withPeerCertificate(r *http.Request, commonName string) {
@@ -44,6 +45,36 @@ func openUnreadableMemoryStore(t *testing.T, owner string) memory.Store {
 		t.Fatal(err)
 	}
 	return store
+}
+
+func TestPeerMemorySyncGetChecksMembershipBeforeNegotiation(t *testing.T) {
+	a := newTestAgent(t, "node-a")
+	a.mu.Lock()
+	a.peers = []cluster.NodeStatus{{ID: "member", Healthy: true}}
+	a.mu.Unlock()
+	request := httptest.NewRequest(http.MethodGet, "/memory/sync", nil)
+	request.Header.Set(memory.SyncVersionHeader, "bad")
+	for _, test := range []struct {
+		id   string
+		want int
+	}{{"stranger", http.StatusForbidden}, {"member", http.StatusBadRequest}} {
+		withPeerCertificate(request, test.id)
+		response := httptest.NewRecorder()
+		a.handlePeerMemorySyncGet(response, request)
+		if response.Code != test.want {
+			t.Fatalf("%s: status %d, want %d", test.id, response.Code, test.want)
+		}
+	}
+	if _, err := a.mem.Record(memory.Experience{Description: strings.Repeat("x", 1024)}); err != nil {
+		t.Fatal(err)
+	}
+	a.cfg.SyncMaxBytes = 512
+	request.Header.Set(memory.SyncVersionHeader, "3")
+	response := httptest.NewRecorder()
+	a.handlePeerMemorySyncGet(response, request)
+	if response.Code != http.StatusRequestEntityTooLarge || !strings.HasPrefix(response.Body.String(), "could not page memory snapshot:") || response.Header().Get(memory.SyncWatermarksHeader) != "" {
+		t.Fatalf("oversized record: %d %v %s", response.Code, response.Header(), response.Body.String())
+	}
 }
 
 // Regression for F8: a peer whose store cannot be read must fail the sync
@@ -115,7 +146,7 @@ func TestFetchMemorySyncFromUnreadablePeerDoesNotAdvanceWatermarks(t *testing.T)
 	if got := local.PeerWatermarks("node-b"); !reflect.DeepEqual(got, map[string]uint64{"node-b": 1}) {
 		t.Fatalf("peer watermarks after failed fetch = %v, want unchanged", got)
 	}
-	if got := memorySyncRecordCount(local.Snapshot()); got != 0 {
+	if got := memorysync.RecordCount(local.Snapshot()); got != 0 {
 		t.Fatalf("failed fetch merged %d records", got)
 	}
 	_, _, status, err := fetchMemorySyncSnapshot(server.Client(), server.URL+"/memory/sync", nil, maxMemorySyncBodyBytes)
@@ -317,7 +348,7 @@ func TestSyncPeerMemoryInterruptedPagedPullDoesNotAdvanceWatermarks(t *testing.T
 				if got := local.Watermarks(); !reflect.DeepEqual(got, beforeWatermarks) {
 					t.Fatalf("interrupted pull changed local watermarks from %v to %v", beforeWatermarks, got)
 				}
-				if got := memorySyncRecordCount(local.Snapshot()); got != 0 {
+				if got := memorysync.RecordCount(local.Snapshot()); got != 0 {
 					t.Fatalf("interrupted pull merged %d records from partial pages", got)
 				}
 

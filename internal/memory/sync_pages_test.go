@@ -170,32 +170,6 @@ func TestPageSnapshotRejectsOversizedRecord(t *testing.T) {
 	}
 }
 
-func TestJSONSizeEncoderMatchesMarshal(t *testing.T) {
-	sizeEncoder := newJSONSizeEncoder()
-	values := []any{
-		&Experience{ID: 1, Description: "<>&\"\u2028\u2029\n"},
-		&Fact{Scope: "scope", Key: "key", Value: `{"nested":"<>&"}`},
-		&Performance{NodeID: "node", Model: "model", TaskType: "general", SuccessRate: 0.75},
-		&DialogueRecord{
-			ID: "dialogue", Participants: []string{"<>&"},
-			Turns: []Turn{{Speaker: "speaker", Content: "line\n\u2028"}},
-		},
-	}
-	for index, value := range values {
-		encoded, err := json.Marshal(value)
-		if err != nil {
-			t.Fatalf("marshal value %d: %v", index, err)
-		}
-		got, err := sizeEncoder.Size(value)
-		if err != nil {
-			t.Fatalf("measure value %d: %v", index, err)
-		}
-		if got != len(encoded) {
-			t.Fatalf("measured value %d as %d bytes, json.Marshal encoded %d", index, got, len(encoded))
-		}
-	}
-}
-
 func TestSnapshotSincePreservesFilteringAndWatermarkSemantics(t *testing.T) {
 	snapshot := Snapshot{
 		Experiences: []Experience{

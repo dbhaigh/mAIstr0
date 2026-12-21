@@ -571,6 +571,358 @@ func TestLoadSnapshotForPeerReportsUnreadableBoltStore(t *testing.T) {
 	}
 }
 
+// TestFailedMergeDoesNotAdvanceWatermarks covers a merge that fails after
+// some records were accepted. A watermark published by that merge would sit
+// above the lower-sequence dialogue that was never stored, and incremental
+// pulls would skip it permanently.
+func TestFailedMergeDoesNotAdvanceWatermarks(t *testing.T) {
+	const origin = "origin-a"
+	for _, factory := range syncStoreFactories() {
+		t.Run(factory.name, func(t *testing.T) {
+			store := factory.open(t, "local")
+			before := store.Watermarks()
+			batch := Snapshot{
+				SyncVersion: SyncProtocolVersion,
+				Watermarks:  map[string]uint64{origin: 3},
+				Experiences: []Experience{{
+					Origin: origin, Sequence: 2, Kind: "task", NodeID: "worker", Model: "model",
+					Description: "accepted before the failure", CreatedAt: characterizationBase,
+				}},
+				Dialogues: []DialogueRecord{{
+					ID: "kept", Participants: []string{"worker"}, Topic: "topic",
+					Turns:  []Turn{{Speaker: "worker", Content: "hello", At: characterizationBase}},
+					Origin: origin, Sequence: 1, CreatedAt: characterizationBase, UpdatedAt: characterizationBase,
+				}},
+			}
+			poisoned := batch
+			if factory.name == "bbolt" {
+				// bbolt rejects keys over bolt.MaxKeySize after the experience
+				// transaction has committed.
+				poisoned.Dialogues = append(slices.Clone(batch.Dialogues), DialogueRecord{
+					ID: strings.Repeat("x", bolt.MaxKeySize+1), Origin: origin, Sequence: 3,
+					CreatedAt: characterizationBase, UpdatedAt: characterizationBase,
+				})
+			} else {
+				poisoned.Facts = []Fact{{Origin: origin, Sequence: 3, Value: "missing key"}}
+			}
+			if err := store.MergeSnapshotFrom(poisoned, "peer-a"); err == nil {
+				t.Fatal("poisoned merge succeeded")
+			}
+			if got := store.Watermarks(); !reflect.DeepEqual(got, before) {
+				t.Fatalf("watermarks after failed merge = %v, want %v", got, before)
+			}
+			if got := store.PeerWatermarks("peer-a"); len(got) != 0 {
+				t.Fatalf("peer watermarks after failed merge = %v", got)
+			}
+
+			if err := store.MergeSnapshotFrom(batch, "peer-a"); err != nil {
+				t.Fatal(err)
+			}
+			snapshot := store.Snapshot()
+			if len(snapshot.Experiences) != 1 || len(snapshot.Dialogues) != 1 || snapshot.Dialogues[0].ID != "kept" {
+				t.Fatalf("records after retry = %d experiences, dialogues %+v", len(snapshot.Experiences), snapshot.Dialogues)
+			}
+			if got := store.Watermarks()[origin]; got != 3 {
+				t.Fatalf("watermark after retry = %d, want 3", got)
+			}
+		})
+	}
+}
+
+func TestFailedLegacyMergeDefersAssignedSequences(t *testing.T) {
+	const source = "old-peer"
+	for _, test := range []struct {
+		name  string
+		batch Snapshot
+	}{
+		{"experience", Snapshot{Experiences: []Experience{{Description: "legacy", CreatedAt: characterizationBase}}}},
+		{"undated experience", Snapshot{Experiences: []Experience{{Description: "legacy"}}}},
+		{"fact", Snapshot{Facts: []Fact{{Key: "legacy", UpdatedAt: characterizationBase}}}},
+		{"performance", Snapshot{Performances: []Performance{{NodeID: "worker", Model: "model", Attempts: 1}}}},
+		{"dialogue", Snapshot{Dialogues: []DialogueRecord{{ID: "legacy", Topic: strings.Repeat("x", maxMergeTxBytes)}}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "legacy.db")
+			store := openCharacterizationBolt(t, path, "local")
+			poisoned := test.batch
+			poisoned.Dialogues = append(slices.Clone(poisoned.Dialogues), DialogueRecord{
+				ID: strings.Repeat("x", bolt.MaxKeySize+1),
+			})
+			if err := store.MergeSnapshotFrom(poisoned, source); err == nil {
+				t.Fatal("expected the final dialogue write to fail")
+			}
+			check := func(store Store) {
+				t.Helper()
+				if got := memoryRecordCount(store.Snapshot()); got != 1 {
+					t.Fatalf("got %d committed records, want one earlier transaction", got)
+				}
+				if got := store.Watermarks(); len(got) != 0 || len(store.PeerWatermarks(source)) != 0 {
+					t.Fatalf("failed legacy merge published watermarks %v", got)
+				}
+				served, err := LoadSnapshotForPeer(store, 0, nil)
+				if err != nil || memoryRecordCount(served) != 0 {
+					t.Fatalf("legacy read exposed %d records, err=%v", memoryRecordCount(served), err)
+				}
+			}
+			check(store)
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened := openCharacterizationBolt(t, path, "local")
+			check(reopened)
+			// A duplicate-only retry must publish the original reservation,
+			// without needing a new record to advance the sequence.
+			for range 2 {
+				if err := reopened.MergeSnapshotFrom(test.batch, source); err != nil {
+					t.Fatal(err)
+				}
+				page, _, upper, more, err := LoadSnapshotPageForPeer(reopened, SyncProtocolVersion, nil, nil, nil, 4<<20, 0)
+				if err != nil || more || memoryRecordCount(page) != 1 || upper[source] != 1 {
+					t.Fatalf("after retry: records=%d upper=%v more=%t err=%v", memoryRecordCount(page), upper, more, err)
+				}
+			}
+		})
+	}
+}
+
+func TestFailedMergeDefersDialogueRevision(t *testing.T) {
+	store := openCharacterizationBolt(t, filepath.Join(t.TempDir(), "local.db"), "local")
+	if err := store.MergeSnapshotFrom(Snapshot{Dialogues: []DialogueRecord{
+		{ID: "discussion", Origin: "peer", Sequence: 1},
+	}}, "peer"); err != nil {
+		t.Fatal(err)
+	}
+	revision := DialogueRecord{ID: "discussion", Origin: "peer", Sequence: 2, Topic: strings.Repeat("x", maxMergeTxBytes)}
+	batch := Snapshot{Dialogues: []DialogueRecord{revision, {ID: strings.Repeat("x", bolt.MaxKeySize+1)}}}
+	if err := store.MergeSnapshotFrom(batch, "peer"); err == nil {
+		t.Fatal("expected a later dialogue write to fail")
+	}
+	if got := store.Watermarks(); got["local"] != 0 || got["peer"] != 1 {
+		t.Fatalf("failed merge published the revision: %v", got)
+	}
+	if err := store.MergeSnapshotFrom(Snapshot{Dialogues: []DialogueRecord{revision}}, "peer"); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.Watermarks(); got["local"] != 1 || got["peer"] != 2 {
+		t.Fatalf("retry failed to publish the revision: %v", got)
+	}
+}
+
+func TestLegacyReplayDoesNotPublishUnrelatedReservations(t *testing.T) {
+	const source = "peer"
+	store := openCharacterizationBolt(t, filepath.Join(t.TempDir(), "mixed.db"), "local")
+	if err := store.MergeSnapshotFrom(Snapshot{Watermarks: map[string]uint64{source: 1}}, source); err != nil {
+		t.Fatal(err)
+	}
+	legacy := Snapshot{Experiences: []Experience{{Description: "old", CreatedAt: characterizationBase}}}
+	batch := legacy
+	batch.Facts = []Fact{{Key: "later", Origin: source, Sequence: 7, UpdatedAt: characterizationBase}}
+	batch.Watermarks = map[string]uint64{source: 7}
+	batch.Dialogues = []DialogueRecord{{ID: strings.Repeat("x", bolt.MaxKeySize+1)}}
+	if err := store.MergeSnapshotFrom(batch, source); err == nil {
+		t.Fatal("expected the final dialogue write to fail")
+	}
+	if store.Watermarks()[source] != 1 || store.PeerWatermarks(source)[source] != 1 {
+		t.Fatal("failed mixed merge changed the existing resume point")
+	}
+	if err := store.MergeSnapshotFrom(legacy, source); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadSnapshotForPeer(store, SyncProtocolVersion, nil)
+	if err != nil || got.Watermarks[source] != 2 || len(got.Experiences) != 1 || len(got.Facts) != 0 {
+		t.Fatalf("legacy replay: watermarks=%v experiences=%d facts=%d err=%v", got.Watermarks, len(got.Experiences), len(got.Facts), err)
+	}
+	if store.PeerWatermarks(source)[source] != 1 {
+		t.Fatal("legacy replay acknowledged a watermark it did not carry")
+	}
+}
+
+// TestFailedMergeReservesCarriedSequences checks that a carried sequence
+// committed by a merge that later failed stays reserved even though its
+// watermark was not published, so local writes cannot reuse it.
+func TestFailedMergeReservesCarriedSequences(t *testing.T) {
+	store := openCharacterizationBolt(t, filepath.Join(t.TempDir(), "local.db"), "local")
+	poisoned := Snapshot{
+		SyncVersion: SyncProtocolVersion,
+		Experiences: []Experience{{
+			Origin: "local", Sequence: 5, Kind: "task", NodeID: "worker", Model: "model",
+			Description: "echoed local record", CreatedAt: characterizationBase,
+		}},
+		Dialogues: []DialogueRecord{{
+			ID: strings.Repeat("x", bolt.MaxKeySize+1), Origin: "local", Sequence: 6,
+			CreatedAt: characterizationBase, UpdatedAt: characterizationBase,
+		}},
+	}
+	if err := store.MergeSnapshotFrom(poisoned, "peer-a"); err == nil {
+		t.Fatal("poisoned merge succeeded")
+	}
+	if got := store.Watermarks()["local"]; got != 0 {
+		t.Fatalf("published watermark = %d, want 0", got)
+	}
+	recorded, err := store.Record(Experience{Kind: "task", Description: "new local record"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recorded.Origin != "local" || recorded.Sequence <= 5 {
+		t.Fatalf("local record = %s/%d, want a sequence above the reserved 5", recorded.Origin, recorded.Sequence)
+	}
+}
+
+// TestInterruptedMergeStaysUnpublished covers a bbolt merge that commits some
+// bounded transactions and then fails. Its committed records must stay out of
+// served snapshots and must not have their watermarks published, including by
+// the metadata backfill when the store is reopened: a receiver publishes the
+// sequences it is sent, so it would skip the records that were never stored.
+func TestInterruptedMergeStaysUnpublished(t *testing.T) {
+	const origin = "origin-a"
+	payload := strings.Repeat("x", 64<<10)
+	count := maxMergeTxBytes/len(payload) + 8
+	batch := Snapshot{SyncVersion: SyncProtocolVersion, Watermarks: map[string]uint64{origin: uint64(count + 1)}}
+	for i := range count {
+		batch.Experiences = append(batch.Experiences, Experience{
+			Origin: origin, Sequence: uint64(count - i), Kind: "task", NodeID: "worker", Model: "model",
+			Description: fmt.Sprintf("experience %d", i), Output: payload, CreatedAt: characterizationBase,
+		})
+	}
+	batch.Facts = []Fact{{Key: "kept", Value: "value", Origin: origin, Sequence: uint64(count + 1), UpdatedAt: characterizationBase}}
+	poisoned := batch
+	poisoned.Facts = append(slices.Clone(batch.Facts), Fact{Value: "missing key", Origin: origin, Sequence: uint64(count + 1)})
+
+	path := filepath.Join(t.TempDir(), "local.db")
+	store, err := Open(path, "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeutil.Discard(store) })
+	if err := store.MergeSnapshotFrom(poisoned, "peer-a"); err == nil {
+		t.Fatal("poisoned merge succeeded")
+	}
+	if got := len(store.Snapshot().Experiences); got == 0 || got == count {
+		t.Fatalf("stored experiences = %d, want an earlier transaction committed out of %d", got, count)
+	}
+	assertUnpublished := func(t *testing.T, store Store) {
+		t.Helper()
+		if got := store.Watermarks(); len(got) != 0 {
+			t.Fatalf("watermarks = %v, want none", got)
+		}
+		if _, _, _, _, err := LoadSnapshotPageForPeer(store, SyncProtocolVersion, nil,
+			map[string]uint64{origin: 0}, batch.Watermarks, 4<<20, 0); err == nil {
+			t.Fatal("accepted a continuation above the published watermark")
+		}
+		for _, peer := range []map[string]uint64{nil, {origin: 0}} {
+			if got := memoryRecordCount(SnapshotForPeer(store, SyncProtocolVersion, peer)); got != 0 {
+				t.Fatalf("compatibility read served %d unpublished records", got)
+			}
+			served, err := LoadSnapshotForPeer(store, SyncProtocolVersion, peer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := memoryRecordCount(served); got != 0 {
+				t.Fatalf("served %d unpublished records to peer at %v", got, peer)
+			}
+		}
+	}
+	assertUnpublished(t, store)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openCharacterizationBolt(t, path, "local")
+	assertUnpublished(t, reopened)
+
+	for range 2 {
+		if err := reopened.MergeSnapshotFrom(batch, "peer-a"); err != nil {
+			t.Fatal(err)
+		}
+		served, err := LoadSnapshotForPeer(reopened, SyncProtocolVersion, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(served.Experiences) != count || len(served.Facts) != 1 || served.Watermarks[origin] != uint64(count+1) {
+			t.Fatalf("served %d experiences, %d facts, watermarks %v after retry", len(served.Experiences), len(served.Facts), served.Watermarks)
+		}
+	}
+}
+
 func memoryRecordCount(snapshot Snapshot) int {
 	return len(snapshot.Experiences) + len(snapshot.Facts) + len(snapshot.Performances) + len(snapshot.Dialogues)
+}
+
+// TestInterruptedPerformanceMergeMatchesStore covers a performance merge that
+// commits some bounded transactions and then fails. The cached aggregates
+// must match what was committed, their sequences must stay unpublished, and a
+// complete merge must publish them, through both merge entry points.
+func TestInterruptedPerformanceMergeMatchesStore(t *testing.T) {
+	const origin = "origin-a"
+	nodeID := strings.Repeat("n", 16<<10)
+	count := maxMergeTxBytes/len(nodeID) + 8
+	incoming := make([]Performance, 0, count)
+	for i := range count {
+		incoming = append(incoming, Performance{
+			NodeID: fmt.Sprintf("%s-%d", nodeID, i), Model: "model", TaskType: "code", Attempts: 3, Successes: 2,
+			Origin: origin, Sequence: uint64(i + 1), LastUsed: characterizationBase,
+		})
+	}
+	snapshot := func(performances []Performance) Snapshot {
+		return Snapshot{SyncVersion: SyncProtocolVersion, Watermarks: map[string]uint64{origin: uint64(count)}, Performances: performances}
+	}
+	keys := func(store Store) []string {
+		var out []string
+		for _, performance := range store.Performances() {
+			out = append(out, perfKey(performance.NodeID, performance.Model, performance.TaskType))
+		}
+		slices.Sort(out)
+		return out
+	}
+
+	path := filepath.Join(t.TempDir(), "local.db")
+	store, err := Open(path, "local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeutil.Discard(store) })
+	poisoned := append(slices.Clone(incoming), Performance{
+		NodeID: strings.Repeat("x", bolt.MaxKeySize), Model: "model", Attempts: 1, Origin: origin, Sequence: uint64(count),
+	})
+	if err := store.MergeSnapshotFrom(snapshot(poisoned), "peer-a"); err == nil {
+		t.Fatal("poisoned merge succeeded")
+	}
+	cached := keys(store)
+	if len(cached) == 0 || len(cached) == count {
+		t.Fatalf("cached aggregates = %d, want an earlier transaction committed out of %d", len(cached), count)
+	}
+	if got := store.Watermarks(); len(got) != 0 {
+		t.Fatalf("watermarks = %v, want none", got)
+	}
+	served, err := LoadSnapshotForPeer(store, SyncProtocolVersion, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := memoryRecordCount(served); got != 0 {
+		t.Fatalf("served %d unpublished records", got)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openCharacterizationBolt(t, path, "local")
+	if got := keys(reopened); !slices.Equal(got, cached) {
+		t.Fatalf("reopened store has %d aggregates, cache had %d", len(got), len(cached))
+	}
+	if err := reopened.MergeSnapshotFrom(snapshot(incoming), "peer-a"); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(reopened.Performances()); got != count {
+		t.Fatalf("aggregates after retry = %d, want %d", got, count)
+	}
+	if got := reopened.Watermarks()[origin]; got != uint64(count) {
+		t.Fatalf("watermark after retry = %d, want %d", got, count)
+	}
+
+	legacy := openCharacterizationBolt(t, filepath.Join(t.TempDir(), "legacy.db"), "local")
+	legacy.MergePerformances(incoming)
+	if got := len(legacy.Performances()); got != count {
+		t.Fatalf("legacy aggregates = %d, want %d", got, count)
+	}
+	if got := legacy.Watermarks()[origin]; got != uint64(count) {
+		t.Fatalf("legacy watermark = %d, want %d", got, count)
+	}
 }

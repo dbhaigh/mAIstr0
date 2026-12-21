@@ -71,8 +71,8 @@ func (g *dispatchCapacityGate) Reserve(ctx context.Context, candidates []workpoo
 		var changed <-chan struct{}
 		healthyCandidates := 0
 		for _, candidate := range candidates {
-			status, exists := g.registry.Get(candidate.NodeID)
-			if !exists || !status.Healthy || status.Address != candidate.Address {
+			status, _ := g.registry.CapacityStatus(candidate.NodeID)
+			if !status.Healthy || status.Address != candidate.Address {
 				scheduler.LogDecision("reservation", "node_unavailable", status, "", 0, scheduler.ScoreFactors{})
 				continue
 			}
@@ -203,8 +203,8 @@ func (g *dispatchCapacityGate) dispatchCapacity(
 ) (int, int, int, bool) {
 	var status cluster.NodeStatus
 	for {
-		current, exists := g.registry.Get(nodeID)
-		if !exists || !current.Healthy || current.Address != address {
+		current, registration := g.registry.CapacityStatus(nodeID)
+		if !current.Healthy || current.Address != address {
 			return 0, 0, 0, false
 		}
 		status = current
@@ -224,26 +224,22 @@ func (g *dispatchCapacityGate) dispatchCapacity(
 		}
 
 		refreshed, err := g.capacityProbe.discoveredNodeStatusContext(ctx, status.Address)
-		if err != nil {
-			if ctx.Err() != nil {
-				nodeGate.endRefresh()
-				return 0, 0, 0, false
-			}
+		if ctx.Err() != nil {
+			nodeGate.endRefresh()
+			return 0, 0, 0, false
+		}
+		switch {
+		case err != nil:
 			logging.Errorf("orchestrator", "orchestrator: refreshing capacity for node %s failed: %v", nodeID, err)
-			g.registry.MarkUnhealthy(nodeID)
-			nodeGate.endRefresh()
-			return 0, 0, 0, false
-		}
-		if refreshed.ID != nodeID || refreshed.Address != address {
+			g.registry.MarkUnhealthyIfCurrent(nodeID, registration)
+		case refreshed.ID != nodeID || refreshed.Address != address:
 			logging.Errorf("orchestrator", "orchestrator: capacity response identity mismatch for node %s", nodeID)
-			g.registry.MarkUnhealthy(nodeID)
-			nodeGate.endRefresh()
-			return 0, 0, 0, false
+			g.registry.MarkUnhealthyIfCurrent(nodeID, registration)
+		default:
+			g.registry.UpsertIfCurrent(refreshed, registration)
 		}
-		g.registry.Upsert(refreshed)
+		// Owner and waiters both re-read the winning registration.
 		nodeGate.endRefresh()
-		status = refreshed
-		break
 	}
 
 	limit := status.MaxConcurrentTasks

@@ -98,12 +98,12 @@ func (s *Server) Reinstate() {
 
 // Elected reports whether this instance currently serves as orchestrator.
 //
-// Returns: true when this instance is elected; an instance without election
-// configuration is treated as elected.
+// Returns: true when this instance may coordinate writes. The staged
+// read-only role must not be selected for central update rollouts.
 //
 // References: [startup and trust](../../docs/architecture.md#startup-and-trust),
 // [server_election_test.go](server_election_test.go).
-func (s *Server) Elected() bool { return s.isElectedOrchestrator() }
+func (s *Server) Elected() bool { return s.canWrite() }
 
 func (s *Server) isElectedOrchestrator() bool {
 	return s.election == nil || s.electionPort().IsElectedOrchestrator()

@@ -3,11 +3,14 @@ package shardgroup
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/maistr0/maistr0/internal/cluster"
+	"github.com/maistr0/maistr0/internal/httpx"
+	"github.com/maistr0/maistr0/internal/nodeagent/supervisor"
 	"github.com/maistr0/maistr0/internal/shard"
 )
 
@@ -21,7 +24,8 @@ type ShardMembershipRequest struct {
 	NodeIDs []string `json:"node_ids"`
 }
 
-// Reconfigure validates and drains a group before replacing its placement.
+// Reconfigure retains a verified ready placement on an identical pin request.
+// Otherwise it validates and drains the group before replacing its placement.
 // Failed reloads retain the requested membership for an explicit Start retry.
 //
 // Parameters: ctx (context.Context) bounds validation, drain, and restart; id
@@ -67,7 +71,9 @@ func (m *ShardManager) Reconfigure(ctx context.Context, id string, request Shard
 	}
 	// Validate runtime availability and engine ownership before disrupting the
 	// running group. Memory placement is recomputed after releasing old weights.
-	candidates, engines, err := m.candidates(ctx, create)
+	// Every selected node is pinned, so another group's engine on one is a
+	// conflict rather than a skipped node.
+	candidates, statuses, _, err := m.candidates(ctx, create, m.engineOwners(id))
 	if err != nil {
 		return group, err
 	}
@@ -80,24 +86,24 @@ func (m *ShardManager) Reconfigure(ctx context.Context, id string, request Shard
 			return group, fmt.Errorf("%w: node %q lacks the required managed worker", errShardGroupInvalid, id)
 		}
 	}
-	m.mu.RLock()
-	for otherID, other := range m.groups {
-		if otherID == id || other.State == ShardGroupStopped {
-			continue
+	if group.State == ShardGroupReady && slices.Equal(group.PinnedNodes, request.NodeIDs) &&
+		len(group.Plan.Nodes) == len(selected) && m.canReuseMembers(group, statuses) {
+		if _, err := shardPlanNetworkWarnings(group.Plan, candidates); err != nil {
+			return group, err
 		}
-		for _, member := range other.Members {
-			if !selected[member.NodeID] || (other.State == ShardGroupFailed && !member.Started) {
-				continue
-			}
-			for _, status := range engines[member.NodeID] {
-				if member.EngineID == status.ID {
-					m.mu.RUnlock()
-					return group, fmt.Errorf("%w: node %q engine %q belongs to group %s", errShardGroupConflict, member.NodeID, member.EngineID, otherID)
-				}
-			}
+		head := group.Members[len(group.Members)-1]
+		verifyErr := m.engines.VerifyModel(ctx, head.Address, head.EngineID, group.Model, false)
+		if err := ctx.Err(); err != nil {
+			return group, err
 		}
+		if err := httpx.CheckWriteFence(ctx); err != nil {
+			return group, err
+		}
+		if verifyErr == nil {
+			return group, nil
+		}
+		slog.WarnContext(ctx, "shard model verification failed; reloading saved placement", "group", group.ID)
 	}
-	m.mu.RUnlock()
 	if _, err := m.stopGroup(ctx, id); err != nil {
 		current, _ := m.Get(id)
 		return current, err
@@ -113,18 +119,38 @@ func (m *ShardManager) Reconfigure(ctx context.Context, id string, request Shard
 	for _, nodeID := range request.NodeIDs {
 		node, ok := m.registry.Get(nodeID)
 		if !ok {
-			return m.failCreate(id, fmt.Errorf("%w: node %s disappeared during reload", errShardGroupUnavailable, nodeID))
+			return m.failCreate(ctx, id, fmt.Errorf("%w: node %s disappeared during reload", errShardGroupUnavailable, nodeID))
 		}
 		fresh, err := m.engines.NodeStatus(ctx, node.Address)
 		if err != nil {
-			return m.failCreate(id, fmt.Errorf("refresh placement telemetry for %s: %w", nodeID, err))
+			return m.failCreate(ctx, id, fmt.Errorf("refresh placement telemetry for %s: %w", nodeID, err))
 		}
 		if fresh.ID != nodeID {
-			return m.failCreate(id, fmt.Errorf("%w: placement status identity mismatch for %s", errShardGroupUnavailable, nodeID))
+			return m.failCreate(ctx, id, fmt.Errorf("%w: placement status identity mismatch for %s", errShardGroupUnavailable, nodeID))
 		}
 		fresh.Address = node.Address
 		fresh.Healthy = true
 		create.nodeSnapshots[nodeID] = fresh
 	}
 	return m.startGroup(ctx, id, create)
+}
+
+func (m *ShardManager) canReuseMembers(group ShardGroup, statuses map[string]map[string]supervisor.Status) bool {
+	m.mu.RLock()
+	reserved := m.verified[group.ID] && m.reservations[group.ID] != nil
+	m.mu.RUnlock()
+	if !reserved || !m.membersHealthy(group.Members) || group.Members[len(group.Members)-1].Role != "head" {
+		return false
+	}
+	for _, member := range group.Members {
+		status := statuses[member.NodeID][strings.ToLower(member.EngineKind)]
+		if !member.Started || status.ID != member.EngineID || !strings.EqualFold(status.State, "ready") {
+			return false
+		}
+		if member.Role == "worker" && group.Mode == shard.ModeLlamaCPPRPC &&
+			(status.RelayEndpoint != member.RPCRelayEndpoint || status.Endpoint != member.RPCBackendAddress) {
+			return false
+		}
+	}
+	return true
 }

@@ -100,18 +100,26 @@ func planVLLMMP(
 		}
 		return ShardPlan{}, &Refusal{Code: code, Message: message, Rationale: rationale}
 	}
+	selectedHomogeneous := false
 	if !policy.RequireAllNodes {
-		if whole, ok := wholeModelVLLMNode(eligible, weightsBytes, kvBytes, marginBytes); ok {
-			eligible = []eligibleNode{whole}
+		// An explicit cross-node tensor request refuses a selection with a slow
+		// link, so select among nodes that meet the minimum when they can hold
+		// the model; otherwise the full pool produces the refusal.
+		selected, selectedRationale, ok := smallestVLLMPlacement(
+			nodesMeetingTensorLinkMinimum(eligible, policy), model, weightsBytes, kvBytes, marginBytes,
+		)
+		if ok {
 			rationale = append(rationale, fmt.Sprintf(
-				"node %q selected for whole-model execution; cross-node vLLM parallelism is unnecessary", whole.node.ID,
+				"selection limited to nodes with a link meeting the %d Mbps cross-node tensor minimum",
+				policy.MinimumLinkSpeedMbps,
 			))
-		} else if subset, ok := minimumVLLMNodeSet(eligible, model, weightsBytes, kvBytes, marginBytes); ok {
-			eligible = subset
-			rationale = append(rationale, fmt.Sprintf(
-				"selected the smallest homogeneous fitting set of %d node(s); additional eligible nodes were not needed",
-				len(subset),
-			))
+		} else {
+			selected, selectedRationale, ok = smallestVLLMPlacement(eligible, model, weightsBytes, kvBytes, marginBytes)
+		}
+		if ok {
+			eligible = selected
+			selectedHomogeneous = true
+			rationale = append(rationale, selectedRationale)
 		}
 	}
 	if len(eligible) > model.LayerCount {
@@ -124,11 +132,15 @@ func planVLLMMP(
 			Rationale: append(rationale, "pipeline parallelism requires at least one model layer per node"),
 		}
 	}
-	if reason := homogeneityViolation(eligible); reason != "" {
-		return ShardPlan{}, &Refusal{
-			Code:      RefusalHeterogeneity,
-			Message:   "vllm-mp requires homogeneous GPU nodes: " + reason,
-			Rationale: append(rationale, reason),
+	// minimumVLLMNodeSet already checked every GPU signature. Pinned and
+	// fallback pools have not been classified and still need the check.
+	if !selectedHomogeneous {
+		if reason := homogeneityViolation(eligible); reason != "" {
+			return ShardPlan{}, &Refusal{
+				Code:      RefusalHeterogeneity,
+				Message:   "vllm-mp requires homogeneous GPU nodes: " + reason,
+				Rationale: append(rationale, reason),
+			}
 		}
 	}
 
@@ -228,11 +240,51 @@ func planVLLMMP(
 	}, nil
 }
 
+// smallestVLLMPlacement prefers a single node that holds the complete model,
+// then the smallest homogeneous set that fits.
+func smallestVLLMPlacement(
+	nodes []eligibleNode,
+	model ModelProfile,
+	weightsBytes, kvBytes, marginBytes uint64,
+) ([]eligibleNode, string, bool) {
+	if len(nodes) == 0 {
+		return nil, "", false
+	}
+	if whole, ok := wholeModelVLLMNode(nodes, weightsBytes, kvBytes, marginBytes); ok {
+		return []eligibleNode{whole}, fmt.Sprintf(
+			"node %q selected for whole-model execution; cross-node vLLM parallelism is unnecessary", whole.node.ID,
+		), true
+	}
+	if subset, ok := minimumVLLMNodeSet(nodes, model, weightsBytes, kvBytes, marginBytes); ok {
+		return subset, fmt.Sprintf(
+			"selected the smallest homogeneous fitting set of %d node(s); additional eligible nodes were not needed",
+			len(subset),
+		), true
+	}
+	return nil, "", false
+}
+
+// nodesMeetingTensorLinkMinimum returns the nodes whose fastest usable link
+// meets the minimum for an explicit cross-node tensor-parallel request, or
+// nil for any other request.
+func nodesMeetingTensorLinkMinimum(nodes []eligibleNode, policy Policy) []eligibleNode {
+	if policy.VLLMParallelism != VLLMParallelismTensorAcrossNodes {
+		return nil
+	}
+	var qualified []eligibleNode
+	for _, candidate := range nodes {
+		if speed := nodeLinkSpeed(candidate.node); speed > 0 && speed >= policy.MinimumLinkSpeedMbps {
+			qualified = append(qualified, candidate)
+		}
+	}
+	return qualified
+}
+
 func wholeModelVLLMNode(
 	nodes []eligibleNode,
 	weightsBytes, kvBytes, marginBytes uint64,
 ) (eligibleNode, bool) {
-	sort.Slice(nodes, func(i, j int) bool { return nodes[i].node.ID < nodes[j].node.ID })
+	sort.Slice(nodes, placementLess(len(nodes), func(i int) *CandidateNode { return &nodes[i].node }, false))
 	for _, candidate := range nodes {
 		deviceCount := uint64(len(candidate.devices))
 		weights, weightErr := multiplyDivideCeil(weightsBytes, 1, deviceCount)
@@ -258,7 +310,7 @@ func wholeModelVLLMNode(
 
 // minimumVLLMNodeSet returns the fewest homogeneous nodes (at least two) that
 // can each hold their pipeline share of the model. Among sets of that size it
-// returns the first in node-ID order.
+// returns the first in deterministic placement order.
 //
 // Whether a node fits depends only on the set size, and homogeneity partitions
 // nodes into classes, so the first set of a given size is the first size
@@ -268,7 +320,7 @@ func minimumVLLMNodeSet(
 	model ModelProfile,
 	weightsBytes, kvBytes, marginBytes uint64,
 ) ([]eligibleNode, bool) {
-	sort.Slice(nodes, func(i, j int) bool { return nodes[i].node.ID < nodes[j].node.ID })
+	sort.Slice(nodes, placementLess(len(nodes), func(i int) *CandidateNode { return &nodes[i].node }, true))
 	classes := make([]string, len(nodes))
 	for i, candidate := range nodes {
 		classes[i] = vllmHomogeneityClass(candidate)
@@ -409,15 +461,7 @@ func chooseVLLMParallelism(nodes []eligibleNode, policy Policy) (VLLMParallelism
 func minimumNodeLinkSpeed(nodes []eligibleNode) uint64 {
 	minimum := uint64(math.MaxUint64)
 	for _, candidate := range nodes {
-		fastest := uint64(0)
-		for _, link := range candidate.node.NetworkLinks {
-			if hasTrustedNetworkLink(candidate.node) && !link.Trusted {
-				continue
-			}
-			if link.SpeedMbps > fastest {
-				fastest = link.SpeedMbps
-			}
-		}
+		fastest := nodeLinkSpeed(candidate.node)
 		if fastest == 0 {
 			return 0
 		}
@@ -429,6 +473,20 @@ func minimumNodeLinkSpeed(nodes []eligibleNode) uint64 {
 		return 0
 	}
 	return minimum
+}
+
+// nodeLinkSpeed is the node's fastest advertised link, considering only
+// trusted links when the node has any.
+func nodeLinkSpeed(node CandidateNode) uint64 {
+	trustedOnly := hasTrustedNetworkLink(node)
+	fastest := uint64(0)
+	for _, link := range node.NetworkLinks {
+		if trustedOnly && !link.Trusted {
+			continue
+		}
+		fastest = max(fastest, link.SpeedMbps)
+	}
+	return fastest
 }
 
 func hasTrustedNetworkLink(node CandidateNode) bool {

@@ -19,7 +19,42 @@ import (
 	"github.com/maistr0/maistr0/internal/router"
 )
 
-func TestRouterRetriesTransientFailureBeforeForwardingContent(t *testing.T) {
+func TestInferenceDoesNotReplayAmbiguousOutcomes(t *testing.T) {
+	for _, failure := range []string{"lost response", "first read", "upstream 503", "missing output"} {
+		t.Run(failure, func(t *testing.T) {
+			s := newTestServer(t)
+			s.registry.Upsert(routerTestNode("a", "http://a", 100))
+			s.registry.Upsert(routerTestNode("b", "http://b", 1))
+			var calls atomic.Int32
+			s.nodeClient.dispatcher.Transport = routerRoundTripper(func(req *http.Request) (*http.Response, error) {
+				calls.Add(1)
+				res := &http.Response{Request: req, Header: make(http.Header), StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{}`))}
+				switch failure {
+				case "lost response":
+					return nil, io.ErrUnexpectedEOF
+				case "first read":
+					res.Body = &simulatedFailureBody{}
+				case "upstream 503":
+					res.StatusCode = http.StatusServiceUnavailable
+				}
+				return res, nil
+			})
+			if failure != "missing output" {
+				response := httptest.NewRecorder()
+				s.Mux().ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/router/v1/chat/completions", strings.NewReader(`{"model":"demo"}`)))
+				if response.Code < 500 || calls.Load() != 1 {
+					t.Errorf("router status=%d attempts=%d", response.Code, calls.Load())
+				}
+			}
+			calls.Store(0)
+			if _, err := s.nodeClient.callNodeGenerateWithOptionsContext(t.Context(), "http://a", "demo", "test", 0, 0); err == nil || calls.Load() != 1 {
+				t.Errorf("direct generate err=%v attempts=%d", err, calls.Load())
+			}
+		})
+	}
+}
+
+func TestRouterRetriesMissingModelBeforeForwardingContent(t *testing.T) {
 	srv := newTestServer(t)
 	// Atomic counters observe concurrent HTTP handler calls from retry attempts.
 	var firstCalls, secondCalls atomic.Int32
@@ -44,7 +79,7 @@ func TestRouterRetriesTransientFailureBeforeForwardingContent(t *testing.T) {
 		if got := string(body); got != `{"model":"demo","stream":true,"messages":[{"role":"user","content":"hello"}],"tools":[{"type":"function"}]}` {
 			t.Errorf("provider request changed: %s", got)
 		}
-		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+		http.Error(w, "selected model or protocol is unavailable on this node", http.StatusNotFound)
 	}))
 	defer first.Close()
 	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -84,7 +119,7 @@ func TestRouterRetriesTransientFailureBeforeForwardingContent(t *testing.T) {
 		if event.RequestID != requestID {
 			continue
 		}
-		if event.Phase == "attempt_failed" && event.Status == http.StatusServiceUnavailable && event.FailureClass == "upstream_5xx" {
+		if event.Phase == "attempt_failed" && event.Status == http.StatusNotFound && event.FailureClass == "stale_model" {
 			sawRetry = event.AttemptID != ""
 		}
 		if event.Phase == "attempt_succeeded" && event.Status == http.StatusOK && event.NodeID == "b-second" {
@@ -127,21 +162,22 @@ func TestRouterDoesNotRetryClientErrors(t *testing.T) {
 	}
 }
 
-func TestRouterRetryClassificationIsLimitedToTransientFailures(t *testing.T) {
+func TestRouterRetryClassificationRequiresMissingModel(t *testing.T) {
 	for _, test := range []struct {
 		status    int
 		body      string
 		retryable bool
 		class     string
 	}{
-		{http.StatusRequestTimeout, "", true, "timeout"},
-		{http.StatusTooManyRequests, "", true, "rate_limit"},
-		{http.StatusBadGateway, "", true, "upstream_5xx"},
+		{http.StatusRequestTimeout, "", false, "timeout"},
+		{http.StatusTooManyRequests, "", false, "rate_limit"},
+		{http.StatusBadGateway, "", false, "upstream_5xx"},
 		{http.StatusNotImplemented, "", false, "client_error"},
 		{http.StatusUnauthorized, "", false, "client_error"},
 		{http.StatusBadRequest, "", false, "client_error"},
 		{http.StatusNotFound, `{"error":"model not found"}`, true, "stale_model"},
 		{http.StatusNotFound, `{"error":"route not found"}`, false, "client_error"},
+		{http.StatusNotFound, "model result not found", false, "client_error"},
 	} {
 		class, retryable := classifyUpstreamStatus(test.status, []byte(test.body))
 		if retryable != test.retryable || class != test.class {
@@ -321,9 +357,9 @@ func TestRouterRetryExhaustionReturns502WithoutClientConcurrencyLimit(t *testing
 	srv.nodeClient.dispatcher.Transport = routerRoundTripper(func(r *http.Request) (*http.Response, error) {
 		upstreamCalls.Add(1)
 		return &http.Response{
-			StatusCode: http.StatusServiceUnavailable,
+			StatusCode: http.StatusNotFound,
 			Header:     make(http.Header),
-			Body:       io.NopCloser(strings.NewReader("temporarily unavailable")),
+			Body:       io.NopCloser(strings.NewReader("model not found")),
 			Request:    r,
 		}, nil
 	})

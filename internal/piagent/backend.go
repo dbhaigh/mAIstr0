@@ -67,7 +67,7 @@ func (b *Backend) CreateSession(title string, cfg agent.SessionConfig) (*agent.S
 	b.mu.Lock()
 	b.sessions[state.session.ID] = state
 	b.mu.Unlock()
-	return cloneSession(state.session), nil
+	return agent.CopySessionShallow(state.session), nil
 }
 
 func (b *Backend) RestoreSession(session *agent.Session) error {
@@ -89,7 +89,7 @@ func (b *Backend) RestoreSession(session *agent.Session) error {
 			return fmt.Errorf("restore tool session: %w", err)
 		}
 	}
-	restored := cloneSession(session)
+	restored := agent.CopySessionShallow(session)
 	restored.Active = false
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -109,7 +109,7 @@ func (b *Backend) GetSession(id string) (*agent.Session, bool) {
 	}
 	state.mu.Lock()
 	defer state.mu.Unlock()
-	return cloneSession(state.session), true
+	return agent.CopySessionShallow(state.session), true
 }
 
 func (b *Backend) ListSessions() []*agent.Session {
@@ -122,7 +122,7 @@ func (b *Backend) ListSessions() []*agent.Session {
 	out := make([]*agent.Session, 0, len(states))
 	for _, state := range states {
 		state.mu.Lock()
-		out = append(out, cloneSession(state.session))
+		out = append(out, agent.CopySessionShallow(state.session))
 		state.mu.Unlock()
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UpdatedAt.After(out[j].UpdatedAt) })
@@ -246,16 +246,6 @@ func (b *Backend) Close() error {
 		b.toolHost.DeleteSession(state.session.ID)
 	}
 	return nil
-}
-
-func cloneSession(s *agent.Session) *agent.Session {
-	out := *s
-	out.Messages = append([]agent.Message(nil), s.Messages...)
-	out.Memory = make(map[string]string, len(s.Memory))
-	for key, value := range s.Memory {
-		out.Memory[key] = value
-	}
-	return &out
 }
 
 func newMessageID() string {

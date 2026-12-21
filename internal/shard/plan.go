@@ -3,6 +3,7 @@ package shard
 import (
 	"fmt"
 	"math"
+	"time"
 
 	"github.com/maistr0/maistr0/internal/engine"
 	"github.com/maistr0/maistr0/internal/hardware"
@@ -33,6 +34,11 @@ type CandidateNode struct {
 	Devices                   []hardware.Device      `json:"devices"`
 	NetworkLinks              []hardware.NetworkLink `json:"network_links,omitempty"`
 	Capabilities              engine.Capabilities    `json:"capabilities,omitempty"`
+
+	// Plan-local observations, not wire fields or device specifications.
+	ManagedHead          bool          `json:"-"`
+	ModelTokensPerSecond float64       `json:"-"`
+	ControlLatency       time.Duration `json:"-"`
 }
 
 // Policy configures a deterministic plan. A zero KV cache element size uses

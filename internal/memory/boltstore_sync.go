@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -134,42 +135,47 @@ func (s *boltStore) MergeSnapshotFrom(snapshot Snapshot, sourceOrigin string) er
 		sourceOrigin = legacyOrigin
 	}
 	previousWatermarks := s.Watermarks()
-	if len(snapshot.Experiences) > 0 || len(snapshot.Facts) > 0 {
-		insertedExperiences := make([]Experience, 0, len(snapshot.Experiences))
-		err := s.db.Update(func(tx *bolt.Tx) error {
-			for _, experience := range snapshot.Experiences {
-				inserted, added, err := mergeExperienceTx(tx, experience, sourceOrigin)
-				if err != nil {
-					return err
-				}
-				if added {
-					insertedExperiences = append(insertedExperiences, inserted)
-				}
-			}
-			for _, fact := range snapshot.Facts {
-				if err := mergeFactTx(tx, fact, sourceOrigin); err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			return err
+	// Record transactions only reserve sequences; the final
+	// transaction publishes them with the snapshot and peer watermarks.
+	pending := make(pendingWatermarks)
+	experiences, facts := snapshot.Experiences, snapshot.Facts
+	var insertedExperiences []Experience
+	var legacySequences map[string]uint64
+	if err := s.mergeInTransactions(len(experiences)+len(facts), func(tx *bolt.Tx, index int) (int, error) {
+		if index >= len(experiences) {
+			return mergeFactTx(tx, facts[index-len(experiences)], sourceOrigin, pending)
 		}
+		experience := experiences[index]
+		if (experience.Origin == "" || experience.Sequence == 0) && legacySequences == nil {
+			var err error
+			legacySequences, err = unpublishedExperienceSequences(tx, sourceOrigin)
+			if err != nil {
+				return 0, err
+			}
+		}
+		inserted, written, err := mergeExperienceTx(tx, experience, sourceOrigin, pending, legacySequences)
+		if written > 0 {
+			insertedExperiences = append(insertedExperiences, inserted)
+		}
+		return written, err
+	}, nil, func() {
 		s.invalidateWatermarksCache()
 		for _, experience := range insertedExperiences {
 			s.cacheRecentExperience(experience)
 		}
+		insertedExperiences = insertedExperiences[:0]
+	}); err != nil {
+		return err
 	}
-	if err := s.mergePerformancesFrom(snapshot.Performances, sourceOrigin); err != nil {
+	if err := s.mergePerformancesFrom(snapshot.Performances, sourceOrigin, pending); err != nil {
 		return err
 	}
 	var peerWatermarks map[string]uint64
-	if err := s.db.Update(func(tx *bolt.Tx) error {
-		for _, dialogue := range snapshot.Dialogues {
-			if err := mergeDialogueTx(tx, dialogue, sourceOrigin, s.owner); err != nil {
-				return err
-			}
+	if err := s.mergeInTransactions(len(snapshot.Dialogues), func(tx *bolt.Tx, index int) (int, error) {
+		return mergeDialogueTx(tx, snapshot.Dialogues[index], sourceOrigin, s.owner, pending)
+	}, func(tx *bolt.Tx) error {
+		if err := pending.publish(tx); err != nil {
+			return err
 		}
 		if err := updateSnapshotWatermarks(tx, snapshot.Watermarks); err != nil {
 			return err
@@ -177,10 +183,9 @@ func (s *boltStore) MergeSnapshotFrom(snapshot Snapshot, sourceOrigin string) er
 		var err error
 		peerWatermarks, err = mergePeerWatermarksTx(tx, sourceOrigin, snapshot.Watermarks)
 		return err
-	}); err != nil {
+	}, s.invalidateWatermarksCache); err != nil {
 		return err
 	}
-	s.invalidateWatermarksCache()
 	s.cachePeerWatermarks(sourceOrigin, peerWatermarks)
 	if syncinterval.WatermarksAdvanced(previousWatermarks, s.Watermarks()) {
 		s.changes.Notify()
@@ -188,9 +193,52 @@ func (s *boltStore) MergeSnapshotFrom(snapshot Snapshot, sourceOrigin string) er
 	return nil
 }
 
-func mergeFactTx(tx *bolt.Tx, incoming Fact, sourceOrigin string) error {
+// maxMergeTxBytes bounds the record bytes one snapshot-merge transaction
+// writes. Whenever a commit grows the memory map, bbolt copies every node the
+// transaction has dirtied, so merging a large snapshot in one transaction
+// spends most of its time and allocation repeating those copies. Bounding the
+// transaction is safe because watermarks are published only by the final one.
+// Measured at 10K and 100K records, 2 MiB used less memory than 4 MiB at equal
+// or better latency; 1 MiB was slower at 100K because it commits more often.
+const maxMergeTxBytes = 2 << 20
+
+// mergeInTransactions calls merge for indexes [0, count) in transactions that
+// write at most about maxMergeTxBytes each; merge returns the bytes it wrote.
+// finish, when set, runs in the last transaction, which is opened even when
+// count is zero. committed, when set, runs after each commit.
+func (s *boltStore) mergeInTransactions(count int, merge func(*bolt.Tx, int) (int, error), finish func(*bolt.Tx) error, committed func()) error {
+	if count == 0 && finish == nil {
+		return nil
+	}
+	next := 0
+	for {
+		if err := s.db.Update(func(tx *bolt.Tx) error {
+			for written := 0; next < count && written < maxMergeTxBytes; next++ {
+				size, err := merge(tx, next)
+				if err != nil {
+					return err
+				}
+				written += size
+			}
+			if next == count && finish != nil {
+				return finish(tx)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if committed != nil {
+			committed()
+		}
+		if next == count {
+			return nil
+		}
+	}
+}
+
+func mergeFactTx(tx *bolt.Tx, incoming Fact, sourceOrigin string, pending pendingWatermarks) (int, error) {
 	if incoming.Key == "" {
-		return errors.New("memory: fact key is required")
+		return 0, errFactKeyRequired
 	}
 	if incoming.Scope == "" {
 		incoming.Scope = "cluster"
@@ -207,19 +255,21 @@ func mergeFactTx(tx *bolt.Tx, incoming Fact, sourceOrigin string) error {
 
 	b := tx.Bucket(bucketFacts)
 	key := []byte(incoming.Scope + "|" + incoming.Key)
-	if incoming.Origin != "" && incoming.Sequence > 0 {
-		if err := updateRecordWatermark(tx, incoming.Origin, incoming.Sequence); err != nil {
-			return err
-		}
+	if err := pending.reserve(tx, incoming.Origin, incoming.Sequence); err != nil {
+		return 0, err
 	}
 	if raw := b.Get(key); raw != nil {
 		var current Fact
 		if err := json.Unmarshal(raw, &current); err != nil {
-			return err
+			return 0, err
 		}
 		if incoming.UpdatedAt.Before(current.UpdatedAt) ||
 			(incoming.UpdatedAt.Equal(current.UpdatedAt) && !factWinsTie(incoming, current)) {
-			return nil
+			if (incoming.Origin == "" || incoming.Sequence == 0) && current.Origin == sourceOrigin &&
+				incoming.UpdatedAt.Equal(current.UpdatedAt) && incoming.Source == current.Source && incoming.Value == current.Value {
+				pending.replay(current.Origin, current.Sequence)
+			}
+			return 0, nil
 		}
 		if current.CreatedAt.Before(incoming.CreatedAt) {
 			incoming.CreatedAt = current.CreatedAt
@@ -229,22 +279,20 @@ func mergeFactTx(tx *bolt.Tx, incoming Fact, sourceOrigin string) error {
 		}
 	}
 	if incoming.Origin == "" || incoming.Sequence == 0 {
-		sequence, err := nextOriginSequence(tx, sourceOrigin)
+		sequence, err := pending.next(tx, sourceOrigin)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		incoming.Origin, incoming.Sequence = sourceOrigin, sequence
-	} else if err := updateRecordWatermark(tx, incoming.Origin, incoming.Sequence); err != nil {
-		return err
 	}
 	buf, err := json.Marshal(incoming)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := b.Put(key, buf); err != nil {
-		return err
+		return 0, err
 	}
-	return putSyncIndexRecord(tx, syncIndexFact, key, incoming.Origin, incoming.Sequence, buf)
+	return len(buf), putSyncIndexRecord(tx, syncIndexFact, key, incoming.Origin, incoming.Sequence, buf)
 }
 
 func factWinsTie(incoming, current Fact) bool {
@@ -265,8 +313,18 @@ func experienceFingerprint(e Experience) []byte {
 	return fingerprint
 }
 
+// experienceFingerprintID is an experience's content-addressed record ID. It
+// is also the experience's bbolt meta-bucket key, so its bytes are a storage
+// format.
+func experienceFingerprintID(e Experience) string {
+	sum := sha256.Sum256(experienceFingerprint(e))
+	var digits [2 * sha256.Size]byte
+	hex.Encode(digits[:], sum[:])
+	return "imported:" + string(digits[:])
+}
+
 func experienceFingerprintKey(e Experience) []byte {
-	return []byte("imported:" + fmt.Sprintf("%x", sha256.Sum256(experienceFingerprint(e))))
+	return []byte(experienceFingerprintID(e))
 }
 
 func (s *boltStore) ensureExperienceFingerprintIndex() error {
@@ -289,28 +347,58 @@ func (s *boltStore) ensureExperienceFingerprintIndex() error {
 	})
 }
 
-func mergeExperienceTx(tx *bolt.Tx, e Experience, sourceOrigin string) (Experience, bool, error) {
+// The fingerprint bucket stores only presence. For a legacy retry, recover
+// assigned sequences from the unpublished tail of the existing sync index
+// once, rather than scanning the whole history or changing the stored keys.
+func unpublishedExperienceSequences(tx *bolt.Tx, origin string) (map[string]uint64, error) {
+	sequences := make(map[string]uint64)
+	published := watermarkValue(tx.Bucket(bucketMeta), origin)
+	prefix := syncIndexOriginPrefix(origin)
+	cursor := tx.Bucket(bucketSyncIndex).Cursor()
+	start := syncIndexRecordKey(origin, published+1, 0, nil)
+	for key, raw := cursor.Seek(start); key != nil && bytes.HasPrefix(key, prefix); key, raw = cursor.Next() {
+		sequence, kind, ok := parseSyncIndexSequence(prefix, key)
+		if !ok || kind != syncIndexExperience || sequence <= published {
+			continue
+		}
+		var e Experience
+		if err := json.Unmarshal(raw, &e); err != nil {
+			return nil, fmt.Errorf("memory: decode unpublished experience: %w", err)
+		}
+		id := experienceFingerprintID(e)
+		// Imports missing a timestamp are fingerprinted before assigning it.
+		if tx.Bucket(bucketMeta).Get([]byte(id)) == nil {
+			e.CreatedAt = time.Time{}
+			id = experienceFingerprintID(e)
+		}
+		sequences[id] = sequence
+	}
+	return sequences, nil
+}
+
+func mergeExperienceTx(tx *bolt.Tx, e Experience, sourceOrigin string, pending pendingWatermarks, legacySequences map[string]uint64) (Experience, int, error) {
 	key := experienceFingerprintKey(e)
 	meta := tx.Bucket(bucketMeta)
-	if e.Origin != "" && e.Sequence > 0 {
-		if err := updateRecordWatermark(tx, e.Origin, e.Sequence); err != nil {
-			return Experience{}, false, err
-		}
+	if err := pending.reserve(tx, e.Origin, e.Sequence); err != nil {
+		return Experience{}, 0, err
 	}
 	if meta.Get(key) != nil {
-		return Experience{}, false, nil
+		if e.Origin == "" || e.Sequence == 0 {
+			pending.replay(sourceOrigin, legacySequences[string(key)])
+		}
+		return Experience{}, 0, nil
 	}
 	if e.Origin == "" || e.Sequence == 0 {
-		sequence, err := nextOriginSequence(tx, sourceOrigin)
+		sequence, err := pending.next(tx, sourceOrigin)
 		if err != nil {
-			return Experience{}, false, err
+			return Experience{}, 0, err
 		}
 		e.Origin, e.Sequence = sourceOrigin, sequence
 	}
 	b := tx.Bucket(bucketExperiences)
 	id, err := b.NextSequence()
 	if err != nil {
-		return Experience{}, false, err
+		return Experience{}, 0, err
 	}
 	e.ID = id
 	if e.CreatedAt.IsZero() {
@@ -318,29 +406,27 @@ func mergeExperienceTx(tx *bolt.Tx, e Experience, sourceOrigin string) (Experien
 	}
 	buf, err := json.Marshal(e)
 	if err != nil {
-		return Experience{}, false, err
+		return Experience{}, 0, err
 	}
 	if err := b.Put(itob(id), buf); err != nil {
-		return Experience{}, false, err
+		return Experience{}, 0, err
 	}
 	if err := meta.Put(key, []byte{1}); err != nil {
-		return Experience{}, false, err
+		return Experience{}, 0, err
 	}
 	if err := putSyncIndexRecord(tx, syncIndexExperience, itob(id), e.Origin, e.Sequence, buf); err != nil {
-		return Experience{}, false, err
+		return Experience{}, 0, err
 	}
-	return e, true, nil
+	return e, len(buf), nil
 }
 
-func mergeDialogueTx(tx *bolt.Tx, incoming DialogueRecord, sourceOrigin, owner string) error {
+func mergeDialogueTx(tx *bolt.Tx, incoming DialogueRecord, sourceOrigin, owner string, pending pendingWatermarks) (int, error) {
 	if incoming.ID == "" {
-		return nil
+		return 0, nil
 	}
 	b := tx.Bucket(bucketDialogues)
-	if incoming.Origin != "" && incoming.Sequence > 0 {
-		if err := updateRecordWatermark(tx, incoming.Origin, incoming.Sequence); err != nil {
-			return err
-		}
+	if err := pending.reserve(tx, incoming.Origin, incoming.Sequence); err != nil {
+		return 0, err
 	}
 	var current DialogueRecord
 	raw := b.Get([]byte(incoming.ID))
@@ -380,33 +466,36 @@ func mergeDialogueTx(tx *bolt.Tx, incoming DialogueRecord, sourceOrigin, owner s
 			changed = true
 		}
 		if changed {
-			sequence, err := nextOriginSequence(tx, owner)
+			sequence, err := pending.next(tx, owner)
 			if err != nil {
-				return err
+				return 0, err
 			}
 			current.Origin, current.Sequence = owner, sequence
 		}
 	}
 	if current.Origin == "" || current.Sequence == 0 {
-		sequence, err := nextOriginSequence(tx, sourceOrigin)
+		sequence, err := pending.next(tx, sourceOrigin)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		current.Origin, current.Sequence = sourceOrigin, sequence
 		changed = true
 	}
 	if !changed {
-		return nil
+		if current.Origin == owner || (current.Origin == sourceOrigin && (incoming.Origin == "" || incoming.Sequence == 0)) {
+			pending.replay(current.Origin, current.Sequence)
+		}
+		return 0, nil
 	}
 	buf, err := json.Marshal(current)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	recordKey := []byte(current.ID)
 	if err := b.Put(recordKey, buf); err != nil {
-		return err
+		return 0, err
 	}
-	return putSyncIndexRecord(tx, syncIndexDialogue, recordKey, current.Origin, current.Sequence, buf)
+	return len(buf), putSyncIndexRecord(tx, syncIndexDialogue, recordKey, current.Origin, current.Sequence, buf)
 }
 
 // Open creates or opens the memory database at path. The parent directory

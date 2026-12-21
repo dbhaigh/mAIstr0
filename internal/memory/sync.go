@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -297,6 +298,9 @@ func ReadSyncHeaders(headers http.Header) (int, map[string]uint64, error) {
 }
 
 func SnapshotForPeer(store Store, peerVersion int, watermarks map[string]uint64) Snapshot {
+	if _, ok := store.(snapshotLoader); ok {
+		return selectPublishedSnapshot(store.Snapshot(), peerVersion, watermarks)
+	}
 	if !SupportsIncrementalSync(peerVersion) {
 		return store.Snapshot()
 	}
@@ -334,24 +338,55 @@ func LoadSnapshotForPeer(store Store, peerVersion int, watermarks map[string]uin
 		return SnapshotForPeer(store, peerVersion, watermarks), nil
 	}
 
-	full := !SupportsIncrementalSync(peerVersion)
-	if !full {
-		localWatermarks := store.Watermarks()
-		for origin, sequence := range watermarks {
-			if sequence > localWatermarks[origin] {
-				full = true
-				break
-			}
-		}
-	}
 	snapshot, err := loader.loadSnapshot()
 	if err != nil {
 		return Snapshot{}, err
 	}
-	if full {
-		return snapshot, nil
+	return selectPublishedSnapshot(snapshot, peerVersion, watermarks), nil
+}
+
+func selectPublishedSnapshot(snapshot Snapshot, peerVersion int, watermarks map[string]uint64) Snapshot {
+	snapshot = publishedRecords(snapshot)
+	if !SupportsIncrementalSync(peerVersion) {
+		return snapshot
 	}
-	return snapshotSince(snapshot, watermarks), nil
+	for origin, sequence := range watermarks {
+		if sequence > snapshot.Watermarks[origin] {
+			return snapshot
+		}
+	}
+	return snapshotSince(snapshot, watermarks)
+}
+
+// publishedRecords drops records above the snapshot's own watermark for their
+// origin. A bbolt merge commits records in bounded transactions and publishes
+// their watermarks only in its final one, so a snapshot can hold records of a
+// merge that is still running or failed. A receiver publishes the sequences it
+// is sent, so serving them would make it skip that merge's unstored records.
+// Every record of a settled store is at or below its watermark.
+func publishedRecords(snapshot Snapshot) Snapshot {
+	snapshot.Experiences = filterPublished(snapshot.Experiences, snapshot.Watermarks)
+	snapshot.Facts = filterPublished(snapshot.Facts, snapshot.Watermarks)
+	snapshot.Performances = filterPublished(snapshot.Performances, snapshot.Watermarks)
+	snapshot.Dialogues = filterPublished(snapshot.Dialogues, snapshot.Watermarks)
+	return snapshot
+}
+
+// filterPublished returns records unchanged unless one is unpublished, so a
+// settled store pays no allocation.
+func filterPublished[T any](records []T, watermarks map[string]uint64) []T {
+	for i := range records {
+		if origin, sequence := recordMetadata(&records[i]); sequence > watermarks[origin] {
+			kept := slices.Clip(records[:i])
+			for j := i + 1; j < len(records); j++ {
+				if origin, sequence := recordMetadata(&records[j]); sequence <= watermarks[origin] {
+					kept = append(kept, records[j])
+				}
+			}
+			return kept
+		}
+	}
+	return records
 }
 
 // LoadSnapshotPageForPeer reads one bounded incremental page when the store
@@ -536,56 +571,66 @@ func FilterMemoryWatermarks(watermarks map[string]uint64) map[string]uint64 {
 	return filtered
 }
 
-func PayloadFromSnapshot(snapshot Snapshot) (Payload, error) {
-	recordIDs, err := RecordIDs(snapshot)
-	if err != nil {
-		return Payload{}, err
+// PayloadExcluding returns the records of snapshot whose record IDs are not
+// in excluded, and lists each remaining ID once in record order. It computes
+// each record's ID once. Duplicate records stay in the snapshot;
+// CombinePayloads removes them when it builds a batch.
+func PayloadExcluding(snapshot Snapshot, excluded map[string]struct{}) (Payload, error) {
+	payload := Payload{
+		RecordIDs: make([]string, 0),
+		Snapshot: Snapshot{
+			Experiences:  make([]Experience, 0),
+			Facts:        make([]Fact, 0),
+			Performances: make([]Performance, 0),
+			Dialogues:    make([]DialogueRecord, 0),
+			SyncVersion:  snapshot.SyncVersion,
+			Watermarks:   cloneWatermarks(snapshot.Watermarks),
+		},
 	}
-	return Payload{RecordIDs: recordIDs, Snapshot: snapshot}, nil
-}
-
-func PayloadDifference(payload Payload, excludedRecordIDs map[string]struct{}) (Payload, error) {
-	filtered := Snapshot{
-		Experiences:  make([]Experience, 0),
-		Facts:        make([]Fact, 0),
-		Performances: make([]Performance, 0),
-		Dialogues:    make([]DialogueRecord, 0),
-		SyncVersion:  payload.Snapshot.SyncVersion,
-		Watermarks:   cloneWatermarks(payload.Snapshot.Watermarks),
+	seen := make(map[string]struct{})
+	keep := func(id string) bool {
+		if _, ok := excluded[id]; ok {
+			return false
+		}
+		if _, ok := seen[id]; !ok {
+			seen[id] = struct{}{}
+			payload.RecordIDs = append(payload.RecordIDs, id)
+		}
+		return true
 	}
-	for _, experience := range payload.Snapshot.Experiences {
-		if _, exists := excludedRecordIDs[string(experienceFingerprintKey(experience))]; !exists {
-			filtered.Experiences = append(filtered.Experiences, experience)
+	for _, experience := range snapshot.Experiences {
+		if keep(experienceFingerprintID(experience)) {
+			payload.Snapshot.Experiences = append(payload.Snapshot.Experiences, experience)
 		}
 	}
-	for _, fact := range payload.Snapshot.Facts {
+	for _, fact := range snapshot.Facts {
 		id, err := syncRecordID("fact", fact.Origin, fact.Sequence, fact)
 		if err != nil {
 			return Payload{}, err
 		}
-		if _, exists := excludedRecordIDs[id]; !exists {
-			filtered.Facts = append(filtered.Facts, fact)
+		if keep(id) {
+			payload.Snapshot.Facts = append(payload.Snapshot.Facts, fact)
 		}
 	}
-	for _, performance := range payload.Snapshot.Performances {
+	for _, performance := range snapshot.Performances {
 		id, err := syncRecordID("performance", performance.Origin, performance.Sequence, performance)
 		if err != nil {
 			return Payload{}, err
 		}
-		if _, exists := excludedRecordIDs[id]; !exists {
-			filtered.Performances = append(filtered.Performances, performance)
+		if keep(id) {
+			payload.Snapshot.Performances = append(payload.Snapshot.Performances, performance)
 		}
 	}
-	for _, dialogue := range payload.Snapshot.Dialogues {
+	for _, dialogue := range snapshot.Dialogues {
 		id, err := syncRecordID("dialogue", dialogue.Origin, dialogue.Sequence, dialogue)
 		if err != nil {
 			return Payload{}, err
 		}
-		if _, exists := excludedRecordIDs[id]; !exists {
-			filtered.Dialogues = append(filtered.Dialogues, dialogue)
+		if keep(id) {
+			payload.Snapshot.Dialogues = append(payload.Snapshot.Dialogues, dialogue)
 		}
 	}
-	return PayloadFromSnapshot(filtered)
+	return payload, nil
 }
 
 func RecordIDs(snapshot Snapshot) ([]string, error) {
@@ -599,7 +644,7 @@ func RecordIDs(snapshot Snapshot) ([]string, error) {
 		recordIDs = append(recordIDs, id)
 	}
 	for _, experience := range snapshot.Experiences {
-		appendID(string(experienceFingerprintKey(experience)))
+		appendID(experienceFingerprintID(experience))
 	}
 	for _, fact := range snapshot.Facts {
 		id, err := syncRecordID("fact", fact.Origin, fact.Sequence, fact)
@@ -648,7 +693,7 @@ func CombinePayloads(payloads []Payload) (Payload, error) {
 		}
 		combined.Snapshot.Watermarks = mergeWatermarks(combined.Snapshot.Watermarks, payload.Snapshot.Watermarks)
 		for _, experience := range payload.Snapshot.Experiences {
-			if appendID(string(experienceFingerprintKey(experience))) {
+			if appendID(experienceFingerprintID(experience)) {
 				combined.Snapshot.Experiences = append(combined.Snapshot.Experiences, experience)
 			}
 		}
@@ -692,11 +737,7 @@ func SnapshotDifference(snapshot, known Snapshot) (Snapshot, error) {
 	for _, id := range knownIDs {
 		knownSet[id] = struct{}{}
 	}
-	payload, err := PayloadFromSnapshot(snapshot)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	difference, err := PayloadDifference(payload, knownSet)
+	difference, err := PayloadExcluding(snapshot, knownSet)
 	if err != nil {
 		return Snapshot{}, err
 	}

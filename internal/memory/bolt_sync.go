@@ -60,6 +60,14 @@ func saveWatermark(meta *bolt.Bucket, origin string, sequence uint64) error {
 }
 
 func nextOriginSequence(tx *bolt.Tx, origin string) (uint64, error) {
+	sequence, err := reserveNextOriginSequence(tx, origin)
+	if err != nil {
+		return 0, err
+	}
+	return sequence, saveWatermark(tx.Bucket(bucketMeta), origin, sequence)
+}
+
+func reserveNextOriginSequence(tx *bolt.Tx, origin string) (uint64, error) {
 	meta := tx.Bucket(bucketMeta)
 	key := originSequenceKey(origin)
 	var sequence uint64
@@ -75,9 +83,6 @@ func nextOriginSequence(tx *bolt.Tx, origin string) (uint64, error) {
 	if err := meta.Put(key, value[:]); err != nil {
 		return 0, err
 	}
-	if err := saveWatermark(meta, origin, sequence); err != nil {
-		return 0, err
-	}
 	return sequence, nil
 }
 
@@ -86,6 +91,68 @@ func updateRecordWatermark(tx *bolt.Tx, origin string, sequence uint64) error {
 		return nil
 	}
 	return saveWatermark(tx.Bucket(bucketMeta), origin, sequence)
+}
+
+// pendingWatermarks holds the carried and newly assigned sequences of one merge.
+// Watermarks are per-origin maxima shared by every record kind, so a merge
+// spanning several transactions must not publish one until all its records
+// are durable: a later failure would leave the watermark above records that
+// were never stored, and incremental pulls would skip them.
+type pendingWatermarks map[string]uint64
+
+func (p pendingWatermarks) next(tx *bolt.Tx, origin string) (uint64, error) {
+	sequence, err := reserveNextOriginSequence(tx, origin)
+	if err != nil {
+		return 0, err
+	}
+	p[origin] = sequence
+	return sequence, nil
+}
+
+// A replay can match an already committed record without carrying its
+// assigned sequence. Only publish the matched record, not the origin counter:
+// the counter can include reservations from other failed merges.
+func (p pendingWatermarks) replay(origin string, sequence uint64) {
+	if sequence > p[origin] {
+		p[origin] = sequence
+	}
+}
+
+// reserve records a carried sequence without publishing it.
+func (p pendingWatermarks) reserve(tx *bolt.Tx, origin string, sequence uint64) error {
+	if origin == "" || sequence == 0 {
+		return nil
+	}
+	p.replay(origin, sequence)
+	return reserveOriginSequence(tx, origin, sequence)
+}
+
+// reserveOriginSequence raises the origin's sequence counter to sequence, so
+// local sequence assignment stays clear of it as a published watermark would,
+// without claiming that the origin's earlier records are stored.
+func reserveOriginSequence(tx *bolt.Tx, origin string, sequence uint64) error {
+	if origin == "" || sequence == 0 {
+		return nil
+	}
+	meta := tx.Bucket(bucketMeta)
+	key := originSequenceKey(origin)
+	if value := meta.Get(key); len(value) == 8 && binary.BigEndian.Uint64(value) >= sequence {
+		return nil
+	}
+	var value [8]byte
+	binary.BigEndian.PutUint64(value[:], sequence)
+	return meta.Put(key, value[:])
+}
+
+// publish raises the watermarks for every reserved sequence. Call it in the
+// merge's final transaction.
+func (p pendingWatermarks) publish(tx *bolt.Tx) error {
+	for origin, sequence := range p {
+		if err := updateRecordWatermark(tx, origin, sequence); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *boltStore) Watermarks() map[string]uint64 {
@@ -200,7 +267,8 @@ func mergePeerWatermarksTx(tx *bolt.Tx, peer string, watermarks map[string]uint6
 
 func (s *boltStore) cachePeerWatermarks(peer string, merged map[string]uint64) {
 	s.mu.Lock()
-	s.peerWatermarksCache[peer] = cloneWatermarks(merged)
+	// Post-commit callbacks can arrive in the reverse of transaction order.
+	s.peerWatermarksCache[peer] = mergeWatermarks(s.peerWatermarksCache[peer], merged)
 	s.peerWatermarksLoaded[peer] = true
 	s.peerWatermarksGeneration[peer]++
 	s.mu.Unlock()
@@ -300,7 +368,9 @@ func backfillBucket[T any](
 			}
 			continue
 		}
-		if err := updateRecordWatermark(tx, originValue, sequenceValue); err != nil {
+		// A record above its published watermark belongs to an interrupted
+		// merge; publishing it here would hide that merge's missing records.
+		if err := reserveOriginSequence(tx, originValue, sequenceValue); err != nil {
 			return err
 		}
 	}

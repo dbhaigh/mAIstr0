@@ -199,6 +199,9 @@ concurrency cap returns 429 for the lifetime of a stream, while this 502
 message indicates that a failed attempt exhausted compatible candidates.
 The sustained-load result remains a benchmark/capacity follow-up, not a proven
 production regression; see [router controls](./configuration.md#router-controls).
+A [2026-12-19 re-check](./performance-evaluation.md#routing-experiments-not-retained)
+at `3762995` did not reproduce either failure in 30 Windows samples at
+`-cpu=24`. This does not establish a supported concurrency limit.
 
 CPU and heap profiles used the existing synthetic `httptest` benchmark
 workloads; heap observations below use pprof's `alloc_space` sample index. The
@@ -207,7 +210,7 @@ profiles and `go tool pprof -top` output are saved under
 
 | Workload | Profiles | Profile evidence |
 |---|---|---|
-| Routing (`BenchmarkProfileRouting`) | [CPU](./bench-baseline/routing.cpu.pprof), [heap](./bench-baseline/routing.heap.pprof) | CPU top was `runtime.cgocall` (22.55%); allocation top was `bufio.NewReaderSize` (14.35%), followed by cluster clone and HTTP parsing work. |
+| Routing (`BenchmarkProfileRouting`) | [CPU](./bench-baseline/routing.cpu.pprof), [heap](./bench-baseline/routing.heap.pprof) | CPU top was `runtime.cgocall` (22.55%); allocation top was `bufio.NewReaderSize` (14.35%), followed by cluster clone and HTTP parsing work. A 2026-12-19 re-check traced `bufio.NewReaderSize` to `httptest.NewRequest` in the benchmark harness, not production routing. |
 | Snapshot publication (`BenchmarkPublishSnapshotRequests`) | [CPU](./bench-baseline/snapshot-publication.cpu.pprof), [heap](./bench-baseline/snapshot-publication.heap.pprof) | Aggregated profile includes synchronous baseline and queued publisher sub-benchmarks. The publisher request itself measured 5.481 ns/op and 0 B/op; synchronous snapshot work allocated heavily (`bytes.Clone` 20.46%, `fmt.(*buffer).write` 19.40%). |
 | Memory sync (`BenchmarkProfileMemorySyncHTTP`) | [CPU](./bench-baseline/memory-sync.cpu.pprof), [heap](./bench-baseline/memory-sync.heap.pprof) | Allocation profile: `memory.snapshotSince` 60.77%, `memoryStore.Snapshot` 11.84%, and `PageSnapshot` 7.57%. CPU was GC-heavy (`runtime.scanObject` 7.67%). |
 

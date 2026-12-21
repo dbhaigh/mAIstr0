@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/maistr0/maistr0/internal/engine"
 	"github.com/maistr0/maistr0/internal/hardware"
@@ -181,6 +182,71 @@ func TestPlanVLLMParallelismAndLinkPolicy(t *testing.T) {
 		plan.VLLMParallelism != VLLMParallelismTensorAcrossNodes {
 		t.Fatalf("fast-link parallelism = tp:%d pp:%d topology:%q",
 			plan.TensorParallelSize, plan.PipelineParallelSize, plan.VLLMParallelism)
+	}
+}
+
+func TestPlanVLLMTensorAcrossNodesSelectsNodesMeetingLinkMinimum(t *testing.T) {
+	nodes := []CandidateNode{
+		vllmNode("node-a", "A10", 24576, 1_000),
+		vllmNode("node-b", "A10", 24576, 1_000),
+		vllmNode("node-c", "A10", 24576, 100_000),
+		vllmNode("node-d", "A10", 24576, 100_000),
+	}
+	plan, err := Plan(profileWithWeights(32, 36*testGiB), nodes, Policy{
+		Mode: ModeVLLMMP, VLLMParallelism: VLLMParallelismTensorAcrossNodes, MinimumLinkSpeedMbps: 10_000,
+	})
+	if err != nil {
+		t.Fatalf("Plan() error = %v", err)
+	}
+	if len(plan.Nodes) != 2 || plan.Nodes[0].NodeID != "node-c" || plan.Nodes[1].NodeID != "node-d" ||
+		plan.VLLMParallelism != VLLMParallelismTensorAcrossNodes ||
+		!containsRationale(plan.Rationale, "cross-node tensor minimum") {
+		t.Fatalf("plan nodes = %+v topology = %q rationale = %v, want node-c and node-d with cross-node tensor parallelism",
+			plan.Nodes, plan.VLLMParallelism, plan.Rationale)
+	}
+
+	// Auto still selects the smallest set first and then chooses its topology.
+	plan, err = Plan(profileWithWeights(32, 36*testGiB), nodes, Policy{
+		Mode: ModeVLLMMP, VLLMParallelism: VLLMParallelismAuto, MinimumLinkSpeedMbps: 10_000,
+	})
+	if err != nil {
+		t.Fatalf("auto Plan() error = %v", err)
+	}
+	if len(plan.Nodes) != 2 || plan.Nodes[0].NodeID != "node-c" || plan.Nodes[1].NodeID != "node-d" ||
+		plan.VLLMParallelism != VLLMParallelismTensorAcrossNodes {
+		t.Fatalf("auto plan nodes = %+v topology = %q, want the faster fitting pair and tensor parallelism",
+			plan.Nodes, plan.VLLMParallelism)
+	}
+	nodes[0].Devices[0].MemoryMB, nodes[0].Devices[0].FreeMemoryMB = 49152, 49152
+	plan, err = Plan(profileWithWeights(32, 36*testGiB), nodes, Policy{
+		Mode: ModeVLLMMP, VLLMParallelism: VLLMParallelismAuto, MinimumLinkSpeedMbps: 10_000,
+	})
+	if err != nil || len(plan.Nodes) != 1 || plan.Nodes[0].NodeID != "node-a" || plan.VLLMParallelism != VLLMParallelismPipeline {
+		t.Fatalf("auto should still prefer the single fitting node: %+v %v", plan, err)
+	}
+}
+
+func TestPlacementUsesComparableObservationsOnly(t *testing.T) {
+	for _, mode := range []Mode{ModeLlamaCPPRPC, ModeVLLMMP} {
+		nodes := placementFixtures()[1].nodes[:2]
+		nodes[0].ControlLatency, nodes[1].ControlLatency = 8*time.Millisecond, time.Millisecond
+		nodes[1].ModelTokensPerSecond = 64
+		check := func(want string) {
+			t.Helper()
+			plan, err := Plan(profile7B(), nodes, Policy{Mode: mode})
+			if err != nil || len(plan.Nodes) != 1 || plan.Nodes[0].NodeID != want {
+				t.Fatalf("%s: placement = %v, %v; want %s", mode, plan.Nodes, err, want)
+			}
+		}
+		check("node-a")
+		nodes[0].ModelTokensPerSecond = 10
+		check("node-b")
+		nodes[1].ModelTokensPerSecond = 15
+		check("node-a")
+		nodes[0].ControlLatency = 80 * time.Millisecond
+		check("node-b")
+		nodes[1].Devices[0].FreeMemoryMB = 0
+		check("node-a")
 	}
 }
 

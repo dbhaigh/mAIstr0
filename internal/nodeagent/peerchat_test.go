@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -210,6 +211,33 @@ func TestStandaloneLeaderReplicatesMemoryAndLearnsPeerExperience(t *testing.T) {
 	}
 	if got := len(peer.mem.Experiences(10)); got != 3 {
 		t.Fatalf("repeated sync duplicated experiences on peer: got %d, want 3", got)
+	}
+}
+
+func TestDelayedMemoryPullAfterHandoffDoesNotAdvanceWatermarks(t *testing.T) {
+	a := newTestAgent(t, "memory-worker")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Error("sent memory to a superseded coordinator")
+			return
+		}
+		a.setOrchestratorID("new")
+		remote := memory.NewInMemoryStore()
+		if _, err := remote.Record(memory.Experience{Description: "old-record"}); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := memory.SetSyncResponseHeaders(w, remote.Watermarks()); err != nil {
+			t.Error(err)
+		}
+		writeJSON(w, http.StatusOK, remote.Snapshot())
+	}))
+	defer server.Close()
+	a.setOrchestratorAddr(server.URL)
+	a.setOrchestratorID("old")
+	err := a.syncOrchestratorMemory(server.URL)
+	if !errors.Is(err, errCoordinatorChanged) || len(a.mem.PeerWatermarks("old")) != 0 || len(a.mem.Snapshot().Experiences) != 0 {
+		t.Fatalf("old coordinator response persisted: err=%v marks=%v", err, a.mem.PeerWatermarks("old"))
 	}
 }
 

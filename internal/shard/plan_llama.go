@@ -109,13 +109,28 @@ func planLlamaCPPRPC(
 	sortMemoryDevices(resources)
 
 	if !policy.RequireAllNodes {
+		byNode := make(map[string][]memoryDevice)
+		nodeIDs := make([]string, 0, len(nodes))
+		// Both searches can share read-only spans of the sorted devices.
+		for i := 0; i < len(resources); {
+			id := resources[i].node.ID
+			start := i
+			for i < len(resources) && resources[i].node.ID == id {
+				i++
+			}
+			byNode[id] = resources[start:i:i]
+			nodeIDs = append(nodeIDs, id)
+		}
+		nodeAt := func(i int) *CandidateNode { return &byNode[nodeIDs[i]][0].node }
+		sort.Slice(nodeIDs, placementLess(len(nodeIDs), nodeAt, false))
 		if plan, ok := planWholeNodeLlama(
-			model, weightsBytes, kvBytes, marginBytes, resources, rationale,
+			model, weightsBytes, kvBytes, marginBytes, nodeIDs, byNode, rationale,
 		); ok {
 			return plan, nil
 		}
+		sort.Slice(nodeIDs, placementLess(len(nodeIDs), nodeAt, true))
 		if plan, ok := planMinimumNodeSetLlama(
-			model, weightsBytes, kvBytes, marginBytes, resources, rationale,
+			model, weightsBytes, kvBytes, marginBytes, nodeIDs, byNode, rationale,
 		); ok {
 			return plan, nil
 		}
@@ -161,18 +176,10 @@ func planLlamaCPPRPC(
 func planMinimumNodeSetLlama(
 	model ModelProfile,
 	weightsBytes, kvBytes, marginBytes uint64,
-	resources []memoryDevice,
+	nodeIDs []string,
+	byNode map[string][]memoryDevice,
 	rationale []string,
 ) (ShardPlan, bool) {
-	byNode := make(map[string][]memoryDevice)
-	for _, resource := range resources {
-		byNode[resource.node.ID] = append(byNode[resource.node.ID], resource)
-	}
-	nodeIDs := make([]string, 0, len(byNode))
-	for nodeID := range byNode {
-		nodeIDs = append(nodeIDs, nodeID)
-	}
-	sort.Strings(nodeIDs)
 	chosen, found := minimumLlamaNodeSet(nodeIDs, byNode, model.LayerCount)
 	if !found {
 		return ShardPlan{}, false
@@ -200,7 +207,7 @@ func planMinimumNodeSetLlama(
 
 // minimumLlamaNodeSet returns the fewest nodes (at least two) whose devices
 // can together hold layerCount layers. Among sets of that size it returns the
-// first in node-ID order, so a plan does not depend on candidate input order.
+// first in the supplied deterministic placement order.
 //
 // A device set fits exactly when its per-device layer capacities sum to
 // layerCount, so the smallest size comes from the largest capacities and each
@@ -258,22 +265,17 @@ func minimumLlamaNodeSet(nodeIDs []string, byNode map[string][]memoryDevice, lay
 func planWholeNodeLlama(
 	model ModelProfile,
 	weightsBytes, kvBytes, marginBytes uint64,
-	resources []memoryDevice,
+	nodeIDs []string,
+	byNode map[string][]memoryDevice,
 	rationale []string,
 ) (ShardPlan, bool) {
-	byNode := make(map[string][]memoryDevice)
-	for _, resource := range resources {
-		byNode[resource.node.ID] = append(byNode[resource.node.ID], resource)
-	}
-	nodeIDs := make([]string, 0, len(byNode))
-	for nodeID := range byNode {
-		nodeIDs = append(nodeIDs, nodeID)
-	}
-	sort.Strings(nodeIDs)
 	bestDeviceCount := 0
 	var best ShardPlan
 	for _, nodeID := range nodeIDs {
 		devices := byNode[nodeID]
+		if bestDeviceCount == 1 || bestDeviceCount > 0 && byNode[best.Nodes[0].NodeID][0].node.ManagedHead && !devices[0].node.ManagedHead {
+			break
+		}
 		assignments, fits := proportionalLayerAssignments(devices, model.LayerCount)
 		if !fits {
 			continue

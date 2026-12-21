@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/scheduler"
 	"github.com/maistr0/maistr0/internal/taskmgr"
 )
@@ -56,9 +57,17 @@ func (s *Server) synthesizeTask(ctx context.Context, task *taskmgr.Task) (string
 		return "", fmt.Errorf("select synthesis model: %w", err)
 	}
 	assignment := assignments[0]
+	current := s.WriteFence()
+	if !current() {
+		return "", httpx.ErrAuthorityChanged
+	}
+	ctx = httpx.WithWriteFence(ctx, current)
 	result, err := s.callNodeGenerateWithOptionsContext(ctx, assignment.Address, assignment.Model, prompt.String(), 0.2, 2048)
 	if err != nil {
 		return "", fmt.Errorf("synthesize task on node %s with model %s: %w", assignment.NodeID, assignment.Model, err)
+	}
+	if !current() {
+		return "", httpx.ErrAuthorityChanged
 	}
 	if strings.TrimSpace(result) == "" {
 		return "", errors.New("synthesis model returned an empty response")

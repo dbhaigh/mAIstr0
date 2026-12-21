@@ -116,7 +116,7 @@ func New(config Config) (*Backend, error) {
 	if model == "" || len(model) > 256 || strings.ContainsAny(model, "\r\n\x00") {
 		return nil, ErrInvalidConfiguration
 	}
-	mappingDir, err := ensureMappingDirectory(config.SessionDir)
+	mappingDir, err := agent.EnsureMappingDirectory(config.SessionDir, ErrInvalidConfiguration, ErrSessionMapping)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +228,7 @@ func (b *Backend) CreateSession(title string, cfg agent.SessionConfig) (*agent.S
 	}
 	b.sessions[id] = state
 	b.mu.Unlock()
-	return cloneSession(session), nil
+	return agent.CloneSession(session), nil
 }
 
 func (b *Backend) cleanupConversation(ctx context.Context, conversationID string, cause error) error {
@@ -261,7 +261,7 @@ func (b *Backend) RestoreSession(session *agent.Session) error {
 	if _, exists := b.sessions[session.ID]; exists {
 		return errors.New("OpenHands session already exists")
 	}
-	restored := cloneSession(session)
+	restored := agent.CloneSession(session)
 	restored.Harness = Name
 	restored.Active = mapping.Pending
 	b.sessions[restored.ID] = &sessionState{
@@ -280,7 +280,7 @@ func (b *Backend) GetSession(id string) (*agent.Session, bool) {
 	if state.deleted {
 		return nil, false
 	}
-	return cloneSession(state.session), true
+	return agent.CloneSession(state.session), true
 }
 
 func (b *Backend) ListSessions() []*agent.Session {
@@ -294,7 +294,7 @@ func (b *Backend) ListSessions() []*agent.Session {
 	for _, state := range states {
 		state.mu.Lock()
 		if !state.deleted {
-			sessions = append(sessions, cloneSession(state.session))
+			sessions = append(sessions, agent.CloneSession(state.session))
 		}
 		state.mu.Unlock()
 	}
@@ -545,24 +545,6 @@ func validConversationID(value string) bool {
 
 func validSessionID(value string) bool {
 	return strings.TrimSpace(value) != "" && len(value) <= 256 && !strings.ContainsRune(value, '\x00')
-}
-
-func cloneSession(session *agent.Session) *agent.Session {
-	if session == nil {
-		return nil
-	}
-	cloned := *session
-	cloned.Messages = append([]agent.Message(nil), session.Messages...)
-	for index := range cloned.Messages {
-		cloned.Messages[index] = agent.CloneMessage(cloned.Messages[index])
-	}
-	if session.Memory != nil {
-		cloned.Memory = make(map[string]string, len(session.Memory))
-		for key, value := range session.Memory {
-			cloned.Memory[key] = value
-		}
-	}
-	return &cloned
 }
 
 var _ agent.Backend = (*Backend)(nil)

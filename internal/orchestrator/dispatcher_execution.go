@@ -106,7 +106,9 @@ func (d *dispatcherComponent) dispatchWithContext(parent context.Context, taskID
 	if !ok {
 		return
 	}
-	dispatchCtx, cancel := context.WithCancelCause(ctx)
+	dispatchCtx, cancel := context.WithCancelCause(httpx.WithWriteFence(ctx, func() bool {
+		return httpx.CheckWriteFence(parent) == nil
+	}))
 	stopParent := context.AfterFunc(parent, func() {
 		cancel(context.Cause(parent))
 	})
@@ -212,7 +214,7 @@ func (d *dispatcherComponent) prepareDispatchPlan(
 			if plan.failure.failureClass == "" {
 				plan.failure.failureClass = "no_retry_assignment"
 			}
-		} else if err := d.reassignForRetry(taskID, assignment.Subtask.ID, retry); err != nil {
+		} else if err := d.reassignForRetry(ctx, taskID, assignment.Subtask.ID, retry); err != nil {
 			plan.failure = newDispatchFailure(dispatchPhaseRetryPersistence, err)
 			plan.failure.failureClass = "persistence"
 		} else {
@@ -230,6 +232,9 @@ func (d *dispatcherComponent) dispatchWithRetries(
 	taskID string,
 	assignment scheduler.Assignment,
 ) *dispatchFailure {
+	if err := httpx.CheckWriteFence(ctx); err != nil {
+		return newDispatchFailure(dispatchPhaseDispatchContext, err)
+	}
 	plan := d.prepareDispatchPlan(ctx, taskID, assignment)
 	if plan.blocked {
 		return nil
@@ -271,7 +276,7 @@ func (d *dispatcherComponent) runDispatchAttempt(
 		result.failure = contextDispatchFailure(ctx, dispatchPhaseDispatchContext, ctx.Err())
 	} else {
 		node, healthy := d.registry.Get(current.NodeID)
-		if !healthy || !node.Healthy || node.Address != current.Address {
+		if !healthy || !node.Healthy || node.Draining || node.Address != current.Address {
 			result = d.retryBeforeDispatch(
 				ctx, taskID, current, alreadyTried,
 				errors.New("node was ejected before dispatch"),
@@ -317,7 +322,7 @@ func (d *dispatcherComponent) localTaskAssignment(node cluster.NodeStatus, assig
 	for _, model := range node.Models {
 		if strings.EqualFold(model.Name, assignment.Model) &&
 			(assignment.Engine == "" || strings.EqualFold(model.Engine, assignment.Engine)) {
-			return model.LocalOnly
+			return model.LocalOnly && node.EngineReady(model.Engine)
 		}
 	}
 	return false
@@ -338,7 +343,7 @@ func (d *dispatcherComponent) retryBeforeDispatch(
 	retry, retryErr := d.retryAssignment(ctx, current.Subtask, alreadyTried)
 	retryAllowed := retryErr == nil && (!requireActiveContext || ctx.Err() == nil)
 	if retryAllowed {
-		if err := d.reassignForRetry(taskID, current.Subtask.ID, retry); err != nil {
+		if err := d.reassignForRetry(ctx, taskID, current.Subtask.ID, retry); err != nil {
 			result.failure = newDispatchFailure(dispatchPhaseRetryPersistence, err)
 			result.failure.failureClass = "persistence"
 			result.failure.policyAttempt = attempt + 1
@@ -372,7 +377,14 @@ func (d *dispatcherComponent) executeReservedDispatch(
 	defer reservation.Release()
 	d.metrics.recordCapacityReservation()
 
-	if err := d.tasks.StartSubtaskChecked(taskID, current.Subtask.ID); err != nil {
+	if err := httpx.CheckWriteFence(ctx); err != nil {
+		result.failure = newDispatchFailure(dispatchPhaseDispatchContext, err)
+	} else if node, ok := d.registry.Get(current.NodeID); !ok || !node.Healthy || node.Draining ||
+		node.Address != current.Address || !d.localTaskAssignment(node, current) {
+		reservation.Release()
+		result = d.retryBeforeDispatch(ctx, taskID, current, alreadyTried,
+			errors.New("task target changed during admission"), dispatchPhaseNodeSelection, true, attempt)
+	} else if err := d.tasks.StartSubtaskChecked(taskID, current.Subtask.ID); err != nil {
 		switch {
 		case errors.Is(err, taskmgr.ErrDispatchInProgress), errors.Is(err, taskmgr.ErrSubtaskFinished):
 			result.completed = true
@@ -430,7 +442,7 @@ func (d *dispatcherComponent) executeReservedDispatch(
 					result.failure.failureClass = candidateFailureClass(candidateResult.failureClass)
 					result.failure.httpStatus = candidateResult.httpStatus
 					result.failure.policyAttempt = attempt + 1
-				} else if err := d.reassignForRetry(taskID, current.Subtask.ID, retry); err != nil {
+				} else if err := d.reassignForRetry(ctx, taskID, current.Subtask.ID, retry); err != nil {
 					result.failure = newDispatchFailure(dispatchPhaseRetryPersistence, err)
 					result.failure.failureClass = "persistence"
 					result.failure.policyAttempt = attempt + 1
@@ -529,7 +541,10 @@ func dispatchErrorType(err error) string {
 	return fmt.Sprintf("%T", err)
 }
 
-func (d *dispatcherComponent) reassignForRetry(taskID, subtaskID string, assignment scheduler.Assignment) error {
+func (d *dispatcherComponent) reassignForRetry(ctx context.Context, taskID, subtaskID string, assignment scheduler.Assignment) error {
+	if err := httpx.CheckWriteFence(ctx); err != nil {
+		return err
+	}
 	if err := d.tasks.ReassignSubtaskChecked(taskID, subtaskID, assignment); err != nil {
 		return err
 	}
@@ -586,10 +601,17 @@ func (d *dispatcherComponent) executeSubtaskWithIDs(
 		d.metrics.recordDispatch()
 		output, err := d.shardModel.generateShardGroupWithIDs(ctx, group, assignment.Address, prompt, 0, 0, requestID, attemptID)
 		if err != nil {
+			var upstream *nodeResponseError
+			if errors.Is(err, taskmgr.ErrOutcomeUnknown) {
+				out := dispatchOutcome{err: err, outcomeUnknown: true, failureClass: taskmgr.DispatchFailureClassOutcomeUnknown}
+				if errors.As(err, &upstream) {
+					out.httpStatus = upstream.statusCode
+				}
+				return out
+			}
 			if errors.Is(err, context.Canceled) {
 				return dispatchOutcome{err: err, failureClass: "cancelled"}
 			}
-			var upstream *nodeResponseError
 			if errors.As(err, &upstream) {
 				failureClass, retryable := classifyUpstreamStatus(upstream.statusCode, []byte(upstream.body))
 				return dispatchOutcome{err: err, failureClass: failureClass, retryable: retryable, httpStatus: upstream.statusCode}
@@ -626,6 +648,7 @@ func (d *dispatcherComponent) executeSubtaskWithIDs(
 	if attemptID != "" {
 		req.Header.Set(inferroute.HeaderAttemptID, attemptID)
 	}
+	req.GetBody = nil
 	d.metrics.recordDispatch()
 	resp, err := d.executeClient.Do(req)
 	if err != nil {
@@ -639,9 +662,9 @@ func (d *dispatcherComponent) executeSubtaskWithIDs(
 	}
 	defer closeutil.Discard(resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 4*1024))
+		errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 4*1024+1))
 		failureClass, retryable := classifyUpstreamStatus(resp.StatusCode, errBody)
-		if readErr != nil {
+		if readErr != nil || len(errBody) > 4*1024 {
 			return dispatchOutcome{
 				err: taskmgr.ErrOutcomeUnknown, outcomeUnknown: true,
 				failureClass: taskmgr.DispatchFailureClassOutcomeUnknown, httpStatus: resp.StatusCode,
@@ -659,23 +682,14 @@ func (d *dispatcherComponent) executeSubtaskWithIDs(
 			failureClass: failureClass, httpStatus: resp.StatusCode,
 		}
 	}
-	var out struct {
-		Output string `json:"output"`
-		Error  string `json:"error,omitempty"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	output, err := inferroute.DecodeOutput(resp.Body)
+	if err != nil {
 		return dispatchOutcome{
 			err: taskmgr.ErrOutcomeUnknown, outcomeUnknown: true,
 			failureClass: taskmgr.DispatchFailureClassOutcomeUnknown, httpStatus: resp.StatusCode,
 		}
 	}
-	if out.Error != "" {
-		return dispatchOutcome{
-			err: taskmgr.ErrOutcomeUnknown, outcomeUnknown: true,
-			failureClass: taskmgr.DispatchFailureClassOutcomeUnknown, httpStatus: resp.StatusCode,
-		}
-	}
-	return dispatchOutcome{output: out.Output, httpStatus: resp.StatusCode}
+	return dispatchOutcome{output: output, httpStatus: resp.StatusCode}
 }
 
 func (d *dispatcherComponent) experience() scheduler.Experience {

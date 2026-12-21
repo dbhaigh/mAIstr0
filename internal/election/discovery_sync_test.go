@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/maistr0/maistr0/internal/cluster"
@@ -22,6 +23,7 @@ type roleSwitchTrust bool
 func (t roleSwitchTrust) IsTrustedID(string) bool { return bool(t) }
 
 type roleSwitchStatusProbe struct {
+	onProbe   func()
 	status    cluster.NodeStatus
 	addresses []string
 	err       error
@@ -29,11 +31,67 @@ type roleSwitchStatusProbe struct {
 }
 
 func (p *roleSwitchStatusProbe) DiscoveredNodeStatusForID(_ context.Context, address, _ string) (cluster.NodeStatus, error) {
+	if p.onProbe != nil {
+		p.onProbe()
+	}
 	p.addresses = append(p.addresses, address)
 	if err := p.errors[address]; err != nil {
 		return cluster.NodeStatus{}, err
 	}
 	return p.status, p.err
+}
+
+func TestFailedProbeCannotExpireSameTickRegistration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		registry := cluster.NewRegistry()
+		worker := cluster.NodeStatus{ID: "worker", Address: "https://old:7451"}
+		registry.Upsert(worker)
+		probe := &roleSwitchStatusProbe{err: errors.New("old endpoint unavailable"), onProbe: func() {
+			registry.Upsert(cluster.NodeStatus{ID: worker.ID, Address: "https://new:7451"})
+		}}
+		e := New(registry, probe, "leader", 1, false)
+		e.discoveredNodes[worker.ID] = true
+		e.discovery = &roleSwitchDiscovery{peers: []discovery.Peer{{Announcement: discovery.Announcement{
+			ID: worker.ID, Role: "node", PeerAddr: worker.Address,
+		}}}}
+		e.SetIdentity(roleSwitchTrust(true))
+		e.SyncDiscoveredPeers(func() {})
+		if got, ok := registry.Get(worker.ID); !ok || !got.Healthy || got.Address != "https://new:7451" {
+			t.Fatal("expired a newer worker registration after a failed probe")
+		}
+	})
+}
+
+func TestDelayedDiscoveryProbeCannotRestoreMembership(t *testing.T) {
+	for _, change := range []string{"retire and reinstate", "revoke", "new registration"} {
+		t.Run(change, func(t *testing.T) {
+			registry := cluster.NewRegistry()
+			worker := cluster.NodeStatus{ID: "worker", Address: "https://old:7451"}
+			probe := &roleSwitchStatusProbe{status: worker}
+			e := New(registry, probe, "leader", 1, false)
+			e.discovery = &roleSwitchDiscovery{peers: []discovery.Peer{{Announcement: discovery.Announcement{
+				ID: worker.ID, Role: "node", PeerAddr: worker.Address,
+			}}}}
+			e.SetIdentity(roleSwitchTrust(true))
+			probe.onProbe = func() {
+				switch change {
+				case "retire and reinstate":
+					e.SetRetired(true)
+					e.SetRetired(false)
+				case "revoke":
+					e.SetIdentity(roleSwitchTrust(false))
+				case "new registration":
+					registry.Upsert(cluster.NodeStatus{ID: worker.ID, Address: "https://new:7451"})
+				}
+			}
+			e.SyncDiscoveredPeers(func() {})
+			got, ok := registry.Get(worker.ID)
+			if len(probe.addresses) != 1 || ok != (change == "new registration") ||
+				(ok && (got.Address != "https://new:7451" || !got.Healthy)) || e.VerifiedEndpoint(worker.ID) != "" {
+				t.Fatalf("delayed probe applied: registered=%t address=%s verified=%s", ok, got.Address, e.VerifiedEndpoint(worker.ID))
+			}
+		})
+	}
 }
 
 func TestRegisteredWorkerStaysHealthyAcrossDiscoveryRoleChanges(t *testing.T) {

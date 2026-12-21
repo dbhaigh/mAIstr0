@@ -147,6 +147,24 @@ func TestDetectAppleDevicesUsesSysctlAndUnifiedMemory(t *testing.T) {
 	}
 }
 
+func TestRuntimeProbeKeepsIntegratedGPUUnifiedMemory(t *testing.T) {
+	// Captured from a Radeon 890M: llama.cpp reports the driver's shared
+	// memory budget, which is not memory currently available to the device.
+	inventory := parseVulkanSummary([]byte(`GPU0:
+  vendorID = 0x1002
+  deviceType = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+  deviceName = AMD Radeon(TM) 890M Graphics
+  driverID = DRIVER_ID_AMD_PROPRIETARY
+`))
+	runtime := ParseLlamaDevices([]byte("Available devices:\n  Vulkan0: AMD Radeon(TM) 890M Graphics (81528 MiB, 77452 MiB free)\n"))
+
+	devices := ApplyRuntimeDevices(inventory, runtime)
+	if len(devices) != 1 || !devices[0].UnifiedMemory ||
+		devices[0].MemoryMB != 81528 || devices[0].FreeMemoryMB != 77452 {
+		t.Fatalf("runtime-probed integrated GPU = %+v, want one unified-memory device with runtime readings", devices)
+	}
+}
+
 func TestParseVulkanAndSYCLDeviceInventory(t *testing.T) {
 	vulkan := parseVulkanSummary([]byte(`GPU0:
   vendorID = 0x8086
@@ -167,6 +185,10 @@ GPU2:
 	}
 	if vulkan[0].Driver != "Intel Mesa" || vulkan[0].Backends[0] != "vulkan" {
 		t.Fatalf("Vulkan driver/backend = %+v", vulkan[0])
+	}
+	if !vulkan[0].UnifiedMemory || vulkan[1].UnifiedMemory {
+		t.Fatalf("Vulkan unified memory = integrated:%t discrete:%t, want true/false",
+			vulkan[0].UnifiedMemory, vulkan[1].UnifiedMemory)
 	}
 
 	sycl := parseSYCLDevices([]byte(
@@ -285,6 +307,30 @@ func TestWindowsNPUInventoryCanBeCached(t *testing.T) {
 	}
 	if len(first) != 2 || first[0].Vendor != "intel-npu" || first[1].Vendor != "" {
 		t.Fatalf("Windows NPU inventory = %+v", first)
+	}
+}
+
+func TestDetectWindowsNPUDevicesUsesPCIVendorFromInstanceID(t *testing.T) {
+	const command = "powershell.exe -NoProfile -NonInteractive -Command " + windowsNPUQuery
+	// Captured from a Ryzen AI 9 HX 370 (XDNA 2): the friendly name and
+	// manufacturer do not name the NPU family, only the PCI vendor does.
+	probe := &fakeDeviceProbe{
+		paths: map[string]string{"powershell.exe": "powershell.exe"},
+		commands: map[string]string{
+			command: "NPU Compute Accelerator Device\tAMD\tPCI\\VEN_1022&DEV_17F0&SUBSYS_17F01022&REV_10\\4&3AAEC665&0&0142\n" +
+				"Example NPU\tExample\tPCI\\VEN_ABCD&DEV_0001\n",
+		},
+	}
+
+	devices := detectWindowsNPUDevices(probe)
+	if len(devices) != 2 {
+		t.Fatalf("Windows NPU inventory = %+v, want two devices", devices)
+	}
+	if devices[0].Vendor != "amd-npu" || !reflect.DeepEqual(devices[0].Backends, []string{"xdna"}) {
+		t.Fatalf("AMD NPU = %+v, want vendor amd-npu and backends [xdna]", devices[0])
+	}
+	if devices[1].Vendor != "" || devices[1].Backends != nil {
+		t.Fatalf("unknown PCI vendor NPU = %+v, want no vendor or backends", devices[1])
 	}
 }
 

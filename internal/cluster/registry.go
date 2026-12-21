@@ -217,6 +217,30 @@ func NewRegistry() *Registry {
 func (r *Registry) Upsert(status NodeStatus) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.upsertLocked(status)
+}
+
+// Registration identifies one upsert or loss of health, even when successive
+// heartbeats have the same clock reading. The node is never read outside mu.
+type Registration struct{ node *NodeStatus }
+
+func (r *Registry) Registration(id string) Registration {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return Registration{r.nodes[id]}
+}
+
+func (r *Registry) UpsertIfCurrent(status NodeStatus, previous Registration) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.nodes[status.ID] != previous.node {
+		return false
+	}
+	r.upsertLocked(status)
+	return true
+}
+
+func (r *Registry) upsertLocked(status NodeStatus) {
 	status = cloneNodeStatus(status)
 	status.LastSeen = time.Now()
 	status.Healthy = true
@@ -260,16 +284,55 @@ func (r *Registry) UpdateDevices(id, address string, devices []hardware.Device) 
 }
 
 func (r *Registry) MarkUnhealthy(id string) {
+	r.MarkUnhealthyBefore(id, time.Time{})
+}
+
+// MarkUnhealthyBefore avoids expiring a heartbeat received during a sweep.
+func (r *Registry) MarkUnhealthyBefore(id string, cutoff time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if n, ok := r.nodes[id]; ok {
-		if n.Healthy {
-			n.Healthy = false
-			r.recordSnapshotChangesLocked([]string{id}, nil, true)
-		} else {
-			r.invalidateSnapshotLocked()
-		}
+	if n := r.nodes[id]; n != nil && (cutoff.IsZero() || n.LastSeen.Before(cutoff)) {
+		r.markUnhealthyLocked(id, n)
 	}
+}
+
+func (r *Registry) MarkUnhealthyIfCurrent(id string, previous Registration) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if previous.node == nil || r.nodes[id] != previous.node || !previous.node.Healthy {
+		return false
+	}
+	r.markUnhealthyLocked(id, previous.node)
+	return true
+}
+
+func (r *Registry) markUnhealthyLocked(id string, n *NodeStatus) {
+	if n.Healthy {
+		// Invalidate probes that started before the health transition.
+		unhealthy := *n
+		unhealthy.Healthy = false
+		r.nodes[id] = &unhealthy
+		r.recordSnapshotChangesLocked([]string{id}, nil, true)
+	} else {
+		r.invalidateSnapshotLocked()
+	}
+}
+
+// CapacityStatus returns admission and diagnostic scalars with their matching
+// registration. Missing nodes return zero values. No inventory is copied.
+func (r *Registry) CapacityStatus(id string) (NodeStatus, Registration) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	n := r.nodes[id]
+	if n == nil {
+		return NodeStatus{}, Registration{}
+	}
+	return NodeStatus{
+		ID: n.ID, Address: n.Address, Healthy: n.Healthy, Draining: n.Draining,
+		ActiveTasks: n.ActiveTasks, AvailableCapacity: n.AvailableCapacity,
+		MaxConcurrentTasks: n.MaxConcurrentTasks, MaxLayersItCanHost: n.MaxLayersItCanHost,
+		LastSeen: n.LastSeen, TelemetryAt: n.TelemetryAt,
+	}, Registration{n}
 }
 
 // Remove ejects a node from the cluster registry.
@@ -296,9 +359,20 @@ func (r *Registry) Get(id string) (NodeStatus, bool) {
 // All returns a snapshot of every known node. Leadership is assigned only
 // after at least two healthy members have joined the same registry.
 func (r *Registry) All() []NodeStatus {
+	return r.cachedNodeStatuses(fullNodeView)
+}
+
+// SchedulingNodes matches Active except that GPU, NPU, and system histories
+// are nil. Placement uses current telemetry and may filter the copied models
+// in place. Use All, Active, or Get for API and dashboard views.
+func (r *Registry) SchedulingNodes() []NodeStatus {
+	return r.cachedNodeStatuses(schedulingNodeView)
+}
+
+func (r *Registry) cachedNodeStatuses(view nodeStatusView) []NodeStatus {
 	r.mu.RLock()
 	if r.allCacheValid {
-		out := cloneNodeStatuses(r.allCache)
+		out := cloneNodeStatuses(r.allCache, view)
 		r.mu.RUnlock()
 		return out
 	}
@@ -310,7 +384,7 @@ func (r *Registry) All() []NodeStatus {
 		r.allCache = r.buildSnapshotLocked()
 		r.allCacheValid = true
 	}
-	return cloneNodeStatuses(r.allCache)
+	return cloneNodeStatuses(r.allCache, view)
 }
 
 // SnapshotSince coalesces registry changes after revision into one delta.
@@ -411,55 +485,78 @@ func (r *Registry) fullSnapshot() RegistrySnapshot {
 	return RegistrySnapshot{
 		Revision: r.snapshotRevision,
 		Full:     true,
-		Nodes:    cloneNodeStatuses(r.allCache),
+		Nodes:    cloneNodeStatuses(r.allCache, fullNodeView),
 	}
 }
 
-func cloneNodeStatuses(statuses []NodeStatus) []NodeStatus {
-	out := make([]NodeStatus, len(statuses))
-	modelCount, tagCount, protocolCount := 0, 0, 0
-	for _, status := range statuses {
-		modelCount += len(status.Models)
-		for _, model := range status.Models {
+// nodeStatusView selects which cached nodes and fields a snapshot copies.
+type nodeStatusView uint8
+
+const (
+	// fullNodeView copies every node and field.
+	fullNodeView nodeStatusView = iota
+	// schedulingNodeView copies healthy nodes without telemetry histories.
+	schedulingNodeView
+)
+
+func (view nodeStatusView) includes(status *NodeStatus) bool {
+	return view != schedulingNodeView || status.Healthy
+}
+
+func cloneNodeStatuses(statuses []NodeStatus, view nodeStatusView) []NodeStatus {
+	nodeCount, modelCount, tagCount, protocolCount := 0, 0, 0, 0
+	for i := range statuses {
+		if !view.includes(&statuses[i]) {
+			continue
+		}
+		nodeCount++
+		modelCount += len(statuses[i].Models)
+		for _, model := range statuses[i].Models {
 			tagCount += len(model.Tags)
 			protocolCount += len(model.Protocols)
 		}
 	}
 
+	out := make([]NodeStatus, nodeCount)
 	models := make([]engine.Model, modelCount)
 	tags := make([]string, tagCount)
 	protocols := make([]string, protocolCount)
-	modelOffset, tagOffset, protocolOffset := 0, 0, 0
+	nodeOffset, modelOffset, tagOffset, protocolOffset := 0, 0, 0, 0
 	for i := range statuses {
-		out[i] = cloneNodeStatusExceptModels(statuses[i])
+		if !view.includes(&statuses[i]) {
+			continue
+		}
+		clone := &out[nodeOffset]
+		nodeOffset++
+		*clone = cloneNodeStatusExceptModels(statuses[i], view)
 		sourceModels := statuses[i].Models
 		if sourceModels == nil {
-			out[i].Models = nil
+			clone.Models = nil
 			continue
 		}
 
 		modelEnd := modelOffset + len(sourceModels)
-		out[i].Models = models[modelOffset:modelEnd:modelEnd]
-		copy(out[i].Models, sourceModels)
+		clone.Models = models[modelOffset:modelEnd:modelEnd]
+		copy(clone.Models, sourceModels)
 		modelOffset = modelEnd
 		for j := range sourceModels {
 			sourceTags := sourceModels[j].Tags
 			if sourceTags == nil {
-				out[i].Models[j].Tags = nil
+				clone.Models[j].Tags = nil
 			} else {
 				tagEnd := tagOffset + len(sourceTags)
-				out[i].Models[j].Tags = tags[tagOffset:tagEnd:tagEnd]
-				copy(out[i].Models[j].Tags, sourceTags)
+				clone.Models[j].Tags = tags[tagOffset:tagEnd:tagEnd]
+				copy(clone.Models[j].Tags, sourceTags)
 				tagOffset = tagEnd
 			}
 
 			sourceProtocols := sourceModels[j].Protocols
 			if sourceProtocols == nil {
-				out[i].Models[j].Protocols = nil
+				clone.Models[j].Protocols = nil
 			} else {
 				protocolEnd := protocolOffset + len(sourceProtocols)
-				out[i].Models[j].Protocols = protocols[protocolOffset:protocolEnd:protocolEnd]
-				copy(out[i].Models[j].Protocols, sourceProtocols)
+				clone.Models[j].Protocols = protocols[protocolOffset:protocolEnd:protocolEnd]
+				copy(clone.Models[j].Protocols, sourceProtocols)
 				protocolOffset = protocolEnd
 			}
 		}
@@ -470,7 +567,9 @@ func cloneNodeStatuses(statuses []NodeStatus) []NodeStatus {
 func (r *Registry) buildSnapshotLocked() []NodeStatus {
 	out := make([]NodeStatus, 0, len(r.nodes))
 	for _, n := range r.nodes {
-		out = append(out, cloneNodeStatus(*n))
+		// The sorted cache never leaves mu. Copy nested data only at the
+		// caller boundary, where the requested view is known.
+		out = append(out, *n)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	for i := range out {
@@ -570,12 +669,12 @@ func (r *Registry) invalidateSnapshotLocked() {
 
 func cloneNodeStatus(status NodeStatus) NodeStatus {
 	models := cloneNodeModels(status.Models)
-	status = cloneNodeStatusExceptModels(status)
+	status = cloneNodeStatusExceptModels(status, fullNodeView)
 	status.Models = models
 	return status
 }
 
-func cloneNodeStatusExceptModels(status NodeStatus) NodeStatus {
+func cloneNodeStatusExceptModels(status NodeStatus, view nodeStatusView) NodeStatus {
 	status.Hardware.Devices = cloneSlice(status.Hardware.Devices)
 	for i := range status.Hardware.Devices {
 		status.Hardware.Devices[i].Backends = cloneSlice(status.Hardware.Devices[i].Backends)
@@ -588,6 +687,10 @@ func cloneNodeStatusExceptModels(status NodeStatus) NodeStatus {
 		status.Engines[i].Capabilities = engine.CloneCapabilities(status.Engines[i].Capabilities)
 	}
 	status.Capabilities = cloneSlice(status.Capabilities)
+	if view == schedulingNodeView {
+		status.GPUHistory, status.NPUHistory, status.SystemHistory = nil, nil, nil
+		return status
+	}
 	status.GPUHistory = cloneSlice(status.GPUHistory)
 	status.NPUHistory = cloneSlice(status.NPUHistory)
 	status.SystemHistory = cloneSlice(status.SystemHistory)

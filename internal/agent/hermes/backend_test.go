@@ -672,7 +672,7 @@ func TestHermesDeleteRemovesOnlyMappedGatewaySession(t *testing.T) {
 	if _, ok := backend.GetSession(session.ID); ok {
 		t.Fatal("deleted session remained available")
 	}
-	if _, err := os.Stat(filepath.Join(backend.mappingDir, mappingFilename(session.ID))); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(backend.mappingDir, agent.MappingFilename(session.ID))); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("mapping file remains after deletion: %v", err)
 	}
 	fake.mu.Lock()

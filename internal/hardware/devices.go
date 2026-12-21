@@ -223,9 +223,13 @@ func cpuVendor(value string) string {
 	}
 }
 
+// nvidiaDeviceQuery is the nvidia-smi field list that identifies a GPU and
+// its memory. Detection and usage telemetry share it so their rows match.
+const nvidiaDeviceQuery = "index,name,memory.total,memory.free"
+
 func detectNVIDIADevices(probe deviceProbe) []Device {
 	output, ok := runDeviceTool(probe, "nvidia-smi",
-		"--query-gpu=index,name,memory.total,memory.free", "--format=csv,noheader,nounits")
+		"--query-gpu="+nvidiaDeviceQuery, "--format=csv,noheader,nounits")
 	if !ok {
 		return nil
 	}
@@ -236,21 +240,28 @@ func detectNVIDIADevices(probe deviceProbe) []Device {
 		if err != nil {
 			break
 		}
-		if len(fields) < 4 {
-			continue
+		if device, ok := nvidiaDevice(fields); ok {
+			devices = append(devices, device)
 		}
-		index, err := strconv.Atoi(strings.TrimSpace(fields[0]))
-		name := strings.TrimSpace(fields[1])
-		if err != nil || name == "" {
-			continue
-		}
-		devices = append(devices, Device{
-			Kind: deviceGPU, Vendor: "nvidia", Name: name, Index: index,
-			MemoryMB: parseUint(fields[2]), FreeMemoryMB: parseUint(fields[3]),
-			Backends: []string{"cuda", "vulkan"},
-		})
 	}
 	return devices
+}
+
+// nvidiaDevice reads one row that starts with nvidiaDeviceQuery's fields.
+func nvidiaDevice(fields []string) (Device, bool) {
+	if len(fields) < 4 {
+		return Device{}, false
+	}
+	index, err := strconv.Atoi(strings.TrimSpace(fields[0]))
+	name := strings.TrimSpace(fields[1])
+	if err != nil || name == "" {
+		return Device{}, false
+	}
+	return Device{
+		Kind: deviceGPU, Vendor: "nvidia", Name: name, Index: index,
+		MemoryMB: parseUint(fields[2]), FreeMemoryMB: parseUint(fields[3]),
+		Backends: []string{"cuda", "vulkan"},
+	}, true
 }
 
 func detectAMDDevices(probe deviceProbe) []Device {
@@ -449,6 +460,11 @@ func detectWindowsNPUDevices(probe deviceProbe) []Device {
 		if len(fields) > 2 {
 			driver = strings.TrimSpace(fields[2])
 		}
+		if vendor == "" {
+			// Admission stays name-based; the PCI vendor only identifies an
+			// already-admitted NPU such as "NPU Compute Accelerator Device".
+			vendor = npuVendorFromPCI(windowsPCIVendorID(driver))
+		}
 		devices = append(devices, Device{
 			Kind: deviceNPU, Vendor: vendor, Name: name, Index: index,
 			Driver: driver, Backends: npuBackends(vendor),
@@ -491,6 +507,9 @@ func parseVulkanSummary(output []byte) []Device {
 		devices = append(devices, Device{
 			Kind: deviceGPU, Vendor: vendor, Name: current.name, Index: index,
 			Driver: current.driver, Backends: []string{"vulkan"},
+			// Integrated GPUs allocate from host RAM, so their runtime memory
+			// budget is not independent device memory.
+			UnifiedMemory: strings.Contains(strings.ToUpper(current.deviceType), "INTEGRATED_GPU"),
 		})
 		current = vulkanDevice{index: -1}
 	}
@@ -658,6 +677,20 @@ func npuVendorFromPCI(value string) string {
 	default:
 		return ""
 	}
+}
+
+// windowsPCIVendorID returns the vendor ID from a PnP instance ID such as
+// PCI\VEN_1022&DEV_17F0&...; non-PCI instance IDs yield "".
+func windowsPCIVendorID(instanceID string) string {
+	upper := strings.ToUpper(instanceID)
+	if !strings.HasPrefix(upper, `PCI\`) {
+		return ""
+	}
+	_, rest, ok := strings.Cut(upper, `\VEN_`)
+	if !ok || len(rest) < 4 {
+		return ""
+	}
+	return rest[:4]
 }
 
 func npuBackends(vendor string) []string {

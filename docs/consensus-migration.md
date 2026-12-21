@@ -92,7 +92,11 @@ join intent matches its identity. Its listener defaults to `:7454`; the advertis
 host is derived from the node's HTTPS advertise address, with the Raft port
 substituted. Raft transport uses the node's protected identity, pinned peer
 certificates, and the cluster-ID handshake. The node skips LAN election and
-discovery in quorum mode.
+discovery in quorum mode. During the read-only stage it does not run the
+LAN registration, peer polling, heartbeat failover or replication loops.
+The coordinator also skips shard recovery/repair, LAN sync and central
+update coordination. These local gates do not turn LAN writes into Raft
+operations.
 
 Joining nodes first run `maistr0 join-cluster --confirm-join` with the cluster
 ID, bootstrap leader's verified peer/Raft addresses, leader certificate PEM,

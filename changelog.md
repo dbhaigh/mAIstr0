@@ -2,6 +2,84 @@
 
 ## Unreleased
 
+- Stop reporting shared host RAM as free GPU memory. A Vulkan integrated GPU
+  (`unified_memory`) reported 77,452 MiB free while the host had about
+  18,240 MiB available. Its free memory is now capped at the host memory
+  currently available, or zero when that is unknown. The cap requires
+  `vulkaninfo`; on Linux, install `vulkan-tools`.
+  [Shard placement](./docs/shard-planner.md) no longer plans layers into
+  memory the host does not have. Older nodes still report the uncapped value.
+- Refresh free memory for each NVIDIA GPU from `nvidia-smi` every telemetry
+  probe; previously only the startup reading was kept. Readings are cleared
+  when the probe fails, and llama.cpp runtime readings still take precedence.
+- Report the vendor of Windows NPUs whose device name omits it, using the PCI
+  vendor ID. Which devices count as NPUs is unchanged.
+- Shard-group creation now skips nodes whose engines another group holds and
+  plans on the remaining nodes. It returns 409 only when a pinned node or the
+  requested head is held, or when the model fits only with held engines.
+  See [troubleshooting](./docs/sharding-troubleshooting.md#creation-is-refused).
+- Library callers that plan explicit vLLM tensor parallelism across nodes
+  now honor the minimum link speed. The managed group API does not use this
+  mode.
+- Prefer a fitting local head and use comparable link speeds, model history
+  and control-call latency before node ID for [automatic placement](./docs/shard-planner.md#placement-order).
+  Skip draining nodes and compare already-installed idle GGUF workers before
+  installing more. NPU layer sharding requires validation on the matching engine.
+- Keep healthy, verified groups loaded when reapplying identical saved pins.
+  Publish recovered readiness with reserved capacity only after saving it.
+  Reject recognized llama.cpp RPC handshake failures during startup even
+  if local HTTP health succeeds.
+- Added a [paired hardware runner](./scripts/measure-managed-shards.ps1) and
+  [Phase 5 results](./docs/performance-evaluation.md#managed-single-node-versus-two-machines).
+  Adding an RTX 2070 Max-Q worker to a Radeon 890M host reduced useful
+  throughput from 26.42 to 9.30 tokens/s for a locally fitting 3B model.
+- Ignore stale capacity probe replies and recheck queued inference targets
+  before execution. Removed or unhealthy nodes cannot be readmitted by an
+  older capacity probe. Placement shares one bounded execution-history read
+  per plan and skips redundant registry copies. [Local routing results](./docs/performance-evaluation.md#phase-4-routing-and-scheduling)
+  and [policy comparisons](./docs/scheduler-evaluation.md#phase-4-policy-comparison)
+  distinguish scheduling from inference speed. Scoring defaults are unchanged.
+- Publish memory-merge watermarks only after every merged record is stored.
+  Before, a failed bbolt merge could leave a watermark above records it had
+  not stored, and peers then skipped those records. Reopening a store
+  reserves the sequences of unpublished records instead of publishing them.
+  Legacy imports and merged dialogue revisions now follow the same rule,
+  including when a retry finds only duplicates. No storage migration.
+- Speed up memory and task-history sync without changing pages, wire bytes
+  or storage formats. In the [local benchmark](./docs/performance-evaluation.md#phase-3-memory-and-task-history-sync-2026-12-20),
+  a 100K-record memory merge fell from 5.53 s to 1.86 s with 75% lower peak
+  and 28% lower retained heap. Both stores now publish only the derived
+  routing scores instead of duplicating every performance aggregate.
+  A 100K-task pull over loopback TLS fell from 3.90 s to 3.05 s with the
+  same four pages. In two-sample runs, importing 100K tasks into an empty
+  bbolt store took 270 s before and 7 s after; a 1M-record memory merge
+  took 457 s and 37 s. Memory merges commit about 2 MiB per transaction;
+  synced tasks are saved up to 256 per transaction.
+- Resolve a worker's first dialogue model without holding the dialogue lock
+  during engine discovery. A concurrent create keeps the dialogue it published.
+- Consolidate pipeline and shard capacity checks, sync responses, peer address
+  validation and backend session handling. Two-node reservations now allocate
+  eight times instead of eleven in the [local benchmark](./docs/performance-evaluation.md#phase-2-reservation-and-sync-comparison).
+  No new wire fields, settings or storage migration.
+- Invalidate pending coordinator work on observed leadership loss, reject stale
+  discovery, registration and worker responses, and recheck shard recovery
+  and update rollout authority. LAN partitions can still elect independent
+  winners. See the [failure-mode matrix](./docs/distributed-guarantees.md#failure-mode-test-matrix).
+- Coalesce matching workflow attempts on the same worker while retained.
+  Ambiguous inference failures, including first-byte timeouts and 5xx replies,
+  no longer trigger automatic replay. Clients must use the documented POST
+  method for `/execute` and `/models/pull`; no new headers are required.
+  [Execution and recovery limits](./docs/dispatcher-retries.md) apply across
+  older workers, restart and cache eviction.
+- Protect completed and unresolved task attempts during replica reconciliation.
+  Acknowledge only the sent task snapshot and prevent out-of-order cache
+  updates from regressing persisted memory watermarks. No storage migration.
+- Routing and task placement skip copying GPU, NPU and system histories into
+  scheduling snapshots. The node APIs and dashboard keep the full histories.
+  With 32 nodes reporting full histories, [candidate selection](./docs/performance-evaluation.md#scheduler-node-view-without-telemetry-history-2026-12-19)
+  allocated 38% fewer bytes when load updates invalidated the registry cache
+  between decisions, and 72% fewer with a warm cache.
+
 ## 0.1.1.28 (2026-12-19)
 
 - Bumped the release version to `0.1.1.28`.

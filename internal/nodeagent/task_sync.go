@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/maistr0/maistr0/internal/config"
+	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/memory"
 	"github.com/maistr0/maistr0/internal/taskmgr"
 	"github.com/maistr0/maistr0/internal/tasksync"
@@ -25,6 +26,10 @@ func (a *Agent) handleTaskSync(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid task sync payload: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	if httpx.CheckWriteFence(r.Context()) != nil || !a.isClusterMember(peerID) {
+		http.Error(w, "task sync requires a paired cluster member", http.StatusForbidden)
+		return
+	}
 	if err := a.orchestratorLink.tasks.MergeFromReplicaFrom(tasks, "task:"+peerID); err != nil {
 		http.Error(w, "could not merge task history: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -34,6 +39,7 @@ func (a *Agent) handleTaskSync(w http.ResponseWriter, r *http.Request) {
 
 func (a *Agent) handleTaskReplica(w http.ResponseWriter, r *http.Request) {
 	peerID := taskSyncPeerID(r)
+	view := a.orchestratorLink.selection()
 	coordinatorID := a.currentElectedOrchestratorID()
 	if peerID == "" || peerID != coordinatorID {
 		http.Error(w, "task replica update requires the current coordinator", http.StatusForbidden)
@@ -44,6 +50,9 @@ func (a *Agent) handleTaskReplica(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid task replica payload: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	if !a.requireCurrentReplicaSource(w, r, peerID, view) {
+		return
+	}
 	if err := a.orchestratorLink.tasks.ReplaceFromSyncFrom(tasks, "task:"+peerID); err != nil {
 		http.Error(w, "could not apply task replica: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -51,10 +60,24 @@ func (a *Agent) handleTaskReplica(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// A standalone leader can be pinned as a worker, not an orchestrator.
+// Check its election again after the upload and decoding, before import.
+func (a *Agent) requireCurrentReplicaSource(w http.ResponseWriter, r *http.Request, peerID string, view coordinatorSelection) bool {
+	if httpx.CheckWriteFence(r.Context()) != nil || view != a.orchestratorLink.selection() || peerID != a.currentElectedOrchestratorID() {
+		http.Error(w, "replica source is no longer the current coordinator", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
 func (a *Agent) handleTaskCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if _, ok := a.orchestratorLink.tasks.Get(id); !ok {
 		http.Error(w, "task not found", http.StatusNotFound)
+		return
+	}
+	if err := httpx.CheckWriteFence(r.Context()); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
 	cancelled, err := a.orchestratorLink.tasks.CancelChecked(id)

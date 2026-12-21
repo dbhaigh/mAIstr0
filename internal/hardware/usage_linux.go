@@ -21,10 +21,11 @@ var linuxCPUUsageState struct {
 	ready bool
 }
 
-func currentSystemUsage() (int, bool, int, bool) {
-	cpu, cpuOK := linuxCPUPercent()
-	memory, memoryOK := linuxMemoryPercent()
-	return cpu, cpuOK, memory, memoryOK
+func currentSystemUsage() SystemUsage {
+	var usage SystemUsage
+	usage.CPUUtilization, usage.CPUAvailable = linuxCPUPercent()
+	usage.MemoryUtilization, usage.AvailableMemoryMB, usage.MemoryAvailable = linuxMemoryUsage()
+	return usage
 }
 
 func linuxCPUPercent() (int, bool) {
@@ -75,10 +76,10 @@ func linuxCPUPercent() (int, bool) {
 	return 100 - int(idleDelta*100/totalDelta), true
 }
 
-func linuxMemoryPercent() (int, bool) {
+func linuxMemoryUsage() (int, uint64, bool) {
 	file, err := os.Open("/proc/meminfo")
 	if err != nil {
-		return 0, false
+		return 0, 0, false
 	}
 	defer closeutil.Discard(file)
 
@@ -100,5 +101,9 @@ func linuxMemoryPercent() (int, bool) {
 			available = value
 		}
 	}
-	return percentUsed(total, available)
+	percent, ok := percentUsed(total, available)
+	if !ok {
+		return 0, 0, false
+	}
+	return percent, available / 1024, true
 }

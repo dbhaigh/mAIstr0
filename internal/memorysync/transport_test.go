@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -89,6 +90,53 @@ func sampleSnapshot(n int) memory.Snapshot {
 		})
 	}
 	return snapshot
+}
+
+func TestServeSnapshotPinsUpperAcrossConcurrentAppend(t *testing.T) {
+	store := memory.NewInMemoryStore()
+	record := func(label string) {
+		t.Helper()
+		if _, err := store.Record(memory.Experience{Description: label + strings.Repeat("x", 700)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("first")
+	record("second")
+	upper := store.Watermarks()
+	request := httptest.NewRequest(http.MethodGet, "/memory/sync", nil)
+	if err := memory.SetSyncRequestHeaders(request, nil); err != nil {
+		t.Fatal(err)
+	}
+	transfer := Transfer{MaxBytes: 1200}
+	for i, label := range []string{"first", "second"} {
+		parsed, _, err := ParseSnapshotRequest(request, "memory")
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		result, err := transfer.ServeSnapshotRequest(w, request, parsed, store, nil)
+		if err != nil || w.Code != 200 || w.Body.Len() != result.Bytes || result.Records != 1 {
+			t.Fatalf("page %d: %+v, %v, status=%d", i, result, err, w.Code)
+		}
+		var page memory.Snapshot
+		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Experiences) != 1 || !strings.HasPrefix(page.Experiences[0].Description, label) {
+			t.Fatalf("page %d: incorrect records: %v", i, err)
+		}
+		_, through, err := memory.ReadSyncHeaders(w.Header())
+		if err != nil || !maps.Equal(upper, through) {
+			t.Fatalf("page %d: upper changed to %v: %v", i, through, err)
+		}
+		cursor, more, err := memory.ReadSyncPageResponseHeader(w.Result())
+		if err != nil || more != (i == 0) {
+			t.Fatalf("page %d: more=%v: %v", i, more, err)
+		}
+		if more {
+			record("later")
+			if err := memory.SetSyncPageRequestHeaders(request, cursor, through); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 }
 
 func TestFetchSinglePage(t *testing.T) {

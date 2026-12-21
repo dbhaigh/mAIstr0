@@ -141,7 +141,6 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 	tried := make(map[string]bool)
 	backoff := 100 * time.Millisecond
 	dispatchedAttempts := 0
-	lastAttemptFailureClass := ""
 	for attemptNumber := 1; attemptNumber <= routerMaxAttempts; attemptNumber++ {
 		if err := ctx.Err(); err != nil {
 			failureClass := "timeout"
@@ -176,10 +175,6 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 			if attemptNumber > 1 {
 				failureClass = "attempts_exhausted"
 				status = http.StatusBadGateway
-				if lastAttemptFailureClass == "time_to_first_byte_timeout" {
-					failureClass = lastAttemptFailureClass
-					status = http.StatusGatewayTimeout
-				}
 			}
 			recordEvent(router.Event{RequestID: requestID, Phase: "finished", Timestamp: time.Now(), FailureClass: failureClass})
 			writeRouterError(w, status, "no additional compatible inference node is available")
@@ -195,10 +190,9 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 		attemptID := fmt.Sprintf("%s:%d", requestID, attemptNumber)
 		recordEvent(router.Event{RequestID: requestID, AttemptID: attemptID, Phase: "scheduled",
 			Timestamp: time.Now(), NodeID: assignment.NodeID, Model: assignment.Model, Engine: assignment.Engine})
-		node, exists := s.registry.Get(assignment.NodeID)
-		if !exists || !node.Healthy || node.Address != assignment.Address {
+		node, _ := s.registry.CapacityStatus(assignment.NodeID)
+		if !node.Healthy || node.Address != assignment.Address {
 			s.routerPort().ReleaseProbe(assignment.NodeID, assignment.Model)
-			lastAttemptFailureClass = "node_unavailable"
 			recordEvent(router.Event{
 				RequestID: requestID, AttemptID: attemptID, Phase: "attempt_failed",
 				Timestamp: time.Now(), NodeID: assignment.NodeID, Model: assignment.Model,
@@ -289,6 +283,14 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 				NodeID: assignment.NodeID, Address: assignment.Address,
 			}})
 			s.metrics.changeRouterQueueDepth(-1)
+			if err == nil {
+				current, ok := s.registry.Get(assignment.NodeID)
+				if !ok || !current.Healthy || current.Draining || current.Address != assignment.Address ||
+					!current.EngineReady(assignment.Engine) || !hasRouterModel(current, assignment, route.Protocol) {
+					reservation.Release()
+					err = errors.New("inference target changed during admission")
+				}
+			}
 			if err != nil {
 				s.routerPort().ReleaseProbe(assignment.NodeID, assignment.Model)
 				if ctx.Err() != nil {
@@ -301,7 +303,6 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 					DurationMs:   time.Since(startedAt).Milliseconds(),
 					FailureClass: "reservation",
 				})
-				lastAttemptFailureClass = "reservation"
 				continue
 			}
 		}
@@ -340,6 +341,9 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		upstreamReq.Header = r.Header.Clone()
+		// Do not let a forwarded Idempotency-Key make this POST replayable
+		// by net/http. Provider keys do not fence another worker.
+		upstreamReq.GetBody = nil
 		stripHopHeaders(upstreamReq.Header)
 		upstreamReq.Header.Set(inferroute.HeaderEngine, upstreamEngine)
 		upstreamReq.Header.Set(inferroute.HeaderRequestID, requestID)
@@ -380,7 +384,6 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 			} else if errors.Is(requestErr, context.Canceled) {
 				failureClass = "cancelled"
 			}
-			lastAttemptFailureClass = failureClass
 			recordEvent(router.Event{
 				RequestID: requestID, AttemptID: attemptID, Phase: "attempt_failed",
 				Timestamp: time.Now(), NodeID: assignment.NodeID, Model: assignment.Model,
@@ -391,12 +394,12 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 				writeRouterContextError(w, r, ctx)
 				return
 			}
-			if attemptNumber < routerMaxAttempts && !sleepWithContext(ctx, backoff) {
-				writeRouterContextError(w, r, ctx)
-				return
+			if failureClass == "time_to_first_byte_timeout" || failureClass == "timeout" {
+				writeRouterError(w, http.StatusGatewayTimeout, "inference timed out; execution outcome unknown")
+			} else {
+				writeRouterError(w, http.StatusBadGateway, "inference request failed; execution outcome unknown")
 			}
-			backoff = min(backoff*2, 800*time.Millisecond)
-			continue
+			return
 		}
 
 		recordEvent(router.Event{RequestID: requestID, AttemptID: attemptID, Phase: "upstream_response",
@@ -423,10 +426,10 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 				responseBody = responseBody[:routerMaxErrorBytes]
 			}
 			failureClass, retryable := classifyUpstreamStatus(resp.StatusCode, responseBody)
-			if readErr != nil && retryable {
+			if readErr != nil || truncated {
 				failureClass = "upstream_read"
+				retryable = false
 			}
-			lastAttemptFailureClass = failureClass
 			recordEvent(router.Event{
 				RequestID: requestID, AttemptID: attemptID, Phase: "attempt_failed",
 				Timestamp: time.Now(), NodeID: assignment.NodeID, Model: assignment.Model,
@@ -443,7 +446,7 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			copyRouterHeaders(w.Header(), resp.Header)
-			if truncated {
+			if truncated || readErr != nil {
 				w.Header().Del("Content-Length")
 			}
 			w.Header().Set("X-Request-ID", requestID)
@@ -478,7 +481,6 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 			} else if ttfbExpired.Load() {
 				failureClass = "time_to_first_byte_timeout"
 			}
-			lastAttemptFailureClass = failureClass
 			recordEvent(router.Event{
 				RequestID: requestID, AttemptID: attemptID, Phase: "attempt_failed",
 				Timestamp: time.Now(), NodeID: assignment.NodeID, Model: assignment.Model,
@@ -489,14 +491,6 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 			if ctx.Err() != nil {
 				writeRouterContextError(w, r, ctx)
 				return
-			}
-			if attemptNumber < routerMaxAttempts && ctx.Err() == nil {
-				if !sleepWithContext(ctx, backoff) {
-					writeRouterContextError(w, r, ctx)
-					return
-				}
-				backoff = min(backoff*2, 800*time.Millisecond)
-				continue
 			}
 			if failureClass == "time_to_first_byte_timeout" {
 				writeRouterError(w, http.StatusGatewayTimeout, "inference upstream did not send content before the first-byte timeout")
@@ -575,14 +569,29 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 		recordEvent(event)
 		return
 	}
-	failureClass := "attempts_exhausted"
-	status := http.StatusBadGateway
-	if lastAttemptFailureClass == "time_to_first_byte_timeout" {
-		failureClass = lastAttemptFailureClass
-		status = http.StatusGatewayTimeout
+	recordEvent(router.Event{RequestID: requestID, Phase: "finished", Timestamp: time.Now(), FailureClass: "attempts_exhausted"})
+	writeRouterError(w, http.StatusBadGateway, "inference could not be completed on a compatible node")
+}
+
+func hasRouterModel(node cluster.NodeStatus, assignment scheduler.Assignment, protocol inferroute.Protocol) bool {
+	for _, model := range node.Models {
+		if model.Engine == assignment.Engine && strings.EqualFold(model.Name, assignment.Model) && supportsRouterProtocol(model, protocol) {
+			return true
+		}
 	}
-	recordEvent(router.Event{RequestID: requestID, Phase: "finished", Timestamp: time.Now(), FailureClass: failureClass})
-	writeRouterError(w, status, "inference could not be completed on a compatible node")
+	return false
+}
+
+func supportsRouterProtocol(model engine.Model, protocol inferroute.Protocol) bool {
+	if len(model.Protocols) == 0 {
+		return engine.SupportsProtocol(model.Engine, string(protocol))
+	}
+	for _, advertised := range model.Protocols {
+		if strings.EqualFold(advertised, string(protocol)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) assignRouterRequest(model string, protocol inferroute.Protocol, tried map[string]bool) (scheduler.Assignment, error) {
@@ -618,7 +627,7 @@ func (s *Server) assignRouterRequest(model string, protocol inferroute.Protocol,
 		}
 	}
 	nodes := s.dispatcherPort().schedulerNodes()
-	eligible := make([]cluster.NodeStatus, 0, len(nodes))
+	eligible := nodes[:0]
 	for _, node := range nodes {
 		models := node.Models[:0]
 		for _, candidate := range node.Models {
@@ -631,17 +640,7 @@ func (s *Server) assignRouterRequest(model string, protocol inferroute.Protocol,
 				scheduler.LogDecision("router_filter", "model_filter", node, candidate.Name, 0, scheduler.ScoreFactors{})
 				continue
 			}
-			compatible := false
-			for _, advertised := range candidate.Protocols {
-				if strings.EqualFold(advertised, string(protocol)) {
-					compatible = true
-					break
-				}
-			}
-			if len(candidate.Protocols) == 0 {
-				compatible = engine.SupportsProtocol(engineName, string(protocol))
-			}
-			if !compatible {
+			if !supportsRouterProtocol(candidate, protocol) {
 				scheduler.LogDecision("router_filter", "protocol_incompatible", node, candidate.Name, 0, scheduler.ScoreFactors{})
 				continue
 			}

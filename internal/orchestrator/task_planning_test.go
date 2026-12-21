@@ -20,6 +20,7 @@ import (
 
 type fallbackPlannerModel struct {
 	models []string
+	err    error
 }
 
 type invalidPlanModel struct {
@@ -39,7 +40,7 @@ func (m *invalidPlanModel) callNodeGenerateWithOptionsContext(
 func (m *fallbackPlannerModel) callNodeGenerateWithOptionsContext(_ context.Context, _ string, model, _ string, _ float64, _ int) (string, error) {
 	m.models = append(m.models, model)
 	if model == "llava-v1.5-7b-llamafile" {
-		return "", errors.New("model failed to load")
+		return "", m.err
 	}
 	return `{"subtasks":[{"id":"work","description":"Do the work","expected_output":"Result"}]}`, nil
 }
@@ -127,8 +128,8 @@ func TestAutoPlanRunsRoleTasksWithValidationAndReview(t *testing.T) {
 	}
 }
 
-func TestAutoPlanRetriesWithAnotherModelAfterModelLoadFailure(t *testing.T) {
-	model := &fallbackPlannerModel{}
+func TestAutoPlanRetriesOnlyAfterMissingModel(t *testing.T) {
+	model := &fallbackPlannerModel{err: &nodeResponseError{statusCode: http.StatusNotFound, body: "model not found"}}
 	nodes := []cluster.NodeStatus{
 		{
 			ID: "vision-node", Address: "http://vision-node", Healthy: true,
@@ -154,6 +155,10 @@ func TestAutoPlanRetriesWithAnotherModelAfterModelLoadFailure(t *testing.T) {
 	}
 	if graph == nil || len(subtasks) != 1 || subtasks[0].ID != "work" {
 		t.Fatalf("alternate planner response was not used: graph=%+v subtasks=%+v", graph, subtasks)
+	}
+	model.models, model.err = nil, errors.New("response lost")
+	if _, _, err := planner.planSubtasks(context.Background(), "Another task"); err == nil || len(model.models) != 1 {
+		t.Fatalf("ambiguous planner attempts = %v, error = %v", model.models, err)
 	}
 }
 

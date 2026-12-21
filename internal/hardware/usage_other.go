@@ -2,6 +2,6 @@
 
 package hardware
 
-func currentSystemUsage() (int, bool, int, bool) {
-	return 0, false, 0, false
+func currentSystemUsage() SystemUsage {
+	return SystemUsage{}
 }

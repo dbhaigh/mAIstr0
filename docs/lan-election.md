@@ -212,11 +212,15 @@ add a trust pin.
 Active orchestrator responses expose the server's current view in
 `X-Maistr0-Orchestrator-ID` and `X-Maistr0-Orchestrator-Epoch` headers.
 `GET /api/status` keeps its existing JSON body shape; the ID and opaque
-per-process startup epoch are available only in response headers. A client may
+epoch are available only in response headers. The epoch is fresh at startup
+and changes on observed loss of first rank or retirement, including when
+the same server later wins again. Treat it as opaque, not as a monotonically
+ordered term shared by different machines. A client may
 send both headers on a state-changing request. If either supplied value is
 missing or does not match the receiving server's view, the request is rejected
 with HTTP 409 (`apperr.Conflict`). The response still carries the server's
-current view, so the client can refresh before retrying.
+current view, so the client can refresh before submitting new work. Do not
+automatically replay an operation with an unknown outcome.
 
 This fence is deliberately backward-compatible: clients that send neither
 header continue to work as before. Pairing and invitation endpoints remain
@@ -224,6 +228,13 @@ governed by their existing PIN/trust checks and are not fenced by these
 optional headers. A yielded server continues to reject service with HTTP 503
 (`apperr.Unavailable`); request-view fencing does not create consensus or make
 partition-local elections globally authoritative.
+
+Local generation checks also cover pending work even without these headers.
+Workers separately track selection changes by coordinator ID and address.
+They discard late heartbeat outcomes and delayed registration, policy, event
+and memory responses from a superseded selection. Local checks cannot
+distinguish an unseen partition or retract an already admitted external
+effect. See the [failure-mode matrix](./distributed-guarantees.md#failure-mode-test-matrix).
 
 ## Consensus migration status
 

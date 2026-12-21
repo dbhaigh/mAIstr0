@@ -46,6 +46,30 @@ func TestParseLlamaDevices(t *testing.T) {
 	}
 }
 
+func TestLimitUnifiedMemoryUsesRuntimeDeviceMatching(t *testing.T) {
+	inventory := []Device{
+		{Kind: "gpu", Vendor: "amd", Name: "AMD Radeon 890M Graphics", Index: 0, UnifiedMemory: true},
+		{Kind: "gpu", Vendor: "nvidia", Name: "NVIDIA RTX", Index: 1},
+	}
+	readings := []Device{
+		// Matched by index because the runtime reports a driver-suffixed name.
+		{Kind: "gpu", Vendor: "amd", Name: "AMD Radeon 890M Graphics (RADV GFX1150)", Index: 0, FreeMemoryMB: 60000},
+		{Kind: "gpu", Vendor: "nvidia", Name: "NVIDIA RTX", Index: 1, FreeMemoryMB: 20000},
+		{Kind: "gpu", Vendor: "intel", Name: "Unknown GPU", Index: 2, FreeMemoryMB: 30000},
+	}
+
+	got := LimitUnifiedMemory(inventory, readings, 16000)
+	if got[0].FreeMemoryMB != 16000 || got[1].FreeMemoryMB != 20000 || got[2].FreeMemoryMB != 30000 {
+		t.Fatalf("limited readings = %+v, want only the unified-memory device capped", got)
+	}
+	if readings[0].FreeMemoryMB != 60000 {
+		t.Fatalf("input readings were modified: %+v", readings)
+	}
+	if unchanged := LimitUnifiedMemory(inventory, readings, 70000); &unchanged[0] != &readings[0] {
+		t.Fatal("readings within host memory were copied")
+	}
+}
+
 func TestApplyRuntimeDevicesRefreshesWithoutDuplicatingAccelerators(t *testing.T) {
 	existing := []Device{
 		{Kind: "cpu", Name: "CPU", MemoryMB: 32768},

@@ -91,7 +91,11 @@ conversion. See [migration](./pairing-and-security.md#default-ephemeral-identity
   Retain the current model-head node. New members must be healthy and have
   the required managed worker; the dashboard installs missing RPC workers
   using the existing protected installer before sending this request.
-  The operation drains current inference, stops the head before workers,
+  Repeating the same saved node IDs in the same order keeps a ready,
+  reserved group running if membership, engine status, network policy and
+  head verification still agree. Automatic heads check the configured model
+  profile; custom heads do not provide that check. Use Restart to force a
+  reload. Otherwise the operation drains current inference, stops the head before workers,
   refreshes device telemetry, recomputes proportional comfortable-memory
   placement, then starts workers before the head. It keeps the group ID,
   model and creation time. Requests during reload are unavailable.
@@ -283,8 +287,9 @@ egress guarantee: a local engine or proxy can forward requests to a cloud
 provider. See [model engine configuration](./configuration.md#model-engines)
 for the address classification and mixed-version behavior.
 
-The automatic planner retries another advertised node/model if the selected
-coordinator model fails. If no candidate succeeds, the error is returned.
+The automatic planner can try another advertised node/model after a known
+missing-model refusal or bounded correction of a received invalid plan.
+An ambiguous upstream failure is returned without repeating generation.
 The default heuristic recognizes enumerations (including semicolon-delimited
 topic lists), comparisons, “for each” work, supported action conjunctions, and
 explicit sequential cues. It infers researcher/reviewer roles for supported
@@ -302,8 +307,8 @@ and outputs survive restarts.
 `"quality"` is the default and retains model-quality bonuses. Side-effecting
 task `/execute` requests are not speculatively hedged: only one active attempt
 is admitted per subtask. An ambiguous execution result requires reconciliation
-and is not automatically retried or resumed. Router/inference retry behavior
-is unchanged.
+and is not automatically retried or resumed. [Worker attempt identity](./dispatcher-retries.md#execution-ownership-and-duplicate-attempts)
+protects retained duplicates on one worker; it is not durable across restarts.
 
 Example task submission:
 
@@ -397,8 +402,9 @@ payloads. It supports:
 - `POST /router/api/generate`
 
 The router selects a healthy node/model whose ready engine advertises the
-requested protocol, and retries only bounded transient failures. Streaming
-failover is allowed only before response bytes are committed. Breaker state
+requested protocol. Bounded retries are limited to pre-dispatch placement
+failures and recognized missing-model refusals. Transport failures, first-byte
+timeouts, 408, 429 and 5xx are not replayed, even before streaming. Breaker state
 and prompt-free request events are available from `GET /api/router/requests`
 and SSE snapshots. Circuit breakers operate per node/model pair and admit a
 limited half-open probe after backoff.

@@ -35,7 +35,8 @@ type nodeRejoinRequest struct {
 }
 
 func (c *orchestratorLink) prepareRejoinTicket(ctx context.Context) error {
-	orchestratorID, address := c.getOrchestratorID(), c.getOrchestratorAddr()
+	view := c.selection()
+	orchestratorID, address := view.id, view.address
 	if orchestratorID == "" || address == "" || !c.trust.IsTrustedOrchestratorID(orchestratorID) {
 		return errors.New("current paired orchestrator is unavailable for upgrade rejoin")
 	}
@@ -75,7 +76,7 @@ func (c *orchestratorLink) prepareRejoinTicket(ctx context.Context) error {
 		return fmt.Errorf("decode rejoin ticket response: %w", err)
 	}
 	now := time.Now()
-	if result.NodeID != c.configState.configSnapshot().NodeID ||
+	if result.NodeID != c.state.configSnapshot().NodeID ||
 		result.OrchestratorID != orchestratorID ||
 		!result.ExpiresAt.After(now) ||
 		result.ExpiresAt.After(now.Add(maxAcceptedRejoinTicketTTL)) {
@@ -84,6 +85,9 @@ func (c *orchestratorLink) prepareRejoinTicket(ctx context.Context) error {
 	ticket := peeridentity.PendingRejoinTicket{
 		NodeID: result.NodeID, OrchestratorID: result.OrchestratorID,
 		Token: result.Ticket, ExpiresAt: result.ExpiresAt,
+	}
+	if c.selection() != view {
+		return errCoordinatorChanged
 	}
 	previousDeferred := c.rejoinTicketDeferred.Swap(true)
 	if err := c.trust.StorePendingRejoinTicket(ticket); err != nil {
@@ -95,6 +99,7 @@ func (c *orchestratorLink) prepareRejoinTicket(ctx context.Context) error {
 }
 
 func (c *orchestratorLink) tryPendingRejoin(ctx context.Context, candidate orchestratorCandidate) bool {
+	view := c.selection()
 	if c.rejoinTicketDeferred.Load() {
 		return false
 	}
@@ -125,7 +130,7 @@ func (c *orchestratorLink) tryPendingRejoin(ctx context.Context, candidate orche
 		TicketStatus: "ready",
 	})
 	body, err := json.Marshal(nodeRejoinRequest{
-		ID: ticket.NodeID, PeerAddr: c.configState.configSnapshot().AdvertiseAddr,
+		ID: ticket.NodeID, PeerAddr: c.state.configSnapshot().AdvertiseAddr,
 		CertificatePEM: c.trust.CertificatePEM(), Ticket: ticket.Token,
 	})
 	if err != nil {
@@ -213,7 +218,7 @@ func (c *orchestratorLink) tryPendingRejoin(ctx context.Context, candidate orche
 		logging.Errorf("nodeagent", "nodeagent: decode rejoin response: %v", err)
 		return false
 	}
-	if err := c.applyOrchestratorPairingResponse(result, response.TLS, candidate.id, candidate.address); err != nil {
+	if err := c.applyOrchestratorPairingResponse(result, response.TLS, candidate.id, candidate.address, view); err != nil {
 		c.reportUpgrade(cluster.UpgradeStatus{
 			State: "failed", Phase: "validating_rejoin_response", Progress: 95,
 			TicketStatus: "failed", FailureReason: "the orchestrator rejoin response could not be validated",

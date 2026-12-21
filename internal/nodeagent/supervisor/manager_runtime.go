@@ -18,18 +18,10 @@ func nonLoopbackRPCWarning(configured config.ManagedEngineConfig) string {
 	if address == "" {
 		address = "127.0.0.1"
 	}
-	if isLoopback(address) {
+	if config.ManagedAddressIsLoopback(address) {
 		return ""
 	}
 	return fmt.Sprintf("managed engine %s ggml-rpc-server binds to non-loopback address %s; verify network access is restricted", configured.ID, address)
-}
-
-func isLoopback(address string) bool {
-	if strings.EqualFold(address, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(strings.Trim(address, "[]"))
-	return ip != nil && ip.IsLoopback()
 }
 
 func validatePlatformAndPlan(configured config.ManagedEngineConfig, plan *ShardPlan) error {
@@ -54,7 +46,7 @@ func validatePlatformAndPlan(configured config.ManagedEngineConfig, plan *ShardP
 		if plan.RPC != "" {
 			for _, address := range strings.Split(plan.RPC, ",") {
 				host, port, err := net.SplitHostPort(address)
-				if err != nil || host == "" || !isLoopback(host) {
+				if err != nil || host == "" || !config.ManagedAddressIsLoopback(host) {
 					return ErrInvalidShardPlan
 				}
 				if number, err := strconv.Atoi(port); err != nil || number < 1 || number > 65535 {

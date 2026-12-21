@@ -4,10 +4,14 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 )
 
 var ErrRecordTooLarge = errors.New("syncpage: record exceeds page limit")
+
+// legacyOrigin is the origin given to records without an origin or sequence.
+const legacyOrigin = "legacy"
 
 type Record[T any] struct {
 	Value    T
@@ -18,6 +22,36 @@ type Record[T any] struct {
 	// otherwise identical, so results do not depend on the sort algorithm or on
 	// records a caller filtered out before paging.
 	position int
+}
+
+// Window reports whether a record can appear on a page that starts at cursor
+// and is bounded by upper. It excludes only records that paging skips, so
+// callers may drop the rest before paging; later pages then sort only the
+// records not yet sent. It caches the last origin's bounds because records
+// usually cluster by origin.
+type Window struct {
+	cursor, upper  map[string]uint64
+	origin         string
+	after, through uint64
+}
+
+func NewWindow(cursor, upper map[string]uint64) Window {
+	return Window{cursor: cursor, upper: upper}
+}
+
+func (w *Window) Includes(origin string, sequence uint64) bool {
+	if origin == "" || sequence == 0 {
+		// Legacy records are numbered across the complete legacy set.
+		return true
+	}
+	if origin != w.origin {
+		w.origin, w.after, w.through = origin, w.cursor[origin], w.upper[origin]
+		if origin == legacyOrigin {
+			// Numbered legacy records raise the legacy upper bound.
+			w.through = math.MaxUint64
+		}
+	}
+	return sequence > w.after && sequence <= w.through
 }
 
 // KeyFuncs compares values by their ordering key and formats the key for errors.
@@ -147,9 +181,9 @@ func prepare[T any](records []Record[T], upper map[string]uint64, key *KeyFuncs[
 	sort.Slice(legacyRecords, func(i, j int) bool {
 		return compareKeys(legacyRecords[i], legacyRecords[j], key) < 0
 	})
-	legacyUpper := upper["legacy"]
+	legacyUpper := upper[legacyOrigin]
 	for index, record := range legacyRecords {
-		record.Origin = "legacy"
+		record.Origin = legacyOrigin
 		record.Sequence = uint64(index + 1)
 		if record.Sequence > legacyUpper {
 			legacyUpper = record.Sequence
@@ -194,7 +228,7 @@ func fill[T any](
 			continue
 		}
 		originUpper := upper[record.Origin]
-		if record.Origin == "legacy" {
+		if record.Origin == legacyOrigin {
 			originUpper = legacyUpper
 		}
 		if record.Sequence > originUpper {

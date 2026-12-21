@@ -69,24 +69,44 @@ func (a *Agent) setOrchestratorID(id string) {
 
 func (c *orchestratorLink) setOrchestratorID(id string) {
 	c.orchMu.Lock()
-	changed := c.orchestratorID != id
-	c.orchestratorID = id
+	c.selectLocked(id, c.orchestratorAddr)
 	c.orchMu.Unlock()
-	if changed {
-		c.clearJoined()
+}
+
+type coordinatorSelection struct {
+	id, address string
+	generation  uint64
+}
+
+func (c *orchestratorLink) selection() coordinatorSelection {
+	c.orchMu.RLock()
+	defer c.orchMu.RUnlock()
+	return coordinatorSelection{c.orchestratorID, c.orchestratorAddr, c.generation}
+}
+
+func (c *orchestratorLink) selectLocked(id, address string) {
+	if c.orchestratorID != id || c.orchestratorAddr != address {
+		c.orchestratorID, c.orchestratorAddr = id, address
+		c.generation++
+		c.joined = false
 	}
+}
+
+func (c *orchestratorLink) selectIfCurrent(previous coordinatorSelection, id, address string, joined bool) bool {
+	c.orchMu.Lock()
+	defer c.orchMu.Unlock()
+	if c.generation != previous.generation {
+		return false
+	}
+	c.selectLocked(id, address)
+	c.joined = joined
+	return true
 }
 
 func (c *orchestratorLink) localOrchestratorIDValue() string {
 	c.orchMu.RLock()
 	defer c.orchMu.RUnlock()
 	return c.localOrchestratorID
-}
-
-func (c *orchestratorLink) setLocalOrchestratorID(id string) {
-	c.orchMu.Lock()
-	c.localOrchestratorID = id
-	c.orchMu.Unlock()
 }
 
 func (c *orchestratorLink) getOrchestratorAddr() string {
@@ -108,15 +128,10 @@ func (a *Agent) OrchestratorEndpoint() (string, string) {
 
 func (c *orchestratorLink) setOrchestratorAddr(addr string) {
 	c.orchMu.Lock()
-	changed := c.orchestratorAddr != addr
-	if changed {
-		c.orchestratorID = ""
+	if c.orchestratorAddr != addr {
+		c.selectLocked("", addr)
 	}
-	c.orchestratorAddr = addr
 	c.orchMu.Unlock()
-	if changed {
-		c.clearJoined()
-	}
 }
 
 func (c *orchestratorLink) setPairingVerificationRequired(required bool) {
@@ -150,20 +165,20 @@ func (c *orchestratorLink) electionCandidateAddress() (string, string) {
 }
 
 func (c *orchestratorLink) markJoined() {
-	c.joinedMu.Lock()
+	c.orchMu.Lock()
 	c.joined = true
-	c.joinedMu.Unlock()
+	c.orchMu.Unlock()
 }
 
 func (c *orchestratorLink) clearJoined() {
-	c.joinedMu.Lock()
+	c.orchMu.Lock()
 	c.joined = false
-	c.joinedMu.Unlock()
+	c.orchMu.Unlock()
 }
 
 func (c *orchestratorLink) isJoined() bool {
-	c.joinedMu.Lock()
-	defer c.joinedMu.Unlock()
+	c.orchMu.RLock()
+	defer c.orchMu.RUnlock()
 	return c.joined
 }
 
@@ -279,8 +294,7 @@ func (a *Agent) promoteToOrchestrator(ctx context.Context, address, expectedID, 
 		return errCoordinatorChanged
 	}
 	c.localOrchestratorID = a.ID()
-	c.orchestratorID = a.ID()
-	c.orchestratorAddr = address
+	c.selectLocked(a.ID(), address)
 	c.electionCandidateAddr = ""
 	c.electionCandidateListenAddr = ""
 	return nil
@@ -291,19 +305,13 @@ func (a *Agent) promoteToOrchestrator(ctx context.Context, address, expectedID, 
 func (a *Agent) CancelLocalPromotion(address, previousID, previousAddress string) {
 	c := a.orchestratorLink
 	c.orchMu.Lock()
-	restored := false
 	if c.localOrchestratorID == a.ID() {
 		c.localOrchestratorID = ""
 		if c.orchestratorID == a.ID() && c.orchestratorAddr == address {
-			c.orchestratorID = previousID
-			c.orchestratorAddr = previousAddress
-			restored = true
+			c.selectLocked(previousID, previousAddress)
 		}
 	}
 	c.orchMu.Unlock()
-	if restored {
-		c.clearJoined()
-	}
 }
 
 // DemoteFromOrchestrator returns a failover-promoted node to worker duty and
@@ -313,14 +321,11 @@ func (a *Agent) DemoteFromOrchestrator(orchestratorID, address string) {
 	c := a.orchestratorLink
 	c.orchMu.Lock()
 	c.localOrchestratorID = ""
-	c.orchestratorID = orchestratorID
-	c.orchestratorAddr = address
+	c.selectLocked(orchestratorID, address)
+	c.joined = false
 	c.electionCandidateAddr = ""
 	c.electionCandidateListenAddr = ""
 	c.orchMu.Unlock()
-	c.joinedMu.Lock()
-	c.joined = false
-	c.joinedMu.Unlock()
 }
 
 func (c *orchestratorLink) resolveOrchestratorAndRegister(ctx context.Context) {
@@ -353,11 +358,15 @@ func (c *orchestratorLink) registerCandidates(ctx context.Context) {
 }
 
 func (c *orchestratorLink) registerCandidateList(ctx context.Context, candidates []orchestratorCandidate) {
+	view := c.selection()
 	if len(candidates) == 0 {
 		c.clearJoined()
 		return
 	}
 	for _, candidate := range candidates {
+		if ctx.Err() != nil || c.selection() != view {
+			return
+		}
 		if !strings.HasPrefix(strings.ToLower(candidate.address), "https://") {
 			logging.Infof("nodeagent", "nodeagent: refusing insecure orchestrator address %q; use https", candidate.address)
 			continue
@@ -370,15 +379,22 @@ func (c *orchestratorLink) registerCandidateList(ctx context.Context, candidates
 				logging.Infof("nodeagent", "nodeagent: configured seed could not be identified using existing trust: %v", resolveErr)
 			}
 		}
-		if candidate.id != "" {
-			c.tryPendingRejoin(ctx, candidate)
+		if candidate.id != "" && c.tryPendingRejoin(ctx, candidate) {
+			view = c.selection()
+			if view.id != candidate.id || view.address != candidate.address {
+				return
+			}
+		}
+		if c.selection() != view {
+			return
 		}
 		if !c.trust.IsTrustedID(candidate.id) {
 			if pairErr := c.pairOrchestratorContext(ctx, candidate); pairErr != nil {
 				logging.Errorf("nodeagent", "nodeagent: pairing candidate %s failed: %v", candidate.id, pairErr)
 				continue
 			}
-			pairedID, pairedAddress := c.orchestratorEndpoint()
+			view = c.selection()
+			pairedID, pairedAddress := view.id, view.address
 			if pairedID == "" || pairedAddress != candidate.address ||
 				(candidate.id != "" && pairedID != candidate.id) || !c.trust.IsTrustedID(pairedID) {
 				logging.Errorf("nodeagent", "nodeagent: pairing did not establish the expected orchestrator identity")
@@ -392,14 +408,27 @@ func (c *orchestratorLink) registerCandidateList(ctx context.Context, candidates
 			logging.Errorf("nodeagent", "nodeagent: encode registration status: %v", err)
 			continue
 		}
+		if ctx.Err() != nil || c.selection() != view {
+			return
+		}
 		status, postErr := c.postRegistration(ctx, candidate, body)
+		if ctx.Err() != nil || c.selection() != view {
+			return
+		}
 		if postErr == nil && (status == http.StatusUnauthorized || status == http.StatusForbidden) &&
 			c.trust.IsTrustedID(candidate.id) {
 			if pairErr := c.pairOrchestratorContext(ctx, candidate); pairErr == nil {
+				view = c.selection()
+				if view.id != candidate.id || view.address != candidate.address {
+					return
+				}
 				status, postErr = c.postRegistration(ctx, candidate, body)
 			} else {
 				logging.Warnf("nodeagent", "nodeagent: could not refresh pairing with %s after registration rejection: %v", candidate.id, pairErr)
 			}
+		}
+		if ctx.Err() != nil || c.selection() != view {
+			return
 		}
 		if postErr == nil && status >= 200 && status < 300 {
 			if candidate.role == "orchestrator" {
@@ -413,11 +442,10 @@ func (c *orchestratorLink) registerCandidateList(ctx context.Context, candidates
 					continue
 				}
 			}
-			previous := c.getOrchestratorAddr()
-			c.setOrchestratorAddr(candidate.address)
-			c.setOrchestratorID(candidate.id)
-			c.markJoined()
-			if previous != candidate.address {
+			if !c.selectIfCurrent(view, candidate.id, candidate.address, true) {
+				return
+			}
+			if view.address != candidate.address {
 				logging.Infof("nodeagent", "nodeagent: election winner is %s at %s, switching orchestrator", candidate.id, candidate.address)
 			}
 			return
@@ -428,7 +456,9 @@ func (c *orchestratorLink) registerCandidateList(ctx context.Context, candidates
 			logging.Errorf("nodeagent", "nodeagent: registration candidate %s rejected registration with HTTP status %d", candidate.address, status)
 		}
 	}
-	c.clearJoined()
+	if !c.selectIfCurrent(view, view.id, view.address, false) {
+		return
+	}
 	if c.discoveryListener != nil {
 		logging.Infof("nodeagent", "nodeagent: retaining the last orchestrator address for health monitoring and retry")
 	}
@@ -437,7 +467,7 @@ func (c *orchestratorLink) registerCandidateList(ctx context.Context, candidates
 
 func (c *orchestratorLink) registrationStatus(ctx context.Context, coordinator string) ([]byte, error) {
 	status := c.statusSnapshot()
-	cfg, automatic := c.configState.advertisementConfig()
+	cfg, automatic := c.state.advertisementConfig()
 	status.Address = cfg.AdvertiseAddr
 	if automatic {
 		local, err := discovery.OutboundIPForEndpoint(ctx, coordinator)
@@ -619,10 +649,27 @@ func sortOrchestratorCandidates(candidates []orchestratorCandidate) {
 	})
 }
 
+func (c *orchestratorLink) validateCoordinatorResponse(view coordinatorSelection, resp *http.Response) error {
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("coordinator returned HTTP status %d", resp.StatusCode)
+	}
+	if c.selection() != view {
+		return errCoordinatorChanged
+	}
+	if view.id == "" || !c.trust.IsTrustedOrchestratorID(view.id) {
+		return errors.New("response requires a selected trusted coordinator")
+	}
+	if err := peeridentity.ValidatePeerConnection(view.id, c.trust.TrustedPeers()[view.id], resp.TLS); err != nil {
+		return fmt.Errorf("authenticate coordinator response: %w", err)
+	}
+	return nil
+}
+
 func (c *orchestratorLink) peerPollLoop(ctx context.Context) {
 	poll := func(ctx context.Context) {
-		orchestratorID, addr := c.orchestratorEndpoint()
-		if addr == "" {
+		view := c.selection()
+		orchestratorID, addr := view.id, view.address
+		if addr == "" || orchestratorID == "" {
 			return
 		}
 		resp, err := getWithContext(ctx, c.peerClient, addr+"/api/nodes")
@@ -633,6 +680,11 @@ func (c *orchestratorLink) peerPollLoop(ctx context.Context) {
 		defer closeutil.Discard(resp.Body)
 		var nodes []cluster.NodeStatus
 		if err := json.NewDecoder(resp.Body).Decode(&nodes); err != nil {
+			logging.Errorf("nodeagent", "nodeagent: decode peer list: %v", err)
+			return
+		}
+		if err := c.validateCoordinatorResponse(view, resp); err != nil {
+			logging.Errorf("nodeagent", "nodeagent: rejected peer list: %v", err)
 			return
 		}
 		c.state.replacePeers(nodes)
@@ -645,10 +697,15 @@ func (c *orchestratorLink) peerPollLoop(ctx context.Context) {
 			_ = rosterResp.Body.Close()
 			if decodeErr != nil {
 				logging.Errorf("nodeagent", "nodeagent: decode paired-peer roster: %v", decodeErr)
-			} else {
-				orchestratorID := c.getOrchestratorID()
+			} else if err := c.validateCoordinatorResponse(view, rosterResp); err != nil {
+				logging.Errorf("nodeagent", "nodeagent: rejected peer roster: %v", err)
+				return
+			} else if roster != nil {
 				for id, certificate := range roster {
-					if id == c.configState.configSnapshot().NodeID {
+					if c.selection() != view || ctx.Err() != nil {
+						return
+					}
+					if id == c.state.configSnapshot().NodeID {
 						continue
 					}
 					if err := c.trust.TrustPeer(id, certificate); err != nil {
@@ -657,6 +714,9 @@ func (c *orchestratorLink) peerPollLoop(ctx context.Context) {
 				}
 				if orchestratorID != "" {
 					for _, id := range c.trust.TrustedIDs() {
+						if c.selection() != view || ctx.Err() != nil {
+							return
+						}
 						if id == orchestratorID {
 							continue
 						}
@@ -668,6 +728,9 @@ func (c *orchestratorLink) peerPollLoop(ctx context.Context) {
 					}
 				}
 			}
+		}
+		if c.selection() != view {
+			return
 		}
 		if err := c.refreshPairingPolicy(ctx, orchestratorID, addr); err != nil {
 			logging.Errorf("nodeagent", "nodeagent: cluster pairing policy refresh failed: %v", err)
@@ -682,6 +745,10 @@ func (c *orchestratorLink) peerPollLoop(ctx context.Context) {
 }
 
 func (c *orchestratorLink) refreshPairingPolicy(ctx context.Context, orchestratorID, addr string) error {
+	view := c.selection()
+	if view.id != orchestratorID || view.address != addr {
+		return errCoordinatorChanged
+	}
 	response, err := getWithContext(ctx, c.peerClient, addr+"/api/pairing/policy")
 	if err != nil {
 		return fmt.Errorf("request pairing policy: %w", err)
@@ -704,18 +771,16 @@ func (c *orchestratorLink) refreshPairingPolicy(ctx context.Context, orchestrato
 	if err := json.Unmarshal(data, &policy); err != nil {
 		return fmt.Errorf("decode pairing policy: %w", err)
 	}
+	if err := c.validateCoordinatorResponse(view, response); err != nil {
+		return fmt.Errorf("reject pairing policy: %w", err)
+	}
 	if policy.BlockedNodeIDs != nil {
-		currentID, currentAddr := c.orchestratorEndpoint()
-		certificate, ok := c.trust.TrustedPeers()[orchestratorID]
-		if orchestratorID == "" || currentID != orchestratorID || currentAddr != addr || !ok {
-			return errors.New("blocklist came from a changed or untrusted coordinator")
-		}
-		if err := peeridentity.ValidatePeerConnection(orchestratorID, certificate, response.TLS); err != nil {
-			return fmt.Errorf("authenticate cluster blocklist: %w", err)
-		}
 		if err := c.applyBlockedNodeIDs(policy.BlockedNodeIDs, orchestratorID); err != nil {
 			return fmt.Errorf("persist cluster blocklist: %w", err)
 		}
+	}
+	if c.selection() != view {
+		return errCoordinatorChanged
 	}
 	if c.applyPairingPolicy != nil {
 		if err := c.applyPairingPolicy(policy.RequirePairingVerification); err != nil {
@@ -747,6 +812,10 @@ func (c *orchestratorLink) sseSubscribeLoop(ctx context.Context) {
 }
 
 func (c *orchestratorLink) subscribeOnceContext(ctx context.Context, addr string) error {
+	view := c.selection()
+	if view.address != addr {
+		return errCoordinatorChanged
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, addr+"/api/events", nil)
 	if err != nil {
 		return err
@@ -757,12 +826,17 @@ func (c *orchestratorLink) subscribeOnceContext(ctx context.Context, addr string
 	}
 	defer closeutil.Discard(resp.Body)
 
+	if c.trust != nil {
+		if err := c.validateCoordinatorResponse(view, resp); err != nil {
+			return fmt.Errorf("reject event stream: %w", err)
+		}
+	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
 	eventName := "message"
 	for scanner.Scan() {
-		if c.getOrchestratorAddr() != addr {
-			return errors.New("orchestrator changed, resubscribing")
+		if c.selection() != view {
+			return errCoordinatorChanged
 		}
 		line := strings.TrimSuffix(scanner.Text(), "\r")
 		if line == "" {
@@ -788,10 +862,18 @@ func (c *orchestratorLink) subscribeOnceContext(ctx context.Context, addr string
 		if err := json.Unmarshal([]byte(data), &snap); err != nil {
 			continue
 		}
+		if c.trust != nil {
+			if err := c.validateCoordinatorResponse(view, resp); err != nil {
+				return fmt.Errorf("reject event snapshot: %w", err)
+			}
+		}
 		if len(snap.Tasks) > 0 {
 			if err := c.tasks.ReplaceFromSync(snap.Tasks); err != nil {
 				logging.Errorf("nodeagent", "nodeagent: could not apply task snapshot from orchestrator: %v", err)
 			}
+		}
+		if c.selection() != view {
+			return errCoordinatorChanged
 		}
 		c.state.replacePeers(snap.Nodes)
 	}

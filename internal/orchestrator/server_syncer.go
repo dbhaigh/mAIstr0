@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/maistr0/maistr0/internal/config"
-	"github.com/maistr0/maistr0/internal/memory"
+	"github.com/maistr0/maistr0/internal/tasksync"
 )
 
 func (s *Server) taskHistorySyncLoop(ctx context.Context) {
@@ -19,25 +19,6 @@ func (s *Server) recoverTaskHistory() {
 	s.syncerComponent().recoverTaskHistory()
 }
 
-func (s *Server) mergeMemorySnapshot(snapshot memory.Snapshot, source string) error {
-	return s.syncerComponent().mergeMemorySnapshot(snapshot, source)
-}
-
-func (s *Server) memorySnapshotForPeer(version int, watermarks map[string]uint64) (memory.Snapshot, error) {
-	return s.syncerComponent().memorySnapshotForPeer(version, watermarks)
-}
-
-func (s *Server) memorySnapshotPageForPeer(
-	version int,
-	watermarks, cursor, upper map[string]uint64,
-	maxBytes int64,
-	envelopeBytes int,
-) (memory.Snapshot, map[string]uint64, map[string]uint64, bool, error) {
-	return s.syncerComponent().memorySnapshotPageForPeer(
-		version, watermarks, cursor, upper, maxBytes, envelopeBytes,
-	)
-}
-
 func (s *Server) syncerComponent() syncerAPI {
 	if s.syncer != nil {
 		return s.syncer
@@ -46,7 +27,7 @@ func (s *Server) syncerComponent() syncerAPI {
 	if s.election != nil {
 		isLeader = s.isElectedOrchestrator
 	}
-	var client taskHistoryClient
+	var client tasksync.Client
 	if s.nodeClient != nil {
 		client = s.nodeClient.sync
 	}

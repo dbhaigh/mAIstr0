@@ -860,6 +860,18 @@ func (i *Identity) TrustPeerForPairing(id, certificatePEM, role, address string,
 
 var ErrPeerBlocked = errors.New("peeridentity: node was ejected and requires a pairing PIN")
 
+// HTTPSPeerAddress returns the HTTPS origin used for peer identity and
+// control. Callers decide whether to trim input or allow an absent address.
+// A valid address does not establish trust in the endpoint.
+func HTTPSPeerAddress(address string) (string, bool) {
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
+		(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return "", false
+	}
+	return "https://" + parsed.Host, true
+}
+
 func (i *Identity) trustPeerDetails(id, certificatePEM, role, address string, allowBlocked bool) (resultErr error) {
 	fingerprint := ""
 	outcome := "rejected"
@@ -875,12 +887,11 @@ func (i *Identity) trustPeerDetails(id, certificatePEM, role, address string, al
 		return fmt.Errorf("peeridentity: invalid peer role %q", role)
 	}
 	if address != "" {
-		parsed, err := url.Parse(address)
-		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
-			(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+		normalized, ok := HTTPSPeerAddress(address)
+		if !ok {
 			return errors.New("peeridentity: peer address must be an https URL without user information")
 		}
-		address = "https://" + parsed.Host
+		address = normalized
 	}
 	cert, err := validatePeerCertificate(id, certificatePEM)
 	if err != nil {
@@ -1098,12 +1109,10 @@ func (i *Identity) IsTrustedOrchestratorID(id string) bool {
 // TrustedOrchestratorAt returns a previously paired orchestrator at address.
 // An address associated with more than one identity is not a safe selector.
 func (i *Identity) TrustedOrchestratorAt(address string) (string, error) {
-	parsed, err := url.Parse(strings.TrimSpace(address))
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
-		(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+	address, ok := HTTPSPeerAddress(strings.TrimSpace(address))
+	if !ok {
 		return "", errors.New("peeridentity: orchestrator address must be an https URL without user information")
 	}
-	address = "https://" + parsed.Host
 	i.mu.RLock()
 	defer i.mu.RUnlock()
 	var found string

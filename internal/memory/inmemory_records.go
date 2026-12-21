@@ -88,7 +88,7 @@ func (s *memoryStore) Recall(filter SearchFilter) []Experience {
 
 func (s *memoryStore) PutFact(fact Fact) (Fact, error) {
 	if fact.Key == "" {
-		return Fact{}, errors.New("memory: fact key is required")
+		return Fact{}, errFactKeyRequired
 	}
 	if fact.Scope == "" {
 		fact.Scope = "cluster"
@@ -172,17 +172,22 @@ func (s *memoryStore) SaveAgentSession(harness, id string, payload []byte) error
 
 func (s *memoryStore) AgentSessions() ([][]byte, error) {
 	s.mu.RLock()
-	keys := make([]string, 0, len(s.agentSessions))
-	for key := range s.agentSessions {
+	defer s.mu.RUnlock()
+	return sortedPayloads(s.agentSessions), nil
+}
+
+// The caller holds the store read lock through both sorting and copying.
+func sortedPayloads(records map[string][]byte) [][]byte {
+	keys := make([]string, 0, len(records))
+	for key := range records {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	sessions := make([][]byte, 0, len(keys))
+	payloads := make([][]byte, 0, len(keys))
 	for _, key := range keys {
-		sessions = append(sessions, append([]byte(nil), s.agentSessions[key]...))
+		payloads = append(payloads, append([]byte(nil), records[key]...))
 	}
-	s.mu.RUnlock()
-	return sessions, nil
+	return payloads
 }
 
 func (s *memoryStore) DeleteAgentSession(harness, id string) error {
@@ -207,17 +212,8 @@ func (s *memoryStore) SaveShardGroup(id string, group []byte) error {
 
 func (s *memoryStore) ShardGroups() ([][]byte, error) {
 	s.mu.RLock()
-	ids := make([]string, 0, len(s.shardGroups))
-	for id := range s.shardGroups {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	groups := make([][]byte, 0, len(ids))
-	for _, id := range ids {
-		groups = append(groups, append([]byte(nil), s.shardGroups[id]...))
-	}
-	s.mu.RUnlock()
-	return groups, nil
+	defer s.mu.RUnlock()
+	return sortedPayloads(s.shardGroups), nil
 }
 
 func (s *memoryStore) DeleteShardGroup(id string) error {
@@ -242,17 +238,8 @@ func (s *memoryStore) SaveShardIntent(model string, intent []byte) error {
 
 func (s *memoryStore) ShardIntents() ([][]byte, error) {
 	s.mu.RLock()
-	models := make([]string, 0, len(s.shardIntents))
-	for model := range s.shardIntents {
-		models = append(models, model)
-	}
-	sort.Strings(models)
-	intents := make([][]byte, 0, len(models))
-	for _, model := range models {
-		intents = append(intents, append([]byte(nil), s.shardIntents[model]...))
-	}
-	s.mu.RUnlock()
-	return intents, nil
+	defer s.mu.RUnlock()
+	return sortedPayloads(s.shardIntents), nil
 }
 
 func (s *memoryStore) DeleteShardIntent(model string) error {

@@ -290,6 +290,12 @@ type simulatedNodeLoad struct {
 	pendingDependents int
 }
 
+// ThroughputSnapshotter shares a bounded execution-history read across
+// candidates without making placement depend on record types or storage.
+type ThroughputSnapshotter interface {
+	ThroughputSnapshot() func(nodeID, model, taskType string) float64
+}
+
 func assignSubtaskList(subtasks []Subtask, graph *TaskGraph, nodes []cluster.NodeStatus, cfg *ScoringConfig, exp Experience) ([]Assignment, error) {
 	if cfg == nil {
 		c := DefaultScoringConfig()
@@ -329,6 +335,21 @@ func assignSubtaskList(subtasks []Subtask, graph *TaskGraph, nodes []cluster.Nod
 	var modelRejections []score.ModelEligibilityRejection
 	var healthyValues []cluster.NodeStatus
 	now := time.Now()
+	var throughput func(string, string, string) float64
+	if history, ok := exp.(CostExperience); ok {
+		if snapshots, ok := exp.(ThroughputSnapshotter); ok && (len(healthy) > 1 || len(subtasks) > 1) {
+			// Do not start a history read for a plan with no eligible models.
+			var lookup func(string, string, string) float64
+			throughput = func(node, model, taskType string) float64 {
+				if lookup == nil {
+					lookup = snapshots.ThroughputSnapshot()
+				}
+				return lookup(node, model, taskType)
+			}
+		} else {
+			throughput = history.TokensPerSecond
+		}
+	}
 
 	for _, st := range subtasks {
 		outDegree := 0
@@ -340,7 +361,7 @@ func assignSubtaskList(subtasks []Subtask, graph *TaskGraph, nodes []cluster.Nod
 		if logger.Enabled(context.Background(), slog.LevelDebug) {
 			logger = logger.With("decision_seq", decisionSequence.Add(1))
 		}
-		bestNode, bestModel, bestEngine, bestScore, factors := pickBest(st, outDegree, healthy, nodeCapabilities, simulatedLoad, exp, cfg, now, logger)
+		bestNode, bestModel, bestEngine, bestScore, factors := pickBest(st, outDegree, healthy, nodeCapabilities, simulatedLoad, exp, throughput, cfg, now, logger)
 		if bestNode == nil {
 			unassignable = append(unassignable, st.ID)
 			if healthyValues == nil {
@@ -385,7 +406,7 @@ func assignSubtaskList(subtasks []Subtask, graph *TaskGraph, nodes []cluster.Nod
 	return assignments, nil
 }
 
-func pickBest(st Subtask, outDegree int, nodes []*cluster.NodeStatus, nodeCapabilities [][]string, load map[string]simulatedNodeLoad, exp Experience, cfg *ScoringConfig, now time.Time, logger *slog.Logger) (*cluster.NodeStatus, string, string, float64, ScoreFactors) {
+func pickBest(st Subtask, outDegree int, nodes []*cluster.NodeStatus, nodeCapabilities [][]string, load map[string]simulatedNodeLoad, exp Experience, throughput func(string, string, string) float64, cfg *ScoringConfig, now time.Time, logger *slog.Logger) (*cluster.NodeStatus, string, string, float64, ScoreFactors) {
 	var best *cluster.NodeStatus
 	bestScore := math.Inf(-1)
 	bestBias := 0.0
@@ -394,6 +415,8 @@ func pickBest(st Subtask, outDegree int, nodes []*cluster.NodeStatus, nodeCapabi
 	var bestCapabilities []string
 	scoringSubtask := toScoringSubtask(st, outDegree)
 	debug := logger.Enabled(context.Background(), slog.LevelDebug)
+	// Throughput affects only latency ranking and explanatory factors.
+	ratePerCandidate := debug || st.RoutingPreference == "latency"
 
 	for i, node := range nodes {
 		candidate, ok := prepareScoringCandidateForScore(node, scoringSubtask, nodeCapabilities[i])
@@ -411,8 +434,8 @@ func pickBest(st Subtask, outDegree int, nodes []*cluster.NodeStatus, nodeCapabi
 			learnedBias = exp.LearnedBias(node.ID, candidate.prepared.Model(), st.TaskType)
 		}
 		tokensPerSecond := 0.0
-		if history, ok := exp.(CostExperience); ok {
-			tokensPerSecond = history.TokensPerSecond(node.ID, candidate.prepared.Model(), st.TaskType)
+		if throughput != nil && ratePerCandidate {
+			tokensPerSecond = throughput(node.ID, candidate.prepared.Model(), st.TaskType)
 		}
 		nodeLoad := load[node.ID]
 		scoreValue := score.ScorePreparedValue(
@@ -441,6 +464,9 @@ func pickBest(st Subtask, outDegree int, nodes []*cluster.NodeStatus, nodeCapabi
 	prepared, ok := score.PrepareWithCapabilities(*best, scoringSubtask, bestCapabilities)
 	if !ok {
 		return nil, "", "", math.Inf(-1), ScoreFactors{}
+	}
+	if throughput != nil && !ratePerCandidate {
+		bestThroughput = throughput(best.ID, prepared.Model(), st.TaskType)
 	}
 	bestScore, bestFactors := score.ScorePrepared(
 		*best, scoringSubtask, prepared, bestLoad.active, bestLoad.pendingDependents,

@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/maistr0/maistr0/internal/apperr"
 	"github.com/maistr0/maistr0/internal/closeutil"
 	"github.com/maistr0/maistr0/internal/httpx"
+	"github.com/maistr0/maistr0/internal/peeridentity"
 	"github.com/maistr0/maistr0/internal/selfupdate"
 )
 
@@ -77,10 +77,9 @@ func (s *Server) proxyNodeServiceRequest(w http.ResponseWriter, r *http.Request,
 }
 
 func serviceControlURL(value string) (string, error) {
-	parsed, err := url.Parse(strings.TrimSpace(value))
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
-		(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+	address, ok := peeridentity.HTTPSPeerAddress(strings.TrimSpace(value))
+	if !ok {
 		return "", errors.New("invalid or unconfigured control address")
 	}
-	return "https://" + parsed.Host, nil
+	return address, nil
 }

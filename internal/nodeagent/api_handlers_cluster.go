@@ -142,7 +142,7 @@ func (a *Agent) handleAPINodeControl(w http.ResponseWriter, r *http.Request) {
 		case "/api/pairing/connect":
 			a.handlePairingConnect(w, r)
 		case "/api/runtime-settings":
-			a.runtimeSettingsMutation(http.HandlerFunc(a.handleRuntimeSettings)).ServeHTTP(w, r)
+			a.requireOrchestratorForTLS(http.HandlerFunc(a.handleRuntimeSettings)).ServeHTTP(w, r)
 		default:
 			a.handleProperties(w, r)
 		}

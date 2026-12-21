@@ -1,5 +1,8 @@
 # Evidence-based cleanup inventory
 
+For the current comparison see [Phase 2 semantic consolidation](#phase-2-semantic-consolidation).
+The preceding cleanup programme's measurements and deferrals are historical.
+
 ## Scope and compatibility
 
 This records the Prompt 2 cleanup against the working tree after the
@@ -447,3 +450,150 @@ The latest validation ran on Windows/amd64 with Go 1.27.3:
 The matched release-binary size criterion is not met: the release-style builds
 grew by 4.09% on Linux and 4.33% on Windows. The sizes and methodology are
 recorded in the [lean baseline](./lean-baseline.md).
+
+## Phase 2 semantic consolidation
+
+Baseline: the working tree on `main` at `3762995` **with** the earlier
+scheduling and Phase 1 changes, before changing Phase 2 production code.
+Comparing directly to the commit would also count that earlier work.
+Phase 2 touched 56 production Go paths (including replacements), 18 Go test
+paths and seven documentation paths. No component gained a new worker loop,
+cache, module dependency or public protocol.
+
+### Before and after
+
+- **Size:** 61 production directories on both sides. Go files 377 to 378;
+  physical lines 87,590 to 86,962 (-628); non-comment token lines 77,904
+  to 77,295 (-609). Function declarations with bodies 3,442 to 3,413.
+- **Duplication:** `dupl` production groups 23 to 10; whole-tree groups
+  including tests 45 to 32. Independently, exact body groups 23 to 10.
+  These measures overlap; do not sum them.
+- **Dependencies:** 1,014 to 1,012 unique directory/import pairs. Internal
+  pairs **increased** from 236 to 237: the orchestrator now uses `memorysync`
+  directly instead of maintaining a second wire implementation. Repeated
+  standard-library imports fell by three net. The 55 repository packages
+  reachable from the Windows `cmd/maistr0` build were identical. All nine
+  direct modules remain required, including `testify` and `jsonschema` in
+  tests. No change to the module files.
+- **Interfaces:** 131 to 126 explicit expressions and 399 to 366 member
+  entries. Named interfaces rose from 84 to 85: the worker link names
+  its trust and state contracts once for the field and constructor, and
+  the coordinator reuses `tasksync.Client` rather than redeclaring it.
+- **Cyclomatic complexity:** aggregate 18,963 to 18,713 (-250); maximum
+  99 to 99. Removing repeated branches did not simplify the largest function.
+- **Allocations:** two-node pipeline and shard reservations each went from
+  11 to 8 allocations/op. The [paired runs and profiles](./performance-evaluation.md#phase-2-reservation-and-sync-comparison)
+  do not establish lower sync latency or retained heap.
+- **Statement coverage:** 27,420/40,639 (67.472%) to 27,384/40,316
+  (67.923%, +0.451 percentage points). The denominator shrank by 323;
+  the number of covered statements also fell by 36. A repeat of the
+  refactored tree before test-only close cleanup covered 27,382 statements.
+  These are matched subset measurements, not full repository coverage.
+
+The same Go AST/token survey covered `cmd`, `internal` and `web`, all OS
+variants, excluding generated Go, tests, `testdata`, `testutil`, vendored
+code and `node_modules`. It normalized CRLF, counted lines containing
+non-comment tokens, and grouped complete bodies with at least 35 tokens
+ignoring whitespace, comments and semicolons but retaining names and literals.
+Complexity starts at one per function declaration and adds `if`, `for`,
+`range`, `&&`, `||` and each non-default switch/select clause, including
+decisions in nested literals. `go run github.com/mibk/dupl@v1.1.0 -files
+-threshold 80` read the same file list; `-threshold 80 .` included tests.
+`go list -deps ./cmd/maistr0` supplied the native package comparison.
+
+### What moved and what stayed local
+
+- **Admission:** pipeline and persistent shard reservations duplicated
+  validation, capacity probes, ordered locking, rollback and release.
+  The [dispatch gate](../internal/orchestrator/multi_node_capacity.go)
+  implements the existing pipeline port directly. Minimum membership,
+  errors and global slot lifetimes remain distinct. [Tests](../internal/orchestrator/pipeline_capacity_test.go)
+  check the caller's slice, duplicates, stale targets, first blocked gate,
+  all-or-none acquisition and repeated release.
+- **Sync:** the coordinator and worker both selected pages and encoded the
+  same response. [One transport](../internal/memorysync/snapshot.go) owns
+  that work and the task/memory GET header grammar. The coordinator uses its
+  store directly, not the task recovery component. [Continuation tests](../internal/memorysync/transport_test.go)
+  append between pages and check the pinned upper bound; endpoint tests cover
+  authorization order, error prefixes, 413, empty continuation, absent stores,
+  metrics and no watermarks on read failure. Task push preparation, GET
+  selection and merge authority remain distinct.
+- **Persistence:** [bbolt](../internal/memory/boltstore_records.go) shares
+  copying before batch writes, deletion and enumeration inside a read
+  transaction. [In-memory](../internal/memory/inmemory_records.go) enumerates
+  under the read lock. [Six cases](../internal/memory/memory_test.go) cover
+  sessions, shard groups and intents on both adapters: input and output
+  ownership, key order, deletion and the existing nil/empty distinction.
+  Validation, keys and buckets stay with the record type.
+- **Worker:** the link no longer carries two state references or a model
+  provider. Prefill/decode share the [request lifecycle](../internal/nodeagent/stage_component.go),
+  not the engine operation. Existing stage tests cover busy-step cancellation,
+  idle expiry and close. The new [dialogue probe](../internal/nodeagent/dialogue_overlap_test.go)
+  failed before the fix with `model discovery called while holding dialogue state`.
+  Explicit and implicit creation now resolve defaults outside the lock. A
+  competing create wins over an unpublished fallback.
+- **Admission versus identity:** [peer identity](../internal/peeridentity/identity.go)
+  validates the common HTTPS origin shape for trust, rejoin, pairing,
+  control, membership and peer upgrades. Optionality, trimming, size limits,
+  pinned transport and caller errors remain local. Lifecycle and settings
+  reuse the TLS coordinator check without replacing loopback enforcement.
+  [Caller tests](../internal/nodeagent/authority_characterization_test.go)
+  distinguish the current coordinator from other paired or unknown callers.
+  Configuration and the supervisor share the existing DNS-free loopback
+  predicate; relay and configuration tests cover bind restrictions.
+- **Backends:** `agent` owns [CLI IDs and events](../internal/agent/cli_session.go),
+  [mapping paths](../internal/agent/session_mapping.go) and explicit
+  [session copy contracts](../internal/agent/message_clone.go).
+  `execution` owns resolved-directory checks. Tests cover non-v4 native
+  IDs, stream cancellation, terminal metadata, mapping names and errors,
+  workspace boundaries, absent memory and nested tool state. Backend locks,
+  persistence, native identifiers and deep-copy differences remain local.
+- **Platform:** Linux and Darwin use the same [replacement lock](../internal/selfupdate/replacement_lock_unix.go).
+  The serialization test ran on Linux and Windows; Darwin was cross-compiled
+  only. Process-tree shutdown remains platform- and owner-specific.
+
+`go run golang.org/x/tools/cmd/deadcode@v0.52.0 -test ./...` reported
+four candidates before and one after. Reference and dispatch checks found
+no production use of `orchestratorLink.setLocalOrchestratorID` or the two
+context-free `Server.callNodeGenerate*` forwards. Removed the setter and
+unneeded client overloads; the direct test now exercises the context-aware
+path. Retained Pi's optional `Model` method and the update helper invoked
+from `testdata` (see [indirect uses](#retained-indirect-uses-and-compatibility-paths)).
+
+The ten remaining structural groups are four backend state/interrupt
+sequences, three signing/CLI sequences, one cache-versus-query loop, one
+local/remote model route pair and one ranking pair. Sharing them would
+require passing locks or persistence policy, obscuring distinct formats,
+or parameterizing short handlers. Pipeline ranking prefers layer count
+then score; NPU placement prefers free bytes then node and device. No common
+ranking rule follows from similar sort syntax. Similarly, engine-specific
+readiness, supervisor restart backoff, ambiguous inference retry safety,
+and Pi/DeepSeek event metadata are not interchangeable. Keep the existing
+HTTP profiles, error mapping and bounded workpool. Reusing memory fetch
+buffers was [previously rejected](./performance-evaluation.md#memory-snapshot-receiver-assembly-2026-12-18):
+less allocation left more live memory without a convincing timing gain.
+
+### Phase 2 qualification
+
+Go 1.27.5, `GOFLAGS=-buildvcs=false`, uncached runs. Full suites were run
+separately to avoid competing process-readiness tests.
+
+- `go build ./...`, `go vet ./...` and `go mod tidy -diff` passed.
+  `go test -p=2 -count=1 -timeout=600s ./...` and
+  `.\build\test-race.ps1 -p=2 -count=1 -timeout=600s .\...` passed 59
+  packages each. Linux WSL `go test -race -count=1 -timeout=600s ./...`
+  passed 57. No race reports. All 50 named [Phase 1 cases](./distributed-guarantees.md#failure-mode-test-matrix)
+  also passed in a separate selection.
+- `go test -p=2 -count=1 -timeout=600s -covermode=atomic -coverprofile=<output> <packages>`
+  used the same 65 packages (58 tested) on both sides. Six
+  `internal/agent/execution` subprocess tests failed only when instrumented
+  on Windows, both before and after. This package alone was excluded
+  from the matched profiles, **not** the ordinary or race tests. Count
+  each profile block's statements once when its execution count is positive.
+- `go generate ./contracts ./internal/scheduler` left all 68 fixtures
+  byte-identical. `go test -count=1 ./contracts ./internal/scheduler`
+  passed. `node --test web/app_test.js` passed all 98 tests.
+- `golangci-lint` v2.15.0 initially identified four unchecked read-side
+  closes in authority test fixtures. They now use `closeutil.Discard`;
+  `run --timeout=5m` reported zero issues for Windows, Linux and Darwin.
+  LF-normalized `gofmt -l` passed for 711 Go files.

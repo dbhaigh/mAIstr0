@@ -25,9 +25,9 @@ func TestRouterRetriesInjectedFailureWithSimulatedEngineAndKeepsTelemetryPromptF
 	srv.nodeClient.dispatcher.Transport = routerRoundTripper(func(request *http.Request) (*http.Response, error) {
 		if calls.Add(1) == 1 {
 			return &http.Response{
-				StatusCode: http.StatusServiceUnavailable,
+				StatusCode: http.StatusNotFound,
 				Header:     make(http.Header),
-				Body:       io.NopCloser(strings.NewReader("injected temporary failure")),
+				Body:       io.NopCloser(strings.NewReader("model not found")),
 				Request:    request,
 			}, nil
 		}
@@ -143,7 +143,7 @@ func TestRouterTimeToFirstByteTimeoutIsSeparateFromTotalDeadline(t *testing.T) {
 	}
 }
 
-func TestRouterReturnsGatewayTimeoutWhenFinalAttemptMissesFirstByteDeadline(t *testing.T) {
+func TestRouterDoesNotReplayFirstByteTimeout(t *testing.T) {
 	srv := newTestServer(t)
 	reconfigureRouter(srv, func(settings *router.Settings) {
 		settings.TimeToFirstByteTimeout, settings.IdleStreamTimeout = 25*time.Millisecond, time.Second
@@ -173,8 +173,8 @@ func TestRouterReturnsGatewayTimeoutWhenFinalAttemptMissesFirstByteDeadline(t *t
 			timeouts++
 		}
 	}
-	if timeouts != routerMaxAttempts {
-		t.Fatalf("first-byte timeout attempts = %d, want %d", timeouts, routerMaxAttempts)
+	if timeouts != 1 {
+		t.Fatalf("first-byte timeout attempts = %d, want 1", timeouts)
 	}
 }
 

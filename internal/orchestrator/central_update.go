@@ -16,6 +16,7 @@ import (
 
 	"github.com/maistr0/maistr0/internal/closeutil"
 	"github.com/maistr0/maistr0/internal/cluster"
+	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/selfupdate"
 	"github.com/maistr0/maistr0/internal/version"
 )
@@ -44,9 +45,11 @@ func (s *Server) BroadcastCentralUpdate(ctx context.Context, request selfupdate.
 	if err := request.Validate(); err != nil {
 		return fmt.Errorf("validate central update announcement: %w", err)
 	}
-	if !s.Elected() {
+	current := s.WriteFence()
+	if !current() {
 		return errors.New("this instance is not the current orchestrator")
 	}
+	ctx = httpx.WithWriteFence(ctx, current)
 	if s.registry == nil {
 		return errors.New("node registry is unavailable")
 	}
@@ -102,7 +105,7 @@ done:
 }
 
 func (s *Server) sendCentralUpdate(ctx context.Context, node cluster.NodeStatus, body []byte) error {
-	if !s.Elected() {
+	if !s.canWrite() || httpx.CheckWriteFence(ctx) != nil {
 		return errors.New("orchestrator authority changed during central update broadcast")
 	}
 	parsed, err := url.Parse(node.Address)

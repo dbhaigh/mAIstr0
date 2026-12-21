@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/maistr0/maistr0/internal/config"
+	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/logging"
 	"github.com/maistr0/maistr0/internal/memory"
 	"github.com/maistr0/maistr0/internal/syncinterval"
@@ -59,21 +60,26 @@ func (s *syncerComponent) syncTaskHistory() {
 }
 
 func (s *syncerComponent) syncTaskHistoryWithContext(ctx context.Context) {
-	if ctx.Err() != nil || !s.shouldSync() {
+	current := s.shouldSync
+	if s.writeFence != nil {
+		current = s.writeFence()
+		ctx = httpx.WithWriteFence(ctx, current)
+	}
+	if ctx.Err() != nil || !current() {
 		return
 	}
 	if !s.syncing.CompareAndSwap(false, true) {
 		return
 	}
 	defer s.syncing.Store(false)
-	if ctx.Err() != nil || !s.shouldSync() {
+	if ctx.Err() != nil || !current() {
 		return
 	}
 
 	nodes := s.registry.Active()
 	remoteSnapshots := make(map[string]tasksync.Snapshot)
 	for _, node := range nodes {
-		if ctx.Err() != nil || !s.shouldSync() {
+		if ctx.Err() != nil || !current() {
 			return
 		}
 		if !node.Healthy || node.Address == "" {
@@ -98,6 +104,9 @@ func (s *syncerComponent) syncTaskHistoryWithContext(ctx context.Context) {
 		}
 		version := snapshot.Version
 		watermarks = snapshot.Watermarks
+		if ctx.Err() != nil || !current() {
+			return
+		}
 		if err := s.tasks.MergeFromReplicaFrom(tasks, "task:"+node.ID); err != nil {
 			logging.FileErrorf("orchestrator", "FILE_ONLY: orchestrator: task history sync event=import_failed %s error=%v",
 				syncLogFields(requestID, node.ID, time.Since(started), "import"), err)
@@ -115,7 +124,7 @@ func (s *syncerComponent) syncTaskHistoryWithContext(ctx context.Context) {
 	}
 
 	for _, node := range nodes {
-		if ctx.Err() != nil || !s.shouldSync() {
+		if ctx.Err() != nil || !current() {
 			return
 		}
 		if !node.Healthy || node.Address == "" {
@@ -128,7 +137,7 @@ func (s *syncerComponent) syncTaskHistoryWithContext(ctx context.Context) {
 			version = remote.Version
 			watermarks = remote.Watermarks
 		}
-		tasks := s.tasks.SnapshotForPeer(version, watermarks)
+		tasks, sent := s.tasks.SnapshotAndWatermarksForPeer(version, watermarks)
 		requestID := syncLogRequestID(nil)
 		started := time.Now()
 		err := postTaskHistoryPagesWithContext(
@@ -136,7 +145,7 @@ func (s *syncerComponent) syncTaskHistoryWithContext(ctx context.Context) {
 			s.client,
 			strings.TrimRight(node.Address, "/")+"/tasks/replica",
 			tasks,
-			taskmgr.SnapshotWatermarks(s.tasks.All()),
+			sent,
 			s.maxBytes,
 			version,
 		)
@@ -147,8 +156,8 @@ func (s *syncerComponent) syncTaskHistoryWithContext(ctx context.Context) {
 		}
 		logging.FileInfof("orchestrator", "FILE_ONLY: orchestrator: task history sync event=replicate_complete %s records=%d",
 			syncLogFields(requestID, node.ID, time.Since(started), "none"), len(tasks))
-		if s.memory != nil && fetched && memory.SupportsIncrementalSync(version) {
-			if err := s.memory.SetPeerWatermarks(node.ID, taskmgr.SnapshotWatermarks(s.tasks.All())); err != nil {
+		if s.memory != nil && fetched && memory.SupportsIncrementalSync(version) && ctx.Err() == nil && current() {
+			if err := s.memory.SetPeerWatermarks(node.ID, sent); err != nil {
 				logging.FileErrorf("orchestrator", "FILE_ONLY: orchestrator: task history sync event=watermark_persist_failed %s error=%v",
 					syncLogFields(requestID, node.ID, time.Since(started), "persistence"), err)
 			}

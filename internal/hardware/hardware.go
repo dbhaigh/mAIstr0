@@ -3,7 +3,9 @@
 package hardware
 
 import (
+	"bytes"
 	"context"
+	"encoding/csv"
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -96,21 +98,32 @@ func Detect() Info {
 	return info
 }
 
+// GPUUsage is one nvidia-smi reading. Utilization and FreeMemoryMB are the
+// busiest GPU's utilization and the largest per-GPU free memory, meaningful
+// only when Available. Devices carries each GPU's current memory with the
+// identity Detect reports, so callers can refresh per-device placement inputs.
+type GPUUsage struct {
+	Utilization  int
+	FreeMemoryMB uint64
+	Available    bool
+	Devices      []Device
+}
+
 // CurrentGPUUsage returns current NVIDIA GPU utilization and free memory when
 // nvidia-smi is available. Other GPU vendors remain unknown rather than being
 // reported as idle.
-func CurrentGPUUsage() (utilization int, freeMemoryMB uint64, available bool) {
+func CurrentGPUUsage() GPUUsage {
 	if _, err := exec.LookPath("nvidia-smi"); err != nil {
 		// Keep missing hardware or tooling distinct from an idle GPU.
-		return 0, 0, false
+		return GPUUsage{}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	out, err := newHardwareCommand(ctx, "nvidia-smi", "--query-gpu=utilization.gpu,memory.free", "--format=csv,noheader,nounits").Output()
+	out, err := newHardwareCommand(ctx, "nvidia-smi", "--query-gpu="+nvidiaDeviceQuery+",utilization.gpu", "--format=csv,noheader,nounits").Output()
 	if err != nil {
-		return 0, 0, false
+		return GPUUsage{}
 	}
-	return parseNVIDIAUsage(string(out))
+	return parseNVIDIAUsage(out)
 }
 
 // CurrentNPUUsage returns current NPU utilization when the operating system
@@ -120,9 +133,20 @@ func CurrentNPUUsage() (utilization int, available bool) {
 	return currentNPUUsage()
 }
 
+// SystemUsage is one reading of host CPU and memory pressure. Each value is
+// meaningful only when its matching availability flag is set.
+type SystemUsage struct {
+	CPUUtilization    int
+	CPUAvailable      bool
+	MemoryUtilization int
+	MemoryAvailable   bool
+	// AvailableMemoryMB is host RAM the OS can allocate without swapping.
+	AvailableMemoryMB uint64
+}
+
 // CurrentSystemUsage returns host CPU and memory utilization where the
 // operating system exposes reliable counters.
-func CurrentSystemUsage() (cpuUtilization int, cpuAvailable bool, memoryUtilization int, memoryAvailable bool) {
+func CurrentSystemUsage() SystemUsage {
 	return currentSystemUsage()
 }
 
@@ -133,32 +157,42 @@ func percentUsed(total, available uint64) (int, bool) {
 	return int((total - available) * 100 / total), true
 }
 
-func parseNVIDIAUsage(output string) (int, uint64, bool) {
-	maxUtilization := 0
-	maxFreeMemory := uint64(0)
-	found := false
-	for _, line := range strings.Split(strings.TrimSpace(output), "\n") {
-		fields := strings.Split(line, ",")
-		if len(fields) != 2 {
+// parseNVIDIAUsage reads nvidiaDeviceQuery rows followed by utilization.gpu.
+// A row with known free memory refreshes its device; only rows that also
+// report utilization contribute to the aggregate.
+func parseNVIDIAUsage(output []byte) GPUUsage {
+	var usage GPUUsage
+	reader := csv.NewReader(bytes.NewReader(output))
+	for {
+		fields, err := reader.Read()
+		if err != nil {
+			break
+		}
+		if len(fields) < 5 {
 			continue
 		}
-		util, err := strconv.Atoi(strings.TrimSpace(fields[0]))
-		if err != nil || util < 0 || util > 100 {
+		device, ok := nvidiaDevice(fields)
+		if !ok {
 			continue
 		}
-		free, err := strconv.ParseUint(strings.TrimSpace(fields[1]), 10, 64)
+		free, err := strconv.ParseUint(strings.TrimSpace(fields[3]), 10, 64)
 		if err != nil {
 			continue
 		}
-		if !found || util > maxUtilization {
-			maxUtilization = util
+		usage.Devices = append(usage.Devices, device)
+		util, err := strconv.Atoi(strings.TrimSpace(fields[4]))
+		if err != nil || util < 0 || util > 100 {
+			continue
 		}
-		if !found || free > maxFreeMemory {
-			maxFreeMemory = free
+		if !usage.Available || util > usage.Utilization {
+			usage.Utilization = util
 		}
-		found = true
+		if !usage.Available || free > usage.FreeMemoryMB {
+			usage.FreeMemoryMB = free
+		}
+		usage.Available = true
 	}
-	return maxUtilization, maxFreeMemory, found
+	return usage
 }
 
 func parseNPUUsage(output string) (int, bool) {

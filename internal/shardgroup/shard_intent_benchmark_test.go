@@ -5,10 +5,26 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/maistr0/maistr0/internal/scheduler"
 )
+
+// arrivalContext reports a caller's first Done call. demand makes that call
+// only after registering its attempt (leader) or finding the attempt in
+// flight (follower), so an attempt that waits for every arrival cannot finish
+// before a slow caller joins it.
+type arrivalContext struct {
+	context.Context
+	arrived atomic.Bool
+	arrive  func()
+}
+
+func (c *arrivalContext) Done() <-chan struct{} {
+	if c.arrived.CompareAndSwap(false, true) {
+		c.arrive()
+	}
+	return c.Context.Done()
+}
 
 func BenchmarkShardReconcilerIntentDeduplication(b *testing.B) {
 	const callers = 8
@@ -18,10 +34,20 @@ func BenchmarkShardReconcilerIntentDeduplication(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	var provisions atomic.Int64
+	var provisions, remaining atomic.Int64
+	var allArrived chan struct{}
+	arrive := func() {
+		if remaining.Add(-1) == 0 {
+			close(allArrived)
+		}
+	}
+	contexts := make([]arrivalContext, callers)
+	for i := range contexts {
+		contexts[i] = arrivalContext{Context: context.Background(), arrive: arrive}
+	}
 	provisioner.requirement = func(context.Context, scheduler.Subtask) (ShardGroup, error) {
 		provisions.Add(1)
-		time.Sleep(time.Millisecond)
+		<-allArrived
 		return ShardGroup{}, nil
 	}
 	subtask := scheduler.Subtask{TaskType: "general", RequiredCapabilities: []string{"gpu"}}
@@ -31,14 +57,18 @@ func BenchmarkShardReconcilerIntentDeduplication(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		before := provisions.Load()
+		remaining.Store(callers)
+		allArrived = make(chan struct{})
 		start := make(chan struct{})
 		var wait sync.WaitGroup
 		wait.Add(callers)
-		for range callers {
+		for i := range callers {
+			ctx := &contexts[i]
+			ctx.arrived.Store(false)
 			go func() {
 				defer wait.Done()
 				<-start
-				errs <- reconciler.EnsureRequirement(context.Background(), subtask)
+				errs <- reconciler.EnsureRequirement(ctx, subtask)
 			}()
 		}
 		close(start)

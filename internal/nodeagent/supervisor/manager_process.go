@@ -100,10 +100,11 @@ func (m *Manager) launch(engine *managedEngine, controlGeneration uint64, state 
 		_ = writer.Close()
 		return 0, nil, ErrClosed
 	}
+	runGeneration := engine.runGeneration + 1
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
-		m.logProcessOutput(reader, engine.config.ID)
+		m.logProcessOutput(reader, engine, runGeneration)
 	}()
 	tree, err := startProcessTree(cmd)
 	if err != nil {
@@ -118,8 +119,8 @@ func (m *Manager) launch(engine *managedEngine, controlGeneration uint64, state 
 		return 0, nil, ErrStart
 	}
 	_ = writer.Close()
-	engine.runGeneration++
-	runGeneration := engine.runGeneration
+	engine.runGeneration = runGeneration
+	engine.rpcHandshakeFailed = false
 	done := make(chan struct{})
 	engine.command = cmd
 	engine.tree = tree

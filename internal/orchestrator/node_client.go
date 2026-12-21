@@ -20,6 +20,7 @@ import (
 )
 
 type nodeClient struct {
+	canWrite   func() bool
 	shards     *ShardManager
 	client     *http.Client
 	dispatcher *http.Client
@@ -34,8 +35,6 @@ type nodeClientAPI interface {
 	discoveredNodeStatus(string) (cluster.NodeStatus, error)
 	discoveredNodeStatusContext(context.Context, string) (cluster.NodeStatus, error)
 	streamNodeGenerate(http.ResponseWriter, *http.Request, string, string, generateAPIRequest, string)
-	callNodeGenerate(string, string, string) (string, error)
-	callNodeGenerateWithOptions(string, string, string, float64, int) (string, error)
 	callNodeGenerateWithOptionsContext(context.Context, string, string, string, float64, int) (string, error)
 	callNodeGenerateWithOptionsContextAndIdempotency(context.Context, string, string, string, float64, int, string) (string, error)
 	// Do sends a request using the node client's standard HTTP transport.
@@ -64,13 +63,13 @@ type nodeClientAPI interface {
 	Get(string) (*http.Response, error)
 	// PostDispatch sends a POST request using the dispatcher transport.
 	//
-	// Parameters: url (string) is the complete request URL; contentType (string)
+	// Parameters: ctx carries cancellation and admission; url (string) is the complete request URL; contentType (string)
 	// is the request media type; body (io.Reader) supplies the request body.
 	// Returns: the HTTP response, or a transport error.
 	//
 	// References: [request paths](../../docs/architecture.md#request-paths),
 	// [node_client_test.go](node_client_test.go).
-	PostDispatch(string, string, io.Reader) (*http.Response, error)
+	PostDispatch(context.Context, string, string, io.Reader) (*http.Response, error)
 }
 
 func newNodeClient(client, dispatcher, status *http.Client) *nodeClient {
@@ -89,7 +88,8 @@ func newNodeClientWithSyncTimeout(client, dispatcher, status *http.Client, timeo
 }
 
 type requestIDTransport struct {
-	next http.RoundTripper
+	next     http.RoundTripper
+	canWrite func() bool
 }
 
 // RoundTrip adds request-ID headers before delegating to the wrapped transport.
@@ -101,6 +101,12 @@ type requestIDTransport struct {
 // References: [request paths](../../docs/architecture.md#request-paths),
 // [node_client_test.go](node_client_test.go).
 func (t *requestIDTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if stateChangingRequest(request) && ((t.canWrite != nil && !t.canWrite()) || httpx.CheckWriteFence(request.Context()) != nil) {
+		if request.Body != nil {
+			_ = request.Body.Close()
+		}
+		return nil, httpx.ErrAuthorityChanged
+	}
 	var err error
 	request, err = withRequestIDHeaders(request)
 	if err != nil {
@@ -204,18 +210,24 @@ func (c *nodeClient) Get(url string) (*http.Response, error) {
 
 // PostDispatch sends a POST request using the dispatcher transport.
 //
-// Parameters: url (string) is the complete request URL; contentType (string)
+// Parameters: ctx carries cancellation and admission; url (string) is the complete request URL; contentType (string)
 // is the request media type; body (io.Reader) supplies the request body.
 // Returns: the HTTP response, or a transport error.
 //
 // References: [request paths](../../docs/architecture.md#request-paths),
 // [node_client_test.go](node_client_test.go).
-func (c *nodeClient) PostDispatch(url, contentType string, body io.Reader) (*http.Response, error) {
-	return c.dispatcher.Post(url, contentType, body)
+func (c *nodeClient) PostDispatch(ctx context.Context, url, contentType string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, body)
+	if err != nil {
+		return nil, fmt.Errorf("prepare dispatch: %w", err)
+	}
+	req.Header.Set("Content-Type", contentType)
+	req.GetBody = nil
+	return c.DoDispatch(req)
 }
 
 func (c *nodeClient) setTransport(newTransport func() *http.Transport) {
-	transport := &requestIDTransport{next: newTransport()}
+	transport := &requestIDTransport{next: newTransport(), canWrite: c.canWrite}
 	c.client.Transport = transport
 	c.dispatcher.Transport = transport
 	c.status.Transport = transport
@@ -373,14 +385,6 @@ func (c *nodeClient) streamNodeGenerate(w http.ResponseWriter, r *http.Request, 
 	}
 }
 
-func (c *nodeClient) callNodeGenerate(nodeAddr, model, prompt string) (string, error) {
-	return c.callNodeGenerateWithOptions(nodeAddr, model, prompt, 0, 0)
-}
-
-func (c *nodeClient) callNodeGenerateWithOptions(nodeAddr, model, prompt string, temperature float64, maxTokens int) (string, error) {
-	return c.callNodeGenerateWithOptionsContext(context.Background(), nodeAddr, model, prompt, temperature, maxTokens)
-}
-
 func (c *nodeClient) callNodeGenerateWithOptionsContext(ctx context.Context, nodeAddr, model, prompt string, temperature float64, maxTokens int) (string, error) {
 	return c.callNodeGenerateWithOptionsContextAndIdempotency(ctx, nodeAddr, model, prompt, temperature, maxTokens, "")
 }
@@ -413,86 +417,59 @@ func (c *nodeClient) callNodeGenerateWithOptionsContextAndIdempotency(
 	if idempotencyKey != "" {
 		genReq.Header.Set(inferroute.HeaderIdempotencyKey, idempotencyKey)
 	}
+	genReq.GetBody = nil
 	resp, err := c.dispatcher.Do(genReq)
-	if idempotencyKey != "" {
-		if err != nil {
-			if resp != nil {
-				_ = resp.Body.Close()
-			}
-			return "", fmt.Errorf("node generate request failed: %w", err)
-		}
-		if resp == nil {
-			return "", errors.New("node generate request returned no response")
-		}
-		defer closeutil.Discard(resp.Body)
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 4*1024))
-			if readErr != nil {
-				return "", fmt.Errorf("read node error response failed: %w", readErr)
-			}
-			return "", &nodeResponseError{
-				statusCode: resp.StatusCode, status: resp.Status, body: strings.TrimSpace(string(errBody)),
-			}
-		}
-		var result struct {
-			Output string `json:"output"`
-			Error  string `json:"error,omitempty"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-			return "", fmt.Errorf("invalid response from node: %w", err)
-		}
-		if result.Error != "" {
-			return "", errors.New(result.Error)
-		}
-		return result.Output, nil
+	if err != nil {
+		return "", fmt.Errorf("node generate request failed: %w", err)
 	}
-	if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		defer closeutil.Discard(resp.Body)
-		var res struct {
-			Output string `json:"output"`
-			Error  string `json:"error,omitempty"`
-		}
-		if decodeErr := json.NewDecoder(resp.Body).Decode(&res); decodeErr == nil {
-			if res.Error != "" {
-				return "", errors.New(res.Error)
-			}
-			return res.Output, nil
-		}
+		return inferroute.DecodeOutput(resp.Body)
 	}
-	if resp != nil {
-		_ = resp.Body.Close()
+	errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 4*1024+1))
+	_ = resp.Body.Close()
+	if readErr != nil {
+		return "", fmt.Errorf("read node error response failed: %w", readErr)
+	}
+	if len(errBody) > 4*1024 {
+		return "", fmt.Errorf("node generate returned %s with an oversized error response", resp.Status)
+	}
+	// Legacy workers without /generate can still serve /execute. A failed
+	// inference or an unreadable response does not establish route absence.
+	if idempotencyKey != "" || resp.StatusCode != http.StatusNotFound || strings.TrimSpace(string(errBody)) != "404 page not found" {
+		return "", &nodeResponseError{statusCode: resp.StatusCode, status: resp.Status, body: strings.TrimSpace(string(errBody))}
 	}
 
-	execPayload, _ := json.Marshal(map[string]string{
+	execPayload, err := json.Marshal(map[string]string{
 		"subtask_id": "direct-gen",
 		"model":      model,
 		"prompt":     prompt,
 	})
+	if err != nil {
+		return "", fmt.Errorf("encode legacy generation request: %w", err)
+	}
 	execReq, err := http.NewRequestWithContext(ctx, http.MethodPost, nodeAddr+"/execute", bytes.NewReader(execPayload))
 	if err != nil {
 		return "", err
 	}
 	execReq.Header.Set("Content-Type", "application/json")
+	execReq.GetBody = nil
 	resp, err = c.dispatcher.Do(execReq)
 	if err != nil {
 		return "", err
 	}
 	defer closeutil.Discard(resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		return "", fmt.Errorf("node returned %s: %s", resp.Status, string(errBody))
+		body, err := io.ReadAll(io.LimitReader(resp.Body, 2049))
+		if err != nil {
+			return "", fmt.Errorf("read legacy generation error: %w", err)
+		}
+		if len(body) > 2048 {
+			return "", fmt.Errorf("legacy generation returned %s with an oversized error response", resp.Status)
+		}
+		return "", &nodeResponseError{statusCode: resp.StatusCode, status: resp.Status, body: strings.TrimSpace(string(body))}
 	}
-	var out struct {
-		Output string `json:"output"`
-		Error  string `json:"error,omitempty"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", err
-	}
-	if out.Error != "" {
-		return "", errors.New(out.Error)
-	}
-	return out.Output, nil
+	return inferroute.DecodeOutput(resp.Body)
 }
 
 type nodeResponseError struct {

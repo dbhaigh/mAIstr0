@@ -22,11 +22,9 @@ worker 5xx responses, worker-reported execution errors, malformed success
 responses, and failures committing a received result are not replayed.
 Retry delays for eligible retries are deterministic exponential backoff: 100,
 200, 400, then 800 ms, capped at 800 ms. There is no jitter or `Retry-After`
-handling. Router/inference retries and shard-group inference retry behavior
-remain separate and unchanged. In particular, a shard-group generation that
-the shard manager cancels because its group stayed degraded for 60 seconds is
-a retryable `shard_execution_failure`, not an unknown outcome; only
-cancellation of the task itself or of its dispatch deadline is ambiguous.
+handling. After sending a shard generation request, a broken stream or
+cancellation (including the degraded-group grace timeout) leaves the outcome
+unknown. A pre-dispatch placement failure is different from a lost reply.
 Unhealthy-node checks and capacity reservation can cause reassignment before a
 worker request is sent; those preflight moves are not worker attempts and do
 not create dispatch-attempt rows, but still consume a dispatch-loop iteration.
@@ -51,8 +49,16 @@ are ambiguous and stop the dispatch. Only a 404 whose response body identifies
 a missing model is considered a known pre-execution rejection eligible for a
 cross-node retry. Output-contract validation can still request the subtask's
 configured bounded correction from the same assignment after a result has been
-received; each request has its own attempt record and ID. This policy does not
-change router or shard-group inference retries.
+received; each request has its own attempt record and ID. A permanent HTTP
+error is not an invalid output and does not trigger a corrective request.
+
+The transparent router also stops on transport errors, 408, 429, 5xx and
+first-byte or mid-stream errors. No bytes received does not mean no work was
+done. It can choose another placement before dispatch or after a recognized
+missing-model 404. Direct generation falls back to `/execute` only for an
+unkeyed literal legacy `404 page not found` response. A failed chat is not
+reissued as generation. Planning can correct an invalid **received** plan,
+but does not switch models on an ambiguous transport failure.
 
 Before each `/execute` request, task history persists a running attempt with a
 stable request ID (`task_id:subtask_id`) and a distinct, one-based attempt ID
@@ -83,9 +89,40 @@ within one task manager. This prevents a local duplicate dispatch from
 launching a concurrent worker request. It does not deduplicate separate task
 submissions: task IDs and admission state are local to each manager. Two
 coordinators during a partition can both execute a copy, and a delayed worker
-may continue after request cancellation. Stable IDs are correlation data, not
-deduplication tokens. There is no cluster-wide fencing or exactly-once
-guarantee.
+may continue after request cancellation. There is no cluster-wide fencing or
+exactly-once guarantee.
+
+## Execution ownership and duplicate attempts
+
+1. **Accepted:** the task manager saves the task before dispatch admission.
+   Acceptance is not proof that the worker ran. Queue rejection is recorded.
+2. **Attempt recorded:** the manager saves a running attempt before sending.
+   This is an intent, not positive acknowledgement of engine start.
+3. **Started:** the worker owns the capacity slot and calls the engine after
+   rechecking admission. Concurrent duplicates wait without taking a slot.
+4. **Completed:** the engine returns to the worker. This may be invisible to
+   the coordinator if the connection or worker fails.
+5. **Persisted:** the manager validates the result and commits it with the
+   successful attempt. A volatile manager cannot promise restart durability.
+6. **Delivered:** receiving the response or reading task history is a separate
+   client event. There is no durable acknowledgement of client receipt.
+
+These are observation points, not new task status fields. `POST /execute`
+uses `X-Maistr0-Attempt-ID` scoped to the caller's certificate (or the local
+loopback scope) and fingerprints the decoded execution payload. Request IDs
+are correlation only. The worker coalesces identical in-flight calls and
+replays a retained success. Different payloads under the same identity
+return 409. A different attempt number is new work. A cancelled waiter does
+not cancel the owner. Failure after engine start, panic or an output too
+large to retain leaves a bounded unknown-outcome entry; a duplicate receives
+409, not a new execution. The original caller still receives its own result
+or failure when possible. Pre-execution refusals do not consume a retained
+attempt. The shared limits below apply, including 503 on in-flight saturation.
+
+Headerless calls and older workers do not deduplicate workflow attempts.
+Restart, expiry, eviction, certificate replacement or a different worker
+can permit new execution. This mechanism is not a reason to replay a lost
+response, and it does not cover arbitrary proxy or shard requests.
 
 ## Optional generate idempotency key
 
@@ -106,4 +143,5 @@ reach the same cache. A cluster-routed retry may select another worker, and a
 worker restart or cache eviction forgets prior results. The key therefore
 reduces duplicate work in the same worker process but does not provide
 exactly-once execution. Requests without the header keep their existing
-behavior; this facility does not cover workflow `/execute` dispatch.
+behavior. Workflow attempts use a separate key namespace within the same
+bounded worker cache, not the standard generate header.

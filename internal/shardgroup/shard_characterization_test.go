@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/maistr0/maistr0/internal/hardware"
+	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/nodeagent/supervisor"
 	"github.com/maistr0/maistr0/internal/shard"
 	"github.com/maistr0/maistr0/internal/workpool"
@@ -277,6 +278,104 @@ func TestShardCreateUnavailableMemberFailsBeforeStartingEngines(t *testing.T) {
 				t.Fatalf("reservation attempts = %d, want %d", reserves, test.wantReserves)
 			}
 		})
+	}
+}
+
+func TestShardDeploymentHandoffDuringHeadStart(t *testing.T) {
+	engines := newShardCharBlockingEngines("llama-head")
+	capacity := &testShardCapacity{}
+	store := &testShardStore{groups: make(map[string][]byte)}
+	manager, err := NewShardManager(store, newTestShardRegistry(), engines, capacity, testShardPlanner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retired := make(chan struct{})
+	ctx := httpx.WithWriteFence(t.Context(), func() bool {
+		select {
+		case <-retired:
+			return false
+		default:
+			return true
+		}
+	})
+	done := make(chan error, 1)
+	go func() {
+		_, err := manager.Create(ctx, testShardRequest())
+		done <- err
+	}()
+	select {
+	case <-engines.entered:
+	case err := <-done:
+		t.Fatalf("did not start head: %v", err)
+	}
+	close(retired)
+	close(engines.release)
+	if err := <-done; !errors.Is(err, httpx.ErrAuthorityChanged) {
+		t.Fatalf("accepted a stale ready response: %v", err)
+	}
+	if capacity.reservations != capacity.releases || manager.List()[0].State == ShardGroupReady {
+		t.Fatal("old deployment retained capacity or published readiness")
+	}
+	for _, event := range engines.events {
+		if strings.HasPrefix(event, "stop:") {
+			t.Fatal("retired coordinator stopped a member after handoff")
+		}
+	}
+}
+
+type brokenRecoveryStore struct{ *testShardStore }
+
+func (brokenRecoveryStore) SaveShardGroup(string, []byte) error {
+	return errors.New("test persistence failure")
+}
+
+func TestShardRecoveryFailedSaveDoesNotPublishReadiness(t *testing.T) {
+	manager, registry, engines, _, store := newTestShardManager(t, "")
+	group, err := manager.Create(t.Context(), testShardRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	capacity := &testShardCapacity{}
+	recovered, err := NewShardManager(brokenRecoveryStore{store}, registry, engines, capacity, testShardPlanner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recovered.Recover(t.Context()); err == nil || capacity.releases != 1 {
+		t.Fatalf("recovery: err=%v releases=%d", err, capacity.releases)
+	}
+	if release, err := recovered.AcquireRequest(t.Context(), group.ID); err == nil {
+		release()
+		t.Fatal("admitted a request after losing the recovered reservation")
+	}
+}
+
+func TestShardRecoveryLosingAuthorityDoesNotRestoreCapacity(t *testing.T) {
+	manager, registry, engines, _, store := newTestShardManager(t, "")
+	group, err := manager.Create(t.Context(), testShardRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	capacity := &testShardCapacity{}
+	recovered, err := NewShardManager(store, registry, engines, capacity, testShardPlanner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := true
+	registry.onGet = func(string) { current = false }
+	err = recovered.Recover(httpx.WithWriteFence(t.Context(), func() bool { return current }))
+	after, _ := recovered.Get(group.ID)
+	if !errors.Is(err, httpx.ErrAuthorityChanged) || after.State != ShardGroupDegraded || capacity.reservations != capacity.releases {
+		t.Fatalf("lost authority during verification: err=%v state=%s reservations=%d releases=%d", err, after.State, capacity.reservations, capacity.releases)
+	}
+	registry.onGet = nil
+	if err := recovered.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := recovered.Recover(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := recovered.Get(group.ID); after.State != ShardGroupReady || capacity.reservations != capacity.releases+1 {
+		t.Fatal("fresh recovery did not restore exactly one reservation")
 	}
 }
 

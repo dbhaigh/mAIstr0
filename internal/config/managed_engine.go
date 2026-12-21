@@ -248,7 +248,7 @@ func validateManagedEngineOptions(configured ManagedEngineConfig, field string) 
 		if bindAddress == "" {
 			bindAddress = "127.0.0.1"
 		}
-		if !managedAddressIsLoopback(bindAddress) {
+		if !ManagedAddressIsLoopback(bindAddress) {
 			return fmt.Errorf("%s.options.ggml_rpc_server.bind_address must be loopback; use the authenticated RPC relay for remote access", field)
 		}
 	case ManagedEngineVLLM:
@@ -303,7 +303,8 @@ func validManagedHost(host string) bool {
 	return true
 }
 
-func managedAddressIsLoopback(address string) bool {
+// ManagedAddressIsLoopback checks managed engine bind and relay hosts without DNS.
+func ManagedAddressIsLoopback(address string) bool {
 	if strings.EqualFold(address, "localhost") {
 		return true
 	}

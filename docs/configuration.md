@@ -601,8 +601,13 @@ accelerator memory before creating a group.
 The node probes the installed `llama-server --list-devices` for measured total
 and free GPU/NPU memory after installation and during telemetry refresh.
 Invalid readings are rejected and failed probes clear their previous free-memory
-readings. Host RAM is never substituted for unknown device memory. Devices need
-free memory above the 2 GiB reserve plus their assigned weights and KV cache.
+readings. Host RAM is never substituted for unknown device memory. An
+integrated GPU's runtime reading is capped at the host's currently available
+RAM, because the GPU allocates from it. NVIDIA nodes also refresh each GPU's
+free memory from `nvidia-smi` with the other usage telemetry. A failed query
+clears those readings, and runtime readings take precedence for the same GPU.
+Devices need free memory above the 2 GiB reserve plus their assigned weights
+and KV cache. See the [managed shard-group device table](./engines.md#managed-shard-group-devices).
 
 `POST /api/nodes/{id}/engines/managed/install-worker` accepts
 `{"source":"official"}` or `{"source":"xdna"}`. It proxies to the node-local
@@ -749,8 +754,11 @@ before enabling this on machines you do not fully trust.
 On a shard-group card, select **Edit members**, check healthy nodes to add or
 uncheck workers to remove, then choose **Apply and reload**. Missing RPC
 runtimes install automatically. The current model head remains selected.
-mAIstr0 drains current inference, unloads the group, recomputes comfortable
-memory placement, then reloads workers and head using the **same group ID and
+Reapplying identical saved pins in the same order does not reload a ready
+group if the reservation, member and model checks still pass. Use **Restart**
+to force a rebuild. For a change, mAIstr0 drains current inference, unloads
+the group, recomputes placement with the safety margin, then reloads
+workers and head using the **same group ID and
 model**. There is a brief inference outage, not live migration; insufficient
 remaining memory or runtime failures remain visible on the group. Correct the
 selection and retry, or use **Start** after fixing the reported cause.

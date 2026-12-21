@@ -293,16 +293,23 @@ generator is a wire-format reference, not a database migration. See
   to all subtasks in the request. Completion-time score factors are heuristic
   estimates based on model size, queue depth, and historical throughput; they
   are explanatory values, not latency guarantees.
-- Orchestrator configuration may opt into speculative hedging with
-  `speculative_hedging_enabled`; it is disabled by default.
-  `max_concurrent_hedges` defaults to one and is capped at four and by
-  `max_concurrent_dispatches`. When enabled, a second eligible node may receive
-  a task after a model/task-type p95 delay with enough history; cancellation of
-  the losing request does not change the persisted task result.
+- Do not hedge side-effecting workflow dispatch. Use POST for `/execute` and
+  `/models/pull`, as documented; non-POST requests cannot invoke those
+  handlers. Existing clients need no new fields. Preserve the optional
+  `X-Maistr0-Attempt-ID` on `/execute`. A supporting worker deduplicates the
+  same caller, attempt and payload while retained. A conflict or a retained
+  unknown outcome returns 409; all slots in flight returns 503. Older
+  workers can ignore the header. Neither a lost reply nor an absent response
+  body proves non-execution. See [execution ownership](../docs/dispatcher-retries.md#execution-ownership-and-duplicate-attempts).
+- Treat the optional orchestrator ID/epoch pair as an opaque view. It can
+  change within one process. Refresh on a stale-view 409; do not use this
+  as evidence of another operation's outcome. No storage migration is needed.
 - `/router/{path...}` is a separate transparent inference surface; it accepts
   only the provider paths listed in the OpenAPI document and does not invoke
   workflow planning. Router events contain request/attempt metadata only, not
-  prompts or response bodies. Retries stop once response content is committed.
+  prompts or response bodies. Retry placement failures before dispatch or a
+  recognized missing-model refusal, not ambiguous statuses or transport
+  failures, even before the first byte.
 - Node agents serve read-only `GET /api/cluster/health` and `GET /api/shards`
   by proxying them, unchanged, to the joined orchestrator; they return `503`
   before a node has joined. Node `GET /api/tasks` forwards its query string, so

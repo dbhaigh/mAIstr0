@@ -51,7 +51,7 @@ func (a *Agent) run(ctx context.Context) error {
 	mux.Handle("GET /api/pairing/invitation", peeridentity.LoopbackOnly(http.HandlerFunc(a.handlePairingInvitationStatus)))
 	mux.Handle("POST /api/pairing/invitation/accept", peeridentity.LoopbackOnly(http.HandlerFunc(a.handlePairingInvitationAccept)))
 	mux.Handle("POST /api/pairing/invitation/reject", peeridentity.LoopbackOnly(http.HandlerFunc(a.handlePairingInvitationReject)))
-	mux.HandleFunc("/execute", a.handleExecute)
+	mux.HandleFunc("POST /execute", a.handleExecute)
 	mux.HandleFunc("POST /stage/load", a.handleStageLoad)
 	mux.HandleFunc("POST /stage/forward", a.handleStageForward)
 	mux.HandleFunc("POST /stage/unload", a.handleStageUnload)
@@ -80,7 +80,7 @@ func (a *Agent) run(ctx context.Context) error {
 	})
 	mux.HandleFunc("/models/all", a.handleModelsAllGet)
 	mux.HandleFunc("POST /models/refresh", a.handleModelsRefresh)
-	mux.HandleFunc("/models/pull", a.handleModelPull)
+	mux.HandleFunc("POST /models/pull", a.handleModelPull)
 	mux.HandleFunc("/engine", a.handleEngineInfo)
 	mux.HandleFunc("/properties", a.handleProperties)
 	mux.HandleFunc("GET /peers", a.handlePeersGet)
@@ -130,7 +130,7 @@ func (a *Agent) run(ctx context.Context) error {
 	mux.HandleFunc("POST /api/nodes/{id}/models/pull", a.handleAPINodeControl)
 	mux.HandleFunc("GET /api/discovery", a.handleAPIDiscovery)
 	mux.HandleFunc("GET /api/runtime-settings", a.handleRuntimeSettings)
-	mux.Handle("PATCH /api/runtime-settings", a.runtimeSettingsMutation(http.HandlerFunc(a.handleRuntimeSettings)))
+	mux.Handle("PATCH /api/runtime-settings", a.requireOrchestratorForTLS(http.HandlerFunc(a.handleRuntimeSettings)))
 	registerLifecycleRoutes(mux, a)
 	mux.HandleFunc("GET /api/cluster/health", a.handleAPIOrchestratorRead)
 	mux.HandleFunc("GET /api/security/status", a.handleAPISecurityStatus)
@@ -220,16 +220,18 @@ func (a *Agent) run(ctx context.Context) error {
 		})
 	}
 	a.orchestratorLink.background.Go(a.telemetryComponent.hardwareUsageLoopContext)
-	a.orchestratorLink.background.Go(a.orchestratorLink.resolveOrchestratorAndRegister)
 	a.orchestratorLink.background.Go(a.engineComponent.modelRefreshLoopContext)
 	a.orchestratorLink.background.Go(a.vllmModelReport.refreshLoopContext)
-	a.orchestratorLink.background.Go(a.orchestratorLink.peerPollLoop)
-	a.orchestratorLink.background.Go(a.orchestratorLink.sseSubscribeLoop)
-	a.orchestratorLink.background.Go(a.orchestratorLink.syncer.taskHistorySyncLoop)
-	a.orchestratorLink.background.Go(a.orchestratorLink.syncer.syncPeerMemoryLoop)
 	a.orchestratorLink.background.Go(a.orchestratorLink.broadcastLoop)
-	a.orchestratorLink.background.Go(a.syncMemoryToOrchestratorContext)
-	a.orchestratorLink.background.Go(a.orchestratorLink.heartbeat.Run)
+	if !cfg.QuorumEnabled {
+		a.orchestratorLink.background.Go(a.orchestratorLink.resolveOrchestratorAndRegister)
+		a.orchestratorLink.background.Go(a.orchestratorLink.peerPollLoop)
+		a.orchestratorLink.background.Go(a.orchestratorLink.sseSubscribeLoop)
+		a.orchestratorLink.background.Go(a.orchestratorLink.syncer.taskHistorySyncLoop)
+		a.orchestratorLink.background.Go(a.orchestratorLink.syncer.syncPeerMemoryLoop)
+		a.orchestratorLink.background.Go(a.syncMemoryToOrchestratorContext)
+		a.orchestratorLink.background.Go(a.orchestratorLink.heartbeat.Run)
+	}
 
 	cfg = a.configSnapshot()
 	logging.Infof("nodeagent", "node agent %q listening on %s (advertised as %s)", cfg.NodeID, cfg.ListenAddr, cfg.AdvertiseAddr)
@@ -291,14 +293,6 @@ func (a *Agent) currentElectedOrchestratorID() string {
 }
 
 func (a *Agent) currentCoordinatorWriteFence(next http.Handler) http.Handler {
-	return currentCoordinatorWriteFence(
-		next,
-		a.identityComponent.IsTrustedOrchestratorID,
-		a.currentElectedOrchestratorID,
-	)
-}
-
-func currentCoordinatorWriteFence(next http.Handler, isOrchestrator func(string) bool, electedID func() string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
@@ -310,11 +304,18 @@ func currentCoordinatorWriteFence(next http.Handler, isOrchestrator func(string)
 			next.ServeHTTP(w, r)
 			return
 		}
-		peerID := r.TLS.PeerCertificates[0].Subject.CommonName
-		if isOrchestrator(peerID) && electedID() != peerID {
+		cert := r.TLS.PeerCertificates[0]
+		peerID := cert.Subject.CommonName
+		view := a.orchestratorLink.selection()
+		coordinator := a.identityComponent.IsTrustedOrchestratorID(peerID)
+		current := func() bool {
+			return a.identity.IsTrustedCertificate(cert) && (!coordinator ||
+				(view == a.orchestratorLink.selection() && a.currentElectedOrchestratorID() == peerID))
+		}
+		if !current() {
 			http.Error(w, "state-changing request requires the current elected orchestrator", http.StatusForbidden)
 			return
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, httpx.FenceRequest(r, current))
 	})
 }

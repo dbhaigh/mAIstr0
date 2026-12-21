@@ -43,6 +43,11 @@ func (m *Manager) ReplaceFromSyncFrom(tasks []*Task, sourceOrigin string) error 
 	return m.syncTasks(tasks, true, false, sourceOrigin)
 }
 
+// syncPersistBatch bounds how many accepted tasks are prepared under the
+// manager lock and then saved together. A store that saves them in one
+// transaction pays for one durable commit per batch instead of one per task.
+const syncPersistBatch = 256
+
 func (m *Manager) syncTasks(tasks []*Task, replace, mergeReplicas bool, sourceOrigin string) error {
 	if sourceOrigin == "" {
 		sourceOrigin = "task:legacy"
@@ -54,16 +59,23 @@ func (m *Manager) syncTasks(tasks []*Task, replace, mergeReplicas bool, sourceOr
 
 	var replicaAccepted []bool
 	if mergeReplicas {
-		current := make([]*Task, 0, len(m.tasks))
-		for _, task := range m.tasks {
-			current = append(current, task)
-		}
-		_, replicaAccepted = mergeReplicaTaskSlices(current, tasks)
+		replicaAccepted, _ = replicaMergeDecisions(m.tasks, tasks)
 	}
 
+	// pending holds accepted tasks that are not installed yet, so a later
+	// duplicate in the same batch is compared with the state it would replace.
+	pending := make(map[string]*Task)
+	batch := make([]*Task, 0, min(len(tasks), syncPersistBatch))
+	// A replica that encodes like the current task is skipped. The encoders
+	// reuse their buffers across tasks instead of allocating two encodings
+	// per comparison.
+	var currentJSON, incomingJSON bytes.Buffer
+	currentEncoder, incomingEncoder := json.NewEncoder(&currentJSON), json.NewEncoder(&incomingJSON)
+	var inputErr error
 	for index, incoming := range tasks {
 		if incoming == nil || incoming.ID == "" {
-			return fmt.Errorf("taskmgr: synchronized task has no id")
+			inputErr = fmt.Errorf("taskmgr: synchronized task has no id")
+			break
 		}
 		if incoming.Origin == "" || incoming.Sequence == 0 {
 			incoming.Origin = sourceOrigin
@@ -71,26 +83,31 @@ func (m *Manager) syncTasks(tasks []*Task, replace, mergeReplicas bool, sourceOr
 		} else if incoming.Sequence > m.syncSeq[incoming.Origin] {
 			m.syncSeq[incoming.Origin] = incoming.Sequence
 		}
-		current, exists := m.tasks[incoming.ID]
+		current, exists := pending[incoming.ID]
+		if !exists {
+			current, exists = m.tasks[incoming.ID]
+		}
 		if exists && !replace {
 			if !mergeReplicas || !replicaAccepted[index] {
 				continue
 			}
 		}
-		if exists && replace && incoming.Origin != "" && incoming.Origin == current.Origin &&
-			incoming.Sequence < current.Sequence {
+		if exists && replace && (losesExecutionEvidence(current, incoming) ||
+			(incoming.Origin == current.Origin && incoming.Sequence < current.Sequence)) {
 			continue
 		}
 		if exists && replace {
-			currentJSON, err := json.Marshal(current)
-			if err != nil {
-				return fmt.Errorf("taskmgr: encode local task %s: %w", current.ID, err)
+			currentJSON.Reset()
+			incomingJSON.Reset()
+			if err := currentEncoder.Encode(current); err != nil {
+				inputErr = fmt.Errorf("taskmgr: encode local task %s: %w", current.ID, err)
+				break
 			}
-			incomingJSON, err := json.Marshal(incoming)
-			if err != nil {
-				return fmt.Errorf("taskmgr: encode synchronized task %s: %w", incoming.ID, err)
+			if err := incomingEncoder.Encode(incoming); err != nil {
+				inputErr = fmt.Errorf("taskmgr: encode synchronized task %s: %w", incoming.ID, err)
+				break
 			}
-			if bytes.Equal(currentJSON, incomingJSON) {
+			if bytes.Equal(currentJSON.Bytes(), incomingJSON.Bytes()) {
 				continue
 			}
 		}
@@ -111,18 +128,61 @@ func (m *Manager) syncTasks(tasks []*Task, replace, mergeReplicas bool, sourceOr
 		if task.Status == StatusCompleted || task.Status == StatusFailed || task.Status == StatusCancelled {
 			task.cancel()
 		}
-		if _, err := m.saveTaskAndCheckpointLocked(task); err != nil {
-			task.cancel()
-			return err
+		batch = append(batch, task)
+		pending[task.ID] = task
+		if len(batch) == syncPersistBatch {
+			if err := m.installSyncedTasksLocked(batch); err != nil {
+				return err
+			}
+			batch = batch[:0]
+			clear(pending)
 		}
-		if exists && current.cancel != nil {
-			current.cancel()
+	}
+	// As with per-task saves, an earlier persistence failure takes precedence
+	// over a malformed record later in the input.
+	if err := m.installSyncedTasksLocked(batch); err != nil {
+		return err
+	}
+	return inputErr
+}
+
+// installSyncedTasksLocked saves a batch of accepted tasks and then installs
+// them in order. The tasks are not visible yet, so they are saved without
+// snapshot copies. mu is released during the store write; the caller's
+// exclusive persistGate keeps every other task writer out. Only the prefix
+// that was saved is installed, as a task-by-task merge that stopped at the
+// failing write would have done.
+func (m *Manager) installSyncedTasksLocked(batch []*Task) error {
+	if len(batch) == 0 {
+		return nil
+	}
+	saved, err := len(batch), error(nil)
+	if m.store != nil {
+		checkpoints := make([]*Checkpoint, len(batch))
+		for i, task := range batch {
+			checkpoints[i] = checkpointForTask(task)
+		}
+		m.mu.Unlock()
+		saved, err = saveTasksAndCheckpoints(m.store, batch, checkpoints)
+		m.mu.Lock()
+	}
+	for _, task := range batch[:saved] {
+		if previous := m.tasks[task.ID]; previous != nil && previous.cancel != nil {
+			previous.cancel()
 		}
 		m.tasks[task.ID] = task
-		m.invalidateRecentTasksLocked()
 		if sequence := taskSequence(task.ID); sequence > m.seq {
 			m.seq = sequence
 		}
+	}
+	if saved > 0 {
+		m.invalidateRecentTasksLocked()
+	}
+	if err != nil {
+		for _, task := range batch[saved:] {
+			task.cancel()
+		}
+		return fmt.Errorf("taskmgr: persist task and checkpoint %s: %w", batch[saved].ID, err)
 	}
 	return nil
 }
@@ -135,6 +195,10 @@ func (m *Manager) nextSyncSequenceLocked(origin string) uint64 {
 func (m *Manager) Watermarks() map[string]uint64 {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.watermarksLocked()
+}
+
+func (m *Manager) watermarksLocked() map[string]uint64 {
 	watermarks := make(map[string]uint64)
 	for _, task := range m.tasks {
 		if task.Origin != "" && task.Sequence > watermarks[task.Origin] {
@@ -149,7 +213,7 @@ func (m *Manager) SnapshotSince(watermarks map[string]uint64) []*Task {
 	defer m.mu.RUnlock()
 	tasks := make([]*Task, 0)
 	for _, task := range m.tasks {
-		if task.Origin == "" || task.Sequence == 0 || task.Sequence > watermarks[task.Origin] {
+		if unseenBy(task, watermarks) {
 			tasks = append(tasks, cloneTask(task))
 		}
 	}
@@ -164,21 +228,37 @@ func (m *Manager) SnapshotForPeer(version int, watermarks map[string]uint64) []*
 func (m *Manager) SnapshotAndWatermarksForPeer(version int, watermarks map[string]uint64) ([]*Task, map[string]uint64) {
 	tasks := m.All()
 	localWatermarks := SnapshotWatermarks(tasks)
-	if !memory.SupportsIncrementalSync(version) {
+	if !filtersForPeer(version, watermarks, localWatermarks) {
 		return tasks, localWatermarks
-	}
-	for origin, sequence := range watermarks {
-		if sequence > localWatermarks[origin] {
-			return tasks, localWatermarks
-		}
 	}
 	filtered := make([]*Task, 0)
 	for _, task := range tasks {
-		if task.Origin == "" || task.Sequence == 0 || task.Sequence > watermarks[task.Origin] {
+		if unseenBy(task, watermarks) {
 			filtered = append(filtered, task)
 		}
 	}
 	return filtered, localWatermarks
+}
+
+// filtersForPeer reports whether a peer's snapshot may omit the tasks the peer
+// already has. A peer that cannot sync incrementally, or that is ahead of the
+// local history for any origin, gets the complete history.
+func filtersForPeer(version int, peer, local map[string]uint64) bool {
+	if !memory.SupportsIncrementalSync(version) {
+		return false
+	}
+	for origin, sequence := range peer {
+		if sequence > local[origin] {
+			return false
+		}
+	}
+	return true
+}
+
+// unseenBy reports whether a peer at watermarks lacks task. Tasks without an
+// origin sequence are always sent.
+func unseenBy(task *Task, watermarks map[string]uint64) bool {
+	return task.Origin == "" || task.Sequence == 0 || task.Sequence > watermarks[task.Origin]
 }
 
 func SnapshotWatermarks(tasks []*Task) map[string]uint64 {
@@ -201,41 +281,74 @@ func FilterTaskWatermarks(watermarks map[string]uint64) map[string]uint64 {
 	return filtered
 }
 
-func mergeReplicaTaskSlices(current, incoming []*Task) ([]*Task, []bool) {
-	merged := make([]*Task, 0, len(current)+len(incoming))
-	indexByID := make(map[string]int, len(current)+len(incoming))
-	for _, task := range current {
-		if task == nil || task.ID == "" {
-			continue
-		}
-		indexByID[task.ID] = len(merged)
-		merged = append(merged, cloneTask(task))
-	}
-
+// replicaMergeDecisions reports, in order, which incoming replica tasks a merge
+// applies. latest holds the state each accepted task ID would have afterwards;
+// tasks that are new to current are interrupted, as the merge installs them.
+// Neither current nor incoming is modified or copied beyond those new tasks.
+func replicaMergeDecisions(current map[string]*Task, incoming []*Task) ([]bool, map[string]*Task) {
+	latest := make(map[string]*Task)
 	accepted := make([]bool, len(incoming))
 	for index, task := range incoming {
 		if task == nil || task.ID == "" {
 			continue
 		}
-		existingIndex, exists := indexByID[task.ID]
-		if exists && !replicaOutranks(merged[existingIndex], task) {
+		existing, exists := latest[task.ID]
+		if !exists {
+			existing, exists = current[task.ID]
+		}
+		if exists && !replicaOutranks(existing, task) {
 			continue
 		}
 		accepted[index] = true
-		copyOf := cloneTask(task)
 		if !exists {
-			interruptOrphanedTask(copyOf)
-			indexByID[task.ID] = len(merged)
-			merged = append(merged, copyOf)
-		} else {
-			merged[existingIndex] = copyOf
+			task = cloneTask(task)
+			interruptOrphanedTask(task)
+		}
+		latest[task.ID] = task
+	}
+	return accepted, latest
+}
+
+// A newer replica clock does not prove that a previous execution stopped.
+// A completed result can still reconcile an interrupted replica.
+func losesExecutionEvidence(current, incoming *Task) bool {
+	if incoming.Status == StatusCompleted {
+		return false
+	}
+	if current.Status == StatusCompleted || current.HasUnknownDispatchOutcome() {
+		return true
+	}
+	for _, subtask := range current.Subtasks {
+		for _, attempt := range subtask.Attempts {
+			if attempt.Status != DispatchAttemptRunning {
+				continue
+			}
+			if current.Origin != incoming.Origin || incoming.Sequence <= current.Sequence {
+				return true
+			}
+			found := false
+			for _, next := range incoming.Subtasks {
+				if next.Assignment.Subtask.ID != subtask.Assignment.Subtask.ID {
+					continue
+				}
+				for _, record := range next.Attempts {
+					if record.ID == attempt.ID && record.NodeID == attempt.NodeID && record.Number == attempt.Number {
+						found = true
+						break
+					}
+				}
+				break
+			}
+			if !found {
+				return true
+			}
 		}
 	}
-	return merged, accepted
+	return false
 }
 
 func replicaOutranks(current, incoming *Task) bool {
-	if isInterruptedTask(incoming) {
+	if isInterruptedTask(incoming) || losesExecutionEvidence(current, incoming) {
 		return false
 	}
 	if isInterruptedTask(current) {

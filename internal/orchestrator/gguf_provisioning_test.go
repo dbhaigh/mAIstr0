@@ -27,12 +27,14 @@ func TestGGUFProvisioningLoadsLocalBeforeDownloading(t *testing.T) {
 		// named requests one model by name, as an inference request does.
 		named          string
 		wantUndeployed bool
+		compareWorkers bool
 	}{
 		{name: "local model", local: true},
 		{name: "download missing model", wantDownloads: 1},
 		{name: "never replace active model", busy: true},
 		{name: "unsupported vision never downloads text weights", vision: true},
 		{name: "named local model", local: true, named: "QWEN2.5-Test"},
+		{name: "compare installed workers before choosing a pair", local: true, named: "qwen2.5-test", compareWorkers: true},
 		{name: "named model is never downloaded", named: "qwen2.5-test", wantUndeployed: true},
 		{name: "named model ignores other local weights", local: true, named: "another-model", wantUndeployed: true},
 	} {
@@ -41,6 +43,9 @@ func TestGGUFProvisioningLoadsLocalBeforeDownloading(t *testing.T) {
 			profile.Name = "qwen2.5-test"
 			profile.RequestedContext = 4096
 			profile.FileSizeBytes = 1 << 20
+			if test.compareWorkers {
+				profile.FileSizeBytes = 4 << 30
+			}
 			model := supervisor.LocalHeadModel{ID: strings.Repeat("a", 64), Name: profile.Name, Source: "lmstudio", Profile: profile}
 			downloads, configured, started := 0, 0, 0
 			states := map[string]string{"maistr0-auto-rpc": "stopped", "maistr0-auto-head": "stopped"}
@@ -87,10 +92,40 @@ func TestGGUFProvisioningLoadsLocalBeforeDownloading(t *testing.T) {
 			}))
 			defer server.Close()
 			registry := cluster.NewRegistry()
-			registry.Upsert(cluster.NodeStatus{ID: "worker", Address: server.URL, Healthy: true, TelemetryAt: time.Now(),
+			head := cluster.NodeStatus{ID: "worker", Address: server.URL, Healthy: true, TelemetryAt: time.Now(),
 				Capabilities: []string{"gpu", "fast"}, Hardware: hardware.Info{OS: "linux", TotalRAMMB: 32 << 10, HasGPU: true,
 					Devices: []hardware.Device{{Kind: "gpu", Vendor: "nvidia", Name: "test GPU", MemoryMB: 16 << 10, FreeMemoryMB: 16 << 10}},
-				}})
+				}}
+			if test.compareWorkers {
+				head.Hardware.Devices[0].FreeMemoryMB = 5 << 10
+				head.Hardware.NetworkLinks = []hardware.NetworkLink{{Trusted: true, SpeedMbps: 10000}}
+				for _, id := range []string{"worker-b", "worker-c"} {
+					worker := head
+					worker.ID = id
+					if id == "worker-b" {
+						worker.Hardware.NetworkLinks = []hardware.NetworkLink{{Trusted: true, SpeedMbps: 1000}}
+					}
+					rpc := supervisor.Status{ID: "maistr0-auto-rpc", Kind: "ggml-rpc-server", State: "stopped", RelayEndpoint: "192.0.2.3:7452"}
+					remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						switch r.URL.Path {
+						case "/api/engines/managed":
+							_ = json.NewEncoder(w).Encode([]supervisor.Status{rpc})
+						case "/api/engines/managed/head-models":
+							_ = json.NewEncoder(w).Encode(supervisor.LocalHeadModels{})
+						case "/api/engines/managed/maistr0-auto-rpc/start":
+							rpc.State = "ready"
+							_ = json.NewEncoder(w).Encode(rpc)
+						default:
+							t.Errorf("unexpected worker request %s", r.URL.Path)
+							http.NotFound(w, r)
+						}
+					}))
+					defer remote.Close()
+					worker.Address = remote.URL
+					registry.Upsert(worker)
+				}
+			}
+			registry.Upsert(head)
 			client := newNodeClient(nil, nil, nil)
 			manager, err := NewShardManager(&testShardStore{groups: map[string][]byte{}}, registry, client, &testShardCapacity{}, shard.Plan)
 			if err != nil {
@@ -131,6 +166,9 @@ func TestGGUFProvisioningLoadsLocalBeforeDownloading(t *testing.T) {
 			}
 			if created.State != ShardGroupReady || created.Model.Name != profile.Name {
 				t.Fatalf("created group = %+v, want the ready deployment", created)
+			}
+			if test.compareWorkers && (len(created.Plan.Nodes) != 2 || created.Plan.Nodes[1].NodeID != "worker-c") {
+				t.Fatalf("expected the faster installed worker, got %+v", created.Plan.Nodes)
 			}
 			if again, err := provision(); err != nil || again.ID != "" {
 				t.Fatalf("second provision = %+v, %v; want no new group", again, err)

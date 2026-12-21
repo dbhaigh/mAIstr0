@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -251,9 +250,7 @@ func applyRequestedUpgrade(
 		if peer == nil {
 			return errors.New("upgrade source is not currently available")
 		}
-		parsed, err := url.Parse(peer.Address)
-		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
-			(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+		if _, ok := peeridentity.HTTPSPeerAddress(peer.Address); !ok {
 			return errors.New("upgrade source must be a paired HTTPS peer")
 		}
 		transport := &http.Transport{TLSClientConfig: current.Identity.PinnedClientTLSConfig(peer.ID)}
@@ -264,6 +261,7 @@ func applyRequestedUpgrade(
 				return errors.New("peer update redirects are not permitted")
 			},
 		})
+		var err error
 		if len(current.PublisherPublicKey) == 0 {
 			manifest, err = fetchManifest(ctx, client, peer.Address)
 		} else {

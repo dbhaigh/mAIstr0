@@ -32,6 +32,10 @@ type ScenarioResult struct {
 	TimeoutUS       int64     `json:"timeout_us"`
 	TokensPerSecond []float64 `json:"synthetic_tokens_per_second"`
 	PrefillUS       []int64   `json:"synthetic_prefill_us"`
+	NetworkUS       []int64   `json:"synthetic_network_us,omitempty"`
+	LoadUS          int64     `json:"synthetic_model_load_us,omitempty"`
+	ChangeUS        int64     `json:"rate_change_us,omitempty"`
+	ChangedRates    []float64 `json:"changed_tokens_per_second,omitempty"`
 	Outages         []Outage  `json:"outages,omitempty"`
 	TraceSHA256     string    `json:"scenario_sha256"`
 	Results         []Result  `json:"results"`
@@ -61,7 +65,7 @@ func Measure(scenarios []Scenario, iterations, repetitions int) (Report, error) 
 		return Report{}, fmt.Errorf("iterations and repetitions must be positive")
 	}
 	report := Report{
-		SchemaVersion: 1, GeneratorVersion: 1, GoVersion: runtime.Version(),
+		SchemaVersion: 1, GeneratorVersion: 2, GoVersion: runtime.Version(),
 		OS: runtime.GOOS, Arch: runtime.GOARCH, LogicalCPUs: runtime.NumCPU(),
 		GOMAXPROCS: runtime.GOMAXPROCS(0), Iterations: iterations, Repetitions: repetitions,
 		MinimumSampleMS: 100, ScoringConfig: score.DefaultScoringConfig(),
@@ -78,6 +82,8 @@ func Measure(scenarios []Scenario, iterations, repetitions int) (Report, error) 
 			Name: scenario.Name, Seed: scenario.Seed, Requests: len(scenario.Requests),
 			Nodes: len(scenario.Nodes), TimeoutUS: scenario.TimeoutUS,
 			TokensPerSecond: scenario.TokensPerSecond, PrefillUS: scenario.PrefillUS, Outages: scenario.Outages,
+			NetworkUS: scenario.NetworkUS, LoadUS: scenario.LoadUS,
+			ChangeUS: scenario.ChangeUS, ChangedRates: scenario.ChangedRates,
 			TraceSHA256: fmt.Sprintf("%x", sha256.Sum256(data)),
 		}
 		for _, policy := range Policies() {
@@ -101,7 +107,7 @@ func Measure(scenarios []Scenario, iterations, repetitions int) (Report, error) 
 }
 
 func measureDecision(scenario Scenario, policy Policy, iterations int) (DecisionSample, error) {
-	selector, err := newSelector(policy, scenario.Nodes)
+	selector, err := newSelector(policy, scenario.Nodes, scenario.Seed)
 	if err != nil {
 		return DecisionSample{}, err
 	}

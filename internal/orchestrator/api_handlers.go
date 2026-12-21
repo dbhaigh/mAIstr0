@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/maistr0/maistr0/internal/apperr"
@@ -144,7 +143,7 @@ func (s *Server) handlePairingPolicy(w http.ResponseWriter, r *http.Request) {
 	request, ok := handler_utils.DecodeJSON[struct {
 		RequirePairingVerification bool `json:"require_pairing_verification"`
 	}](w, r, 4<<10)
-	if !ok {
+	if !ok || !requireCurrentWrite(w, r) {
 		return
 	}
 	if err := s.updatePairingPolicy(request.RequirePairingVerification); err != nil {
@@ -156,9 +155,12 @@ func (s *Server) handlePairingPolicy(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handlePairingPINRegenerate(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handlePairingPINRegenerate(w http.ResponseWriter, r *http.Request) {
 	if s.identity == nil {
 		writeError(w, apperr.UnavailableError(errors.New("pairing is not initialized")))
+		return
+	}
+	if !requireCurrentWrite(w, r) {
 		return
 	}
 	pin, err := s.identity.NewPairingPIN()
@@ -269,6 +271,9 @@ func (s *Server) handlePairingJoin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sameSubnet := requestOnSameSubnet(r)
+	if !requireCurrentWrite(w, r) {
+		return
+	}
 	pinValid := false
 	if existingQuorumMember != nil {
 		// A retry after an uncertain response is recognized by the committed
@@ -405,6 +410,9 @@ func (s *Server) handlePairingInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if request.NodePIN != "" && !active {
+		if !requireCurrentWrite(w, r) {
+			return
+		}
 		activePIN, expiresAt, err = s.identity.EnsurePairingPIN()
 		if err != nil {
 			writeError(w, apperr.InternalError(fmt.Errorf("create pairing PIN: %w", err)))
@@ -422,10 +430,7 @@ func (s *Server) handlePairingInvite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apperr.UnavailableError(errors.New("orchestrator HTTPS address is unavailable")))
 		return
 	}
-	orchestratorURL, err := url.Parse(s.advertiseAddr)
-	if err != nil || orchestratorURL.Scheme != "https" || orchestratorURL.Host == "" ||
-		orchestratorURL.User != nil || orchestratorURL.Path != "" && orchestratorURL.Path != "/" ||
-		orchestratorURL.RawQuery != "" || orchestratorURL.Fragment != "" {
+	if _, ok := peeridentity.HTTPSPeerAddress(s.advertiseAddr); !ok {
 		writeError(w, apperr.UnavailableError(errors.New("orchestrator HTTPS address is invalid")))
 		return
 	}
@@ -445,10 +450,7 @@ func (s *Server) handlePairingInvite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apperr.NotFoundError(errors.New("node is no longer visible on the local network")))
 		return
 	}
-	targetURL, err := url.Parse(nodePeer.PeerAddr)
-	if err != nil || targetURL.Scheme != "https" || targetURL.Host == "" ||
-		targetURL.User != nil || targetURL.Path != "" && targetURL.Path != "/" ||
-		targetURL.RawQuery != "" || targetURL.Fragment != "" {
+	if _, ok := peeridentity.HTTPSPeerAddress(nodePeer.PeerAddr); !ok {
 		writeError(w, apperr.Invalid(errors.New("discovered node does not advertise a valid HTTPS address")))
 		return
 	}
@@ -494,6 +496,9 @@ func (s *Server) handlePairingInvite(w http.ResponseWriter, r *http.Request) {
 			return errors.New("pairing invitation redirects are not permitted")
 		},
 	})
+	if !requireCurrentWrite(w, r) {
+		return
+	}
 	response, err := client.Do(outbound)
 	if err != nil {
 		writeError(w, apperr.UpstreamError(fmt.Errorf("could not reach discovered node: %w", err)))

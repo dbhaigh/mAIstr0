@@ -18,6 +18,7 @@ import (
 	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/inferroute"
 	"github.com/maistr0/maistr0/internal/scheduler"
+	"github.com/maistr0/maistr0/internal/taskmgr"
 	"github.com/maistr0/maistr0/internal/workpool"
 )
 
@@ -28,7 +29,13 @@ func (c *nodeClient) generateShardGroup(ctx context.Context, group ShardGroup, a
 func (c *nodeClient) generateShardGroupWithIDs(ctx context.Context, group ShardGroup, address, prompt string, temperature float64, maxTokens int, requestID, attemptID string) (output string, resultErr error) {
 	started := time.Now()
 	callerCtx := ctx
+	dispatched := false
 	var requestCtx context.Context
+	defer func() {
+		if dispatched && resultErr != nil {
+			resultErr = fmt.Errorf("%w: %w", taskmgr.ErrOutcomeUnknown, resultErr)
+		}
+	}()
 	defer func() {
 		if resultErr != nil && requestCtx != nil && callerCtx.Err() == nil &&
 			errors.Is(context.Cause(requestCtx), errShardGroupDegraded) {
@@ -106,15 +113,24 @@ func (c *nodeClient) generateShardGroupWithIDs(ctx context.Context, group ShardG
 	if err != nil {
 		return "", fmt.Errorf("prepare shard request identity: %w", err)
 	}
+	request.GetBody = nil
+	dispatched = true
 	response, err := c.dispatcher.Do(request)
 	if err != nil {
 		return "", fmt.Errorf("shard generation request: %w", err)
 	}
 	defer closeutil.Discard(response.Body)
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		body, err := io.ReadAll(io.LimitReader(response.Body, 4<<10))
+		body, err := io.ReadAll(io.LimitReader(response.Body, (4<<10)+1))
 		if err != nil {
 			return "", fmt.Errorf("read shard generation error: %w", err)
+		}
+		if len(body) > 4<<10 {
+			return "", errors.New("shard generation error response exceeded 4 KiB")
+		}
+		_, rejected := classifyUpstreamStatus(response.StatusCode, body)
+		if response.StatusCode == http.StatusBadRequest || rejected {
+			dispatched = false
 		}
 		return "", &nodeResponseError{statusCode: response.StatusCode, body: strings.TrimSpace(string(body))}
 	}

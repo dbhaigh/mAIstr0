@@ -18,6 +18,11 @@ func main() {
 		_ = os.WriteFile(path, []byte(os.Getenv("VLLM_HOST_IP")), 0o600)
 	}
 	switch os.Getenv("MAISTR0_FAKE_ENGINE_MODE") {
+	case "rpc-mismatch":
+		fmt.Fprintln(os.Stderr, "0.00.230.426 E RPC server version mismatch: 8.0.1")
+		fmt.Fprintln(os.Stderr, "0.00.230.457 E RPC handshake failed for 127.0.0.1:50000")
+		startHTTP()
+		waitForever()
 	case "http":
 		delay, _ := strconv.Atoi(os.Getenv("MAISTR0_FAKE_ENGINE_START_DELAY_MS"))
 		time.Sleep(time.Duration(delay) * time.Millisecond)

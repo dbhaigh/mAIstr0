@@ -107,7 +107,7 @@ type turnResult struct {
 }
 
 func New(config Config) (*Backend, error) {
-	workspace, err := canonicalDirectory(config.Workspace)
+	workspace, err := execution.CanonicalDirectory(config.Workspace)
 	if err != nil {
 		return nil, errors.New("OpenCode backend requires an existing absolute workspace")
 	}
@@ -117,7 +117,7 @@ func New(config Config) (*Backend, error) {
 
 	switch config.Mode {
 	case ModeManaged:
-		home, err := canonicalDirectory(config.OpenCodeHome)
+		home, err := execution.CanonicalDirectory(config.OpenCodeHome)
 		if err != nil {
 			return nil, errors.New("managed OpenCode mode requires an existing absolute OpenCode home")
 		}
@@ -130,7 +130,7 @@ func New(config Config) (*Backend, error) {
 		if mappingDir == "" {
 			mappingDir = filepath.Join(home, "maistr0-sessions")
 		}
-		mappingDir, err = ensureMappingDirectory(mappingDir)
+		mappingDir, err = agent.EnsureMappingDirectory(mappingDir, ErrInvalidConfiguration, ErrSessionMapping)
 		if err != nil {
 			return nil, err
 		}
@@ -148,7 +148,7 @@ func New(config Config) (*Backend, error) {
 		if mappingDir == "" {
 			return nil, errors.New("connected OpenCode mode requires a session mapping directory")
 		}
-		mappingDir, err = ensureMappingDirectory(mappingDir)
+		mappingDir, err = agent.EnsureMappingDirectory(mappingDir, ErrInvalidConfiguration, ErrSessionMapping)
 		if err != nil {
 			return nil, err
 		}

@@ -24,6 +24,7 @@ const (
 // HeartbeatMonitor checks the current orchestrator independently of node task
 // scheduling and starts an election after consecutive status-probe failures.
 type HeartbeatMonitor struct {
+	selection           func() coordinatorSelection
 	address             func() string
 	orchestrator        func() string
 	ping                func(context.Context, string, string) error
@@ -92,7 +93,7 @@ func (m *HeartbeatMonitor) Run(ctx context.Context) {
 	defer ticker.Stop()
 
 	failures := 0
-	lastAddress, lastID := "", ""
+	var last coordinatorSelection
 	triggered := false
 	failedID := ""
 	var electionResult <-chan bool
@@ -143,9 +144,16 @@ func (m *HeartbeatMonitor) Run(ctx context.Context) {
 			}
 		}
 
-		address := strings.TrimRight(strings.TrimSpace(m.address()), "/")
-		id := m.orchestrator()
-		if address != lastAddress || id != lastID {
+		var view coordinatorSelection
+		if m.selection != nil {
+			view = m.selection()
+		} else {
+			view.address, view.id = m.address(), m.orchestrator()
+		}
+		view.address = strings.TrimRight(strings.TrimSpace(view.address), "/")
+		address := view.address
+		id := view.id
+		if view != last {
 			if cancelElection != nil {
 				cancelElection()
 			}
@@ -160,7 +168,7 @@ func (m *HeartbeatMonitor) Run(ctx context.Context) {
 			triggered = false
 			failedID = ""
 			retryPending = false
-			lastAddress, lastID = address, id
+			last = view
 		}
 		if address == "" {
 			failures = 0
@@ -170,6 +178,9 @@ func (m *HeartbeatMonitor) Run(ctx context.Context) {
 		probeCtx, cancel := context.WithTimeout(ctx, m.timeout)
 		err := m.ping(probeCtx, address, id)
 		cancel()
+		if ctx.Err() != nil || id != m.orchestrator() || (m.selection != nil && view.generation != m.selection().generation) {
+			continue
+		}
 		if err == nil {
 			failures = 0
 			if triggered {

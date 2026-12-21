@@ -41,7 +41,7 @@ func StartServiceProcess(config ServiceConfig) (*ServiceProcess, error) {
 	if !processTreeSupported() {
 		return nil, ErrProcessTreeUnsupported
 	}
-	workspace, err := canonicalWorkspace(config.WorkingDirectory)
+	workspace, err := CanonicalDirectory(config.WorkingDirectory)
 	if err != nil {
 		return nil, err
 	}

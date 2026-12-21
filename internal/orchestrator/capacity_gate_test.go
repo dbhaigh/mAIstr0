@@ -4,11 +4,60 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/workpool"
 )
+
+type capacityProbeFunc func(context.Context, string) (cluster.NodeStatus, error)
+
+func (f capacityProbeFunc) discoveredNodeStatusContext(ctx context.Context, addr string) (cluster.NodeStatus, error) {
+	return f(ctx, addr)
+}
+
+func TestDelayedCapacityProbeCannotOverrideNewerMembership(t *testing.T) {
+	for _, change := range []string{"removed", "unhealthy", "new heartbeat", "late failure"} {
+		t.Run(change, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				registry := cluster.NewRegistry()
+				node := routerTestNode("a", "http://a", 10)
+				registry.Upsert(node)
+				time.Sleep(nodeCapacityFreshnessWindow + time.Second)
+				probe := capacityProbeFunc(func(context.Context, string) (cluster.NodeStatus, error) {
+					switch change {
+					case "removed":
+						registry.Remove(node.ID)
+					case "unhealthy":
+						registry.MarkUnhealthy(node.ID)
+					default:
+						newer := node
+						newer.MaxConcurrentTasks, newer.AvailableCapacity = 4, 4
+						registry.Upsert(newer)
+						if change == "late failure" {
+							return cluster.NodeStatus{}, errors.New("old probe failed")
+						}
+					}
+					return node, nil
+				})
+				gate := newDispatchCapacityGate(registry, probe, 4)
+				res, err := gate.Reserve(t.Context(), []workpool.CapacityTarget{{NodeID: node.ID, Address: node.Address}})
+				if res != nil {
+					res.Release()
+				}
+				got, found := registry.Get(node.ID)
+				if change == "removed" || change == "unhealthy" {
+					if err == nil || got.Healthy || found != (change == "unhealthy") {
+						t.Fatalf("stale probe readmitted node: found=%v healthy=%v err=%v", found, got.Healthy, err)
+					}
+				} else if err != nil || !got.Healthy || got.MaxConcurrentTasks != 4 {
+					t.Fatalf("new heartbeat lost: healthy=%v capacity=%d err=%v", got.Healthy, got.MaxConcurrentTasks, err)
+				}
+			})
+		})
+	}
+}
 
 func TestDispatchCapacityGateReservesAnyAvailableNodeConcurrently(t *testing.T) {
 	t.Parallel()

@@ -1,6 +1,10 @@
 package nodeagent
 
-import "context"
+import (
+	"context"
+
+	"github.com/maistr0/maistr0/internal/httpx"
+)
 
 func (c *executorComponent) beginActiveTask() func() {
 	c.activeMu.Lock()
@@ -23,6 +27,10 @@ func (c *executorComponent) beginExecution(ctx context.Context) (func(), error) 
 		return nil, ctx.Err()
 	}
 	if err := ctx.Err(); err != nil {
+		<-c.executionSlots
+		return nil, err
+	}
+	if err := httpx.CheckWriteFence(ctx); err != nil {
 		<-c.executionSlots
 		return nil, err
 	}

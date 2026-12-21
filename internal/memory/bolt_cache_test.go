@@ -53,6 +53,7 @@ func TestBoltHotCachesRefreshAfterWritesAndMerges(t *testing.T) {
 	if got := boltStore.LearnedBias("node", "model", "code"); got <= 0 {
 		t.Fatalf("learned bias after two successful records = %v, want positive", got)
 	}
+	beforeBias := boltStore.learnedBiases.Load()
 	if experiences := boltStore.Experiences(10); len(experiences) != 2 || experiences[0].ID < experiences[1].ID {
 		t.Fatalf("recent experience cache = %#v, want two newest-first records", experiences)
 	}
@@ -91,6 +92,9 @@ func TestBoltHotCachesRefreshAfterWritesAndMerges(t *testing.T) {
 	}
 	if got := boltStore.LearnedBias("node", "model", "code"); got >= 0 {
 		t.Fatalf("learned bias after merged performance = %v, want negative", got)
+	}
+	if got := beforeBias.learnedBias("node", "model", "code"); got <= 0 {
+		t.Fatalf("merge changed an already published bias to %v", got)
 	}
 	if got := boltStore.PeerWatermarks("peer")["remote"]; got != 4 {
 		t.Fatalf("peer watermark after merge = %d, want 4", got)

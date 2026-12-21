@@ -2,8 +2,6 @@ package codexcli
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,15 +82,15 @@ type streamItem struct {
 }
 
 func New(config Config) (*Backend, error) {
-	workspace, err := canonicalDirectory(config.Workspace)
+	workspace, err := execution.CanonicalDirectory(config.Workspace)
 	if err != nil {
 		return nil, errors.New("Codex backend requires an existing absolute workspace")
 	}
-	codexHome, err := canonicalDirectory(config.CodexHome)
+	codexHome, err := execution.CanonicalDirectory(config.CodexHome)
 	if err != nil {
 		return nil, errors.New("Codex backend requires an existing absolute CODEX_HOME")
 	}
-	if pathWithin(workspace, codexHome) {
+	if execution.PathWithin(workspace, codexHome) {
 		return nil, errors.New("Codex CODEX_HOME must be outside the workspace")
 	}
 	mappingDir, err := ensureMappingDirectory(codexHome)
@@ -246,7 +244,7 @@ func (b *Backend) CreateSession(title string, cfg agent.SessionConfig) (*agent.S
 	if cfg.CoordinatorModel != "" || cfg.MaxSteps != 0 || cfg.Temperature != 0 || cfg.SystemPrompt != "" {
 		return nil, ErrUnsupportedConfiguration
 	}
-	id, err := newSessionID()
+	id, err := agent.NewSessionUUID()
 	if err != nil {
 		return nil, fmt.Errorf("create Codex session ID: %w", err)
 	}
@@ -265,11 +263,11 @@ func (b *Backend) CreateSession(title string, cfg agent.SessionConfig) (*agent.S
 	}
 	b.sessions[id] = &sessionState{session: session}
 	b.mu.Unlock()
-	return cloneSession(session), nil
+	return agent.CopySessionShallow(session), nil
 }
 
 func (b *Backend) RestoreSession(session *agent.Session) error {
-	if session == nil || !validSessionID(session.ID) {
+	if session == nil || !agent.ValidSessionUUID(session.ID) {
 		return errors.New("Codex session and ID are required")
 	}
 	threadID, err := b.loadThreadID(session.ID)
@@ -287,7 +285,7 @@ func (b *Backend) RestoreSession(session *agent.Session) error {
 	if _, exists := b.sessions[session.ID]; exists {
 		return errors.New("Codex session already exists")
 	}
-	restored := cloneSession(session)
+	restored := agent.CopySessionShallow(session)
 	restored.Harness = Name
 	restored.Active = false
 	b.sessions[restored.ID] = &sessionState{
@@ -308,7 +306,7 @@ func (b *Backend) GetSession(id string) (*agent.Session, bool) {
 	if state.deleted {
 		return nil, false
 	}
-	return cloneSession(state.session), true
+	return agent.CopySessionShallow(state.session), true
 }
 
 func (b *Backend) ListSessions() []*agent.Session {
@@ -322,7 +320,7 @@ func (b *Backend) ListSessions() []*agent.Session {
 	for _, state := range states {
 		state.mu.Lock()
 		if !state.deleted {
-			sessions = append(sessions, cloneSession(state.session))
+			sessions = append(sessions, agent.CopySessionShallow(state.session))
 		}
 		state.mu.Unlock()
 	}
@@ -448,7 +446,7 @@ func (b *Backend) SendMessage(ctx context.Context, sessionID, userText string, s
 		}
 		switch event.Type {
 		case "thread.started":
-			if terminal != "" || !validThreadID(event.ThreadID) ||
+			if terminal != "" || !agent.ValidSessionUUID(event.ThreadID) ||
 				actualThreadID != "" && actualThreadID != event.ThreadID ||
 				threadID != "" && threadID != event.ThreadID {
 				protocolFailed = true
@@ -499,7 +497,7 @@ func (b *Backend) SendMessage(ctx context.Context, sessionID, userText string, s
 				finalText.WriteString(item.Text)
 			}
 			if delta != "" {
-				if err := emit(turnCtx, streamChan, agent.StreamEvent{
+				if err := agent.Emit(turnCtx, streamChan, agent.StreamEvent{
 					Type: agent.EventTextDelta, SessionID: sessionID, Content: delta,
 				}); err != nil {
 					return err
@@ -524,14 +522,12 @@ func (b *Backend) SendMessage(ctx context.Context, sessionID, userText string, s
 	})
 	if err != nil {
 		if errors.Is(turnCtx.Err(), context.Canceled) || errors.Is(turnCtx.Err(), context.DeadlineExceeded) {
-			message := interruptedMessage(time.Since(startedAt))
+			message := agent.CLIInterruptedMessage(messageID(), time.Since(startedAt))
 			state.mu.Lock()
 			state.session.Messages = append(state.session.Messages, message)
 			state.session.UpdatedAt = time.Now()
 			state.mu.Unlock()
-			emitInterrupted(streamChan, agent.StreamEvent{
-				Type: agent.EventInterrupted, SessionID: sessionID, Content: message.Content, Message: &message,
-			})
+			agent.EmitInterrupted(streamChan, sessionID, &message)
 			return &message, turnCtx.Err()
 		}
 		if mappingFailed {
@@ -565,12 +561,12 @@ func (b *Backend) SendMessage(ctx context.Context, sessionID, userText string, s
 	state.session.Messages = append(state.session.Messages, *final)
 	state.session.UpdatedAt = final.Timestamp
 	state.mu.Unlock()
-	if err := emit(turnCtx, streamChan, agent.StreamEvent{
+	if err := agent.Emit(turnCtx, streamChan, agent.StreamEvent{
 		Type: agent.EventFinalMessage, SessionID: sessionID, Message: final, Content: final.Content,
 	}); err != nil {
 		return nil, err
 	}
-	if err := emit(turnCtx, streamChan, agent.StreamEvent{Type: agent.EventDone, SessionID: sessionID}); err != nil {
+	if err := agent.Emit(turnCtx, streamChan, agent.StreamEvent{Type: agent.EventDone, SessionID: sessionID}); err != nil {
 		return nil, err
 	}
 	return final, nil
@@ -655,7 +651,7 @@ func (b *Backend) commandArgs(threadID string) []string {
 }
 
 func (b *Backend) saveThreadID(sessionID, threadID string) error {
-	if !validSessionID(sessionID) || !validThreadID(threadID) {
+	if !agent.ValidSessionUUID(sessionID) || !agent.ValidSessionUUID(threadID) {
 		return ErrSessionMapping
 	}
 	path := b.mappingPath(sessionID)
@@ -692,7 +688,7 @@ func (b *Backend) saveThreadID(sessionID, threadID string) error {
 }
 
 func (b *Backend) loadThreadID(sessionID string) (string, error) {
-	if !validSessionID(sessionID) {
+	if !agent.ValidSessionUUID(sessionID) {
 		return "", ErrSessionMapping
 	}
 	path := b.mappingPath(sessionID)
@@ -708,14 +704,14 @@ func (b *Backend) loadThreadID(sessionID string) (string, error) {
 		return "", ErrSessionMapping
 	}
 	threadID := strings.TrimSpace(string(data))
-	if !validThreadID(threadID) {
+	if !agent.ValidSessionUUID(threadID) {
 		return "", ErrSessionMapping
 	}
 	return threadID, nil
 }
 
 func (b *Backend) removeThreadID(sessionID string) error {
-	if !validSessionID(sessionID) {
+	if !agent.ValidSessionUUID(sessionID) {
 		return ErrSessionMapping
 	}
 	err := os.Remove(b.mappingPath(sessionID))
@@ -744,102 +740,7 @@ func ensureMappingDirectory(codexHome string) (string, error) {
 	return path, nil
 }
 
-func canonicalDirectory(path string) (string, error) {
-	if path == "" || !filepath.IsAbs(path) || strings.ContainsRune(path, '\x00') {
-		return "", execution.ErrInvalidConfig
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", execution.ErrInvalidConfig
-	}
-	info, err := os.Stat(resolved)
-	if err != nil || !info.IsDir() {
-		return "", execution.ErrInvalidConfig
-	}
-	return filepath.Clean(resolved), nil
-}
-
-func pathWithin(parent, candidate string) bool {
-	relative, err := filepath.Rel(parent, candidate)
-	if err != nil {
-		return false
-	}
-	if relative == "." {
-		return true
-	}
-	return relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
-}
-
-func validThreadID(id string) bool {
-	if len(id) != 36 || id[8] != '-' || id[13] != '-' || id[18] != '-' || id[23] != '-' {
-		return false
-	}
-	for index, char := range id {
-		if index == 8 || index == 13 || index == 18 || index == 23 {
-			continue
-		}
-		if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
-func validSessionID(id string) bool { return validThreadID(id) }
-
-func newSessionID() (string, error) {
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
-	}
-	raw[6] = raw[6]&0x0f | 0x40
-	raw[8] = raw[8]&0x3f | 0x80
-	encoded := hex.EncodeToString(raw[:])
-	return encoded[:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" + encoded[16:20] + "-" + encoded[20:], nil
-}
-
 func messageID() string { return fmt.Sprintf("msg_%d", time.Now().UnixNano()) }
-
-func emit(ctx context.Context, stream chan<- agent.StreamEvent, event agent.StreamEvent) error {
-	if stream == nil {
-		return nil
-	}
-	select {
-	case stream <- event:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func emitInterrupted(stream chan<- agent.StreamEvent, event agent.StreamEvent) {
-	if stream == nil {
-		return
-	}
-	timer := time.NewTimer(50 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case stream <- event:
-	case <-timer.C:
-	}
-}
-
-func interruptedMessage(duration time.Duration) agent.Message {
-	return agent.Message{
-		ID: messageID(), Role: agent.RoleAssistant, Content: "Session interrupted.",
-		Timestamp: time.Now(), DurationMs: duration.Milliseconds(),
-	}
-}
-
-func cloneSession(session *agent.Session) *agent.Session {
-	cloned := *session
-	cloned.Messages = append([]agent.Message(nil), session.Messages...)
-	cloned.Memory = make(map[string]string, len(session.Memory))
-	for key, value := range session.Memory {
-		cloned.Memory[key] = value
-	}
-	return &cloned
-}
 
 var _ agent.Backend = (*Backend)(nil)
 var _ agent.SessionRestorer = (*Backend)(nil)

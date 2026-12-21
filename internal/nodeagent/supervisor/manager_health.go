@@ -55,18 +55,22 @@ func (m *Manager) waitForReadiness(
 		default:
 		}
 		ready, err := probe(ctx, engine.config)
+		engine.mu.Lock()
+		stillCurrent := engine.runGeneration == runGeneration && engine.command != nil
+		failedHandshake := engine.rpcHandshakeFailed
+		engine.mu.Unlock()
+		if !stillCurrent {
+			return ErrProcessExited
+		}
+		if failedHandshake {
+			return errRPCHandshake
+		}
 		if err == nil && ready {
 			select {
 			case <-done:
 				return ErrProcessExited
 			default:
-				engine.mu.Lock()
-				stillCurrent := engine.runGeneration == runGeneration && engine.command != nil
-				engine.mu.Unlock()
-				if stillCurrent {
-					return nil
-				}
-				return ErrProcessExited
+				return nil
 			}
 		}
 		select {
@@ -82,17 +86,20 @@ func (m *Manager) waitForReadiness(
 	}
 }
 
-func (m *Manager) markReady(engine *managedEngine, runGeneration uint64) bool {
+func (m *Manager) markReady(engine *managedEngine, runGeneration uint64) error {
 	engine.mu.Lock()
 	defer engine.mu.Unlock()
 	if engine.runGeneration != runGeneration || engine.command == nil || engine.userStopped {
-		return false
+		return ErrProcessExited
+	}
+	if engine.rpcHandshakeFailed {
+		return errRPCHandshake
 	}
 	engine.ready = true
 	engine.status.State = stateReady
 	now := time.Now().UTC()
 	engine.status.StartedAt = &now
-	return true
+	return nil
 }
 
 func probe(ctx context.Context, configured config.ManagedEngineConfig) (bool, error) {

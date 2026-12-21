@@ -100,7 +100,7 @@ func (c piConversation) BeginTurn(userText, messageID string, at time.Time) erro
 func (c piConversation) Snapshot() agent.Session {
 	c.state.mu.Lock()
 	defer c.state.mu.Unlock()
-	return *cloneSession(c.state.session)
+	return *agent.CopySessionShallow(c.state.session)
 }
 
 func (c piConversation) AppendMessage(message agent.Message, at time.Time) {

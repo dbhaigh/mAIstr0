@@ -23,7 +23,14 @@
   quantization, layer dimensions, requested context, and KV-cache head count.
   Free memory must cover weights, KV cache, and safety margins. Host total
   RAM is not accelerator memory; an unknown free-memory value is not a fit.
-  The group API currently leaves CPU offload disabled.
+  The group API currently leaves CPU offload disabled. An integrated GPU's
+  free memory is capped at the host RAM available when the node last reported.
+- **Engine belongs to another group (409 conflict)**: placement skips nodes
+  whose worker or head engine another group holds, including a failed group's
+  started members, and plans on the remaining nodes. The request fails with
+  a conflict when a pinned node or the requested head is held, or when only
+  held engines would make the model fit. Stop or delete the other group, or
+  choose other nodes.
 - **llama.cpp relay unavailable / untrusted network**: configure a managed RPC
   worker on each selected node and a head on a selected node. Confirm paired
   node certificate pins and reachable advertised relay addresses/ports
@@ -48,6 +55,17 @@
   argv, not a shell command. Do not insert shell fragments in paths/options.
 - Match llama.cpp head/worker RPC and device build options; ensure model
   files/revisions and tokenizer agree. Check port conflicts and permissions.
+- **RPC handshake failed**: a head can drop an incompatible worker and
+  still return HTTP 200 locally. A managed RPC launch fails if its output
+  reader sees `RPC server version mismatch:` or `RPC handshake failed for`
+  during startup. Match release builds before retrying. This is a check
+  for known diagnostics, not proof that all planned devices received layers.
+  For a distributed test, confirm both the head's local relay socket and
+  the paired relay connection, model-transfer traffic and remote GPU use.
+- **Load stalls despite successful pings**: check the actual route and
+  counters on the data-path adapter. In the [two-machine test](./hardware-validation.md#managed-llamacpp-on-two-windows-machines)
+  a 2.5 Gbps bridge timed out and a 1 Gbps path worked. This does not
+  isolate a driver or offload fault. Keep the raw worker loopback-only.
 - The head's HTTP health endpoint must respond successfully. A vLLM headless
   worker has no chat server; process liveness is not proof that collective
   initialization or GPU execution succeeded. Inspect upstream runtime logs.
@@ -65,14 +83,24 @@ group stays `degraded` until a later sweep finds it idle. A request that is
 still running 60 seconds after the group became degraded is cancelled, so
 teardown and repair are not delayed until `dispatch_timeout_seconds`; the
 engines are still stopped only after the request has returned. A cancelled
-workflow subtask fails as a retryable `shard_execution_failure`, the same as a
-broken generation stream, and is not an unknown outcome: shard generation is
-inference only. A cancelled router request receives `503` if no content had
-been sent, or an interrupted stream otherwise. All inference for the model is refused
+workflow subtask after dispatch is `outcome_unknown`, as is a broken
+generation stream. Inspect the head and any external effects before submitting
+new work. The router reports a gateway failure before content or interrupts
+an already started stream; it does not replay the request. Inference is refused
 while no group is ready. Node heartbeats alone do not prove managed processes
 are healthy. Automatic process restart/backoff can race with health
 observation; do not assume the five-second sweep is a guaranteed
 outage-detection deadline.
+
+Losing a worker breaks the head too. In a [local llama.cpp b13549
+test](./hardware-validation.md#amd-gpu), killing an RPC worker made the next
+request fail with a connection reset after 733 ms. The head `llama-server`
+then exited with `Remote RPC server crashed or returned malformed response`.
+llama.cpp does not continue with fewer workers or migrate layers, so repair
+restarts the whole group and reloads the model. In the managed b13559
+two-machine test, an explicit Start after failure reached ready 62.04 s
+after worker loss and completed a new response at 78.35 s. These were
+observations, not recovery deadlines or automatic failover.
 
 What happens next depends on who owns the group:
 

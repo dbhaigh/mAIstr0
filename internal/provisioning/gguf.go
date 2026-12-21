@@ -76,7 +76,7 @@ func (p *Provisioner) provisionGGUF(ctx context.Context, subtask scheduler.Subta
 	var available []availableNode
 	runtimeInstalled := make(map[string]bool)
 	for _, node := range p.registry.Active() {
-		if !node.Healthy || node.ActiveTasks > 0 {
+		if !node.Healthy || node.Draining || node.ActiveTasks > 0 {
 			continue
 		}
 		busy := false
@@ -156,11 +156,25 @@ func (p *Provisioner) provisionGGUF(ctx context.Context, subtask scheduler.Subta
 		}
 		plan, planErr := p.PlanGGUF(ctx, model.Profile, workerNodes)
 		var preparationErrors []error
+		// Compare already-installed workers together before installing anything
+		// else. A fitting local model must not trigger remote preparation.
+		if planErr != nil {
+			for _, candidate := range available {
+				if candidate.node.ID != node.ID && runtimeInstalled[candidate.node.ID] {
+					if err := prepareWorker(candidate.node); err != nil {
+						preparationErrors = append(preparationErrors, err)
+					}
+				}
+			}
+			if len(workerNodes) > 1 {
+				plan, planErr = p.PlanGGUF(ctx, model.Profile, workerNodes)
+			}
+		}
 		for _, candidate := range available {
 			if planErr == nil {
 				break
 			}
-			if candidate.node.ID == node.ID {
+			if candidate.node.ID == node.ID || runtimeInstalled[candidate.node.ID] {
 				continue
 			}
 			if err := prepareWorker(candidate.node); err != nil {
@@ -277,7 +291,7 @@ func (p *Provisioner) PlanGGUF(
 		pinnedNodes = append(pinnedNodes, node.ID)
 	}
 	request := shardgroup.CreateShardGroupRequest{
-		Mode: shard.ModeLlamaCPPRPC, PinnedNodes: pinnedNodes, AllowHeadlessPlanning: true,
+		Model: model, Mode: shard.ModeLlamaCPPRPC, PinnedNodes: pinnedNodes, AllowHeadlessPlanning: true,
 	}
 	candidates, _, err := p.shards.Candidates(ctx, request)
 	if err != nil {

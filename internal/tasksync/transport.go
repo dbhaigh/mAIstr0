@@ -3,7 +3,6 @@ package tasksync
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -24,6 +23,7 @@ type Snapshot struct {
 
 type SnapshotSource interface {
 	SnapshotAndWatermarksForPeer(int, map[string]uint64) ([]*taskmgr.Task, map[string]uint64)
+	SyncPageForPeer(version int, watermarks, cursor, upper map[string]uint64, maxBytes int64) (taskmgr.SyncPage, error)
 }
 
 type PageResult struct {
@@ -32,13 +32,7 @@ type PageResult struct {
 	Duration time.Duration
 }
 
-type SnapshotRequest struct {
-	HadCursor  bool
-	Version    int
-	Watermarks map[string]uint64
-	Cursor     map[string]uint64
-	Upper      map[string]uint64
-}
+type SnapshotRequest = memorysync.SnapshotRequest
 
 type Transfer struct {
 	MaxBytes   int64
@@ -55,23 +49,8 @@ func (transfer Transfer) exchange() memorysync.Exchange {
 }
 
 func ParseSnapshotRequest(r *http.Request) (SnapshotRequest, error) {
-	request := SnapshotRequest{HadCursor: r.Header.Get(memory.SyncPageCursorHeader) != ""}
-	version, watermarks, err := memory.ReadSyncRequestHeaders(r)
-	if err != nil {
-		return SnapshotRequest{}, fmt.Errorf("invalid task sync headers: %w", err)
-	}
-	cursor, upper, err := memory.ReadSyncPageRequestHeaders(r)
-	if err != nil {
-		return SnapshotRequest{}, fmt.Errorf("invalid task sync page headers: %w", err)
-	}
-	if cursor != nil && !memory.SupportsSyncPages(version) {
-		return SnapshotRequest{}, errors.New("task sync pagination requires protocol version 2")
-	}
-	request.Version = version
-	request.Watermarks = watermarks
-	request.Cursor = cursor
-	request.Upper = upper
-	return request, nil
+	request, _, err := memorysync.ParseSnapshotRequest(r, "task")
+	return request, err
 }
 
 // Fetch pulls the peer's task history page by page through the shared sync
@@ -153,37 +132,32 @@ func (transfer Transfer) ServeSnapshotRequest(
 	onPage func(PageResult),
 ) error {
 	version := request.Version
-	cursor := request.Cursor
-	upper := request.Upper
-	if cursor != nil && !memory.SupportsSyncPages(version) {
+	if request.Cursor != nil && !memory.SupportsSyncPages(version) {
 		http.Error(w, "task sync pagination requires protocol version 2", http.StatusBadRequest)
 		return nil
 	}
-	tasks, currentWatermarks := source.SnapshotAndWatermarksForPeer(
-		version, taskmgr.FilterTaskWatermarks(request.Watermarks),
-	)
+	watermarks := taskmgr.FilterTaskWatermarks(request.Watermarks)
+	var tasks []*taskmgr.Task
+	var currentWatermarks map[string]uint64
 	if memory.SupportsSyncPages(version) {
 		pageStarted := time.Now()
-		if cursor == nil {
-			cursor = make(map[string]uint64)
-			upper = currentWatermarks
-		}
-		page, nextCursor, more, err := taskmgr.PageTasks(tasks, cursor, upper, transfer.MaxBytes)
+		page, err := source.SyncPageForPeer(version, watermarks, request.Cursor, request.Upper, transfer.MaxBytes)
 		if err != nil {
 			http.Error(w, "could not page task history: "+err.Error(), http.StatusRequestEntityTooLarge)
 			return nil
 		}
-		tasks = page
-		currentWatermarks = upper
-		if more {
-			if err := memory.SetSyncPageResponseHeader(w, nextCursor); err != nil {
+		tasks, currentWatermarks = page.Tasks, page.Upper
+		if page.More {
+			if err := memory.SetSyncPageResponseHeader(w, page.Next); err != nil {
 				http.Error(w, "could not encode task sync page cursor: "+err.Error(), http.StatusInternalServerError)
 				return nil
 			}
 		}
 		if onPage != nil {
-			onPage(PageResult{Records: len(tasks), More: more, Duration: time.Since(pageStarted)})
+			onPage(PageResult{Records: len(tasks), More: page.More, Duration: time.Since(pageStarted)})
 		}
+	} else {
+		tasks, currentWatermarks = source.SnapshotAndWatermarksForPeer(version, watermarks)
 	}
 	if err := memory.SetSyncResponseHeadersForPeer(w, currentWatermarks, version); err != nil {
 		http.Error(w, "could not encode task sync watermarks: "+err.Error(), http.StatusInternalServerError)

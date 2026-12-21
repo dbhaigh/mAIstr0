@@ -688,14 +688,14 @@ func TestOpenCodeSessionMappingRejectsSymlinksAndPreservesOnlyIDs(t *testing.T) 
 	if err := saveMapping(directory, mapping); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(directory, mappingFilename(mapping.SessionID)))
+	data, err := os.ReadFile(filepath.Join(directory, agent.MappingFilename(mapping.SessionID)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(data), "prompt") || strings.Contains(string(data), "secret") {
 		t.Fatalf("mapping unexpectedly includes prompt data: %s", data)
 	}
-	info, err := os.Stat(filepath.Join(directory, mappingFilename(mapping.SessionID)))
+	info, err := os.Stat(filepath.Join(directory, agent.MappingFilename(mapping.SessionID)))
 	if err != nil {
 		t.Fatal(err)
 	}

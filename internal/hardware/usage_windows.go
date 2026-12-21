@@ -24,10 +24,11 @@ var (
 	}
 )
 
-func currentSystemUsage() (int, bool, int, bool) {
-	cpu, cpuOK := windowsCPUPercent()
-	memory, memoryOK := windowsMemoryPercent()
-	return cpu, cpuOK, memory, memoryOK
+func currentSystemUsage() SystemUsage {
+	var usage SystemUsage
+	usage.CPUUtilization, usage.CPUAvailable = windowsCPUPercent()
+	usage.MemoryUtilization, usage.AvailableMemoryMB, usage.MemoryAvailable = windowsMemoryUsage()
+	return usage
 }
 
 func windowsCPUPercent() (int, bool) {
@@ -67,12 +68,12 @@ func windowsCPUPercent() (int, bool) {
 	return 100 - int(idleDelta*100/totalDelta), true
 }
 
-func windowsMemoryPercent() (int, bool) {
+func windowsMemoryUsage() (int, uint64, bool) {
 	var status memoryStatusEx
 	status.Length = uint32(unsafe.Sizeof(status))
 	result, _, _ := procGlobalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&status)))
 	if result == 0 {
-		return 0, false
+		return 0, 0, false
 	}
-	return int(status.MemoryLoad), true
+	return int(status.MemoryLoad), status.AvailPhys / (1024 * 1024), true
 }

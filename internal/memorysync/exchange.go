@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/maistr0/maistr0/internal/closeutil"
+	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/memory"
 	"github.com/maistr0/maistr0/internal/syncinterval"
 )
@@ -191,6 +192,9 @@ func (exchange Exchange) DispatchBodies(
 			request.Header.Set("Content-Encoding", "gzip")
 		}
 		if err := memory.SetSyncRequestHeaders(request, watermarks); err != nil {
+			return totalBytes, err
+		}
+		if err := httpx.CheckWriteFence(ctx); err != nil {
 			return totalBytes, err
 		}
 		response, err := client.Do(request)

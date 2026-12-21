@@ -13,6 +13,31 @@ import (
 	"github.com/maistr0/maistr0/internal/peeridentity"
 )
 
+func TestHeartbeatIgnoresFailureAfterCoordinatorChanged(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	selected := "old"
+	var elections atomic.Int32
+	monitor := newHeartbeatMonitor(func() string { return "https://cluster" }, func() string { return selected },
+		func(_ context.Context, _, id string) error {
+			if id == "old" {
+				selected = "new"
+				return errors.New("old endpoint disconnected")
+			}
+			cancel()
+			return nil
+		}, nil)
+	monitor.interval, monitor.failureLimit = time.Millisecond, 1
+	monitor.setCancellableElectionStarter(func(context.Context, string) bool {
+		elections.Add(1)
+		return false
+	})
+	monitor.Run(ctx)
+	if ctx.Err() != context.Canceled || elections.Load() != 0 {
+		t.Fatalf("stale heartbeat triggered %d elections; stop=%v", elections.Load(), ctx.Err())
+	}
+}
+
 func TestHeartbeatMonitorRequiresConsecutiveFailuresAndRearmsAfterRecovery(t *testing.T) {
 	t.Parallel()
 	var attempts atomic.Int32

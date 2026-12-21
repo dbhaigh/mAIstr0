@@ -40,7 +40,7 @@ func (m *Manager) prepareLaunchPlan(ctx context.Context, engine *managedEngine, 
 	}
 	for _, address := range addresses {
 		host, port, ok := splitEndpointHostPort(address)
-		if !ok || !isLoopback(host) {
+		if !ok || !config.ManagedAddressIsLoopback(host) {
 			_ = controller.Stop(context.Background(), engine.config.ID)
 			return nil, fmt.Errorf("%w: local relay must bind to loopback", ErrRelayUnavailable)
 		}

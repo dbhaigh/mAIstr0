@@ -134,6 +134,10 @@ func TestTaskHistorySyncCommitsOnlyAfterAllPages(t *testing.T) {
 		}
 	}
 	watermarks := taskmgr.SnapshotWatermarks(remoteTasks)
+	remote := taskmgr.NewManager()
+	if err := remote.ReplaceFromSyncFrom(remoteTasks, "task:worker"); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct {
 		name         string
@@ -165,11 +169,12 @@ func TestTaskHistorySyncCommitsOnlyAfterAllPages(t *testing.T) {
 				} else {
 					upper = watermarks
 				}
-				page, nextCursor, more, err := taskmgr.PageTasks(remoteTasks, cursor, upper, maxPageBytes)
+				page, err := remote.SyncPageForPeer(memory.SyncPageProtocolVersion, nil, cursor, upper, maxPageBytes)
 				if err != nil {
 					http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
 					return
 				}
+				nextCursor, more := page.Next, page.More
 				if err := memory.SetSyncHeadersVersion(w.Header(), upper, memory.SyncPageProtocolVersion); err != nil {
 					http.Error(w, err.Error(), http.StatusInternalServerError)
 					return
@@ -183,7 +188,7 @@ func TestTaskHistorySyncCommitsOnlyAfterAllPages(t *testing.T) {
 						return
 					}
 				}
-				if err := json.NewEncoder(w).Encode(page); err != nil {
+				if err := json.NewEncoder(w).Encode(page.Tasks); err != nil {
 					t.Errorf("encode task page: %v", err)
 				}
 			}))
@@ -216,6 +221,51 @@ func TestTaskHistorySyncCommitsOnlyAfterAllPages(t *testing.T) {
 			}
 			if gotWatermarks["task:worker"] != uint64(len(remoteTasks)) {
 				t.Fatalf("completed transfer watermarks = %v, want task:worker=%d", gotWatermarks, len(remoteTasks))
+			}
+		})
+	}
+}
+
+func TestTaskHistoryRejectsRetiredFetchAndAcknowledgesOnlySentSnapshot(t *testing.T) {
+	for _, retire := range []bool{true, false} {
+		t.Run(fmt.Sprintf("retire=%t", retire), func(t *testing.T) {
+			s := newTestServer(t)
+			if _, err := s.tasks.CreateChecked("initial", nil); err != nil {
+				t.Fatal(err)
+			}
+			before := s.tasks.Watermarks()
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					if retire {
+						s.Retire()
+						s.Reinstate()
+					}
+					if err := memory.SetSyncHeadersVersion(w.Header(), map[string]uint64{"task:worker": 1}, memory.SyncProtocolVersion); err != nil {
+						t.Error(err)
+					}
+					_, _ = io.WriteString(w, `[{"id":"remote","status":"completed","origin":"task:worker","sequence":1}]`)
+					return
+				}
+				if _, err := s.tasks.CreateChecked("new during push", nil); err != nil {
+					t.Error(err)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer peer.Close()
+			s.registry.Upsert(cluster.NodeStatus{ID: "worker", Address: peer.URL})
+			s.syncTaskHistory()
+			_, imported := s.tasks.Get("remote")
+			got := s.mem.PeerWatermarks("worker")
+			if retire {
+				if imported || len(got) != 0 {
+					t.Fatalf("stale fetch applied: imported=%t marks=%v", imported, got)
+				}
+				return
+			}
+			for origin, sequence := range before {
+				if !imported || got[origin] != sequence || s.tasks.Watermarks()[origin] <= sequence {
+					t.Fatalf("acknowledged unsent task: before=%v ack=%v current=%v", before, got, s.tasks.Watermarks())
+				}
 			}
 		})
 	}

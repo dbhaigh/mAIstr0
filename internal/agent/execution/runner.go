@@ -99,7 +99,7 @@ func NewRunner(configured Config) (*Runner, error) {
 	if !processTreeSupported() {
 		return nil, ErrProcessTreeUnsupported
 	}
-	workspace, err := canonicalWorkspace(configured.ApprovedWorkspace)
+	workspace, err := CanonicalDirectory(configured.ApprovedWorkspace)
 	if err != nil {
 		return nil, err
 	}
@@ -295,7 +295,7 @@ func terminationError(err error) error {
 }
 
 func (r *Runner) runProcess(ctx context.Context, args []string, request []byte, consume func([]byte) error) ([]byte, error) {
-	workspace, err := canonicalWorkspace(r.workspace)
+	workspace, err := CanonicalDirectory(r.workspace)
 	if err != nil || workspace != r.workspace {
 		return nil, ErrInvalidConfig
 	}
@@ -495,7 +495,8 @@ func validJSONObject(data []byte) bool {
 	return json.Unmarshal(data, &object) == nil && object != nil
 }
 
-func canonicalWorkspace(path string) (string, error) {
+// CanonicalDirectory resolves an existing absolute directory for external execution.
+func CanonicalDirectory(path string) (string, error) {
 	if path == "" || !filepath.IsAbs(path) || strings.ContainsRune(path, '\x00') {
 		return "", ErrInvalidConfig
 	}
@@ -508,6 +509,13 @@ func canonicalWorkspace(path string) (string, error) {
 		return "", ErrInvalidConfig
 	}
 	return filepath.Clean(resolved), nil
+}
+
+// PathWithin compares resolved paths lexically, including the parent itself.
+// It does not resolve symlinks or enforce filesystem isolation.
+func PathWithin(parent, candidate string) bool {
+	relative, err := filepath.Rel(parent, candidate)
+	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
 func processEnvironment(configured map[string]string) []string {

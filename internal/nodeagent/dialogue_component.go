@@ -11,7 +11,7 @@ import (
 	"github.com/maistr0/maistr0/internal/memory"
 )
 
-func (c *dialogueComponent) create(id, model, system string) *Dialogue {
+func (c *dialogueComponent) newDialogue(id, model, system string) *Dialogue {
 	if model == "" {
 		model = c.models.defaultModelName()
 	}
@@ -28,6 +28,11 @@ func (c *dialogueComponent) create(id, model, system string) *Dialogue {
 	if system != "" {
 		dlg.Messages = append(dlg.Messages, engine.ChatMessage{Role: "system", Content: system})
 	}
+	return dlg
+}
+
+func (c *dialogueComponent) create(id, model, system string) *Dialogue {
+	dlg := c.newDialogue(id, model, system)
 	c.dialoguesMu.Lock()
 	c.dialogues[id] = dlg
 	snapshot := cloneDialogue(dlg)
@@ -131,24 +136,16 @@ func (c *dialogueComponent) turnContext(ctx context.Context, id, model, system, 
 	c.dialoguesMu.Lock()
 	dlg, ok := c.dialogues[id]
 	if !ok {
-		resolved := model
-		if resolved == "" {
-			resolved = c.models.defaultModelName()
+		// Inventory refresh can call engines. A concurrent create or first
+		// turn may publish the dialogue while we resolve the model.
+		c.dialoguesMu.Unlock()
+		candidate := c.newDialogue(id, model, system)
+		c.dialoguesMu.Lock()
+		dlg, ok = c.dialogues[id]
+		if !ok {
+			dlg = candidate
+			c.dialogues[id] = dlg
 		}
-		if resolved == "" {
-			if enabled := c.models.enabledModels(); len(enabled) > 0 {
-				resolved = enabled[0].Name
-			}
-		}
-		dlg = &Dialogue{
-			ID: id, Model: resolved, System: system,
-			Messages:  make([]engine.ChatMessage, 0),
-			CreatedAt: time.Now(), UpdatedAt: time.Now(),
-		}
-		if system != "" {
-			dlg.Messages = append(dlg.Messages, engine.ChatMessage{Role: "system", Content: system})
-		}
-		c.dialogues[id] = dlg
 	}
 	if model != "" {
 		dlg.Model = model

@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/maistr0/maistr0/internal/cluster"
+	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/logging"
 	"github.com/maistr0/maistr0/internal/memory"
+	"github.com/maistr0/maistr0/internal/memorysync"
 	"github.com/maistr0/maistr0/internal/syncinterval"
 	"github.com/maistr0/maistr0/internal/taskmgr"
 	"github.com/maistr0/maistr0/internal/tasksync"
@@ -89,6 +91,7 @@ func (s *syncerComponent) syncPeerTaskHistoryWithContext(ctx context.Context) {
 	if ctx.Err() != nil || !s.standaloneLeader() {
 		return
 	}
+	ctx = httpx.WithWriteFence(ctx, s.standaloneLeader)
 	peers := s.peers()
 	client := s.memorySyncClient()
 	remoteSnapshots := make(map[string]tasksync.Snapshot)
@@ -113,6 +116,9 @@ func (s *syncerComponent) syncPeerTaskHistoryWithContext(ctx context.Context) {
 		if err != nil {
 			logging.FileErrorf("nodeagent", "FILE_ONLY: nodeagent: task history fetch from %s failed: %v", peer.ID, err)
 			continue
+		}
+		if ctx.Err() != nil || !s.standaloneLeader() {
+			return
 		}
 		if err := s.tasks.MergeFromReplicaFrom(tasks, "task:"+peer.ID); err != nil {
 			logging.FileErrorf("nodeagent", "FILE_ONLY: nodeagent: task history import from %s failed: %v", peer.ID, err)
@@ -140,13 +146,16 @@ func (s *syncerComponent) syncPeerTaskHistoryWithContext(ctx context.Context) {
 			version = remote.Version
 			watermarks = remote.Watermarks
 		}
-		tasks := s.tasks.SnapshotForPeer(version, watermarks)
+		if !s.standaloneLeader() {
+			return
+		}
+		tasks, sent := s.tasks.SnapshotAndWatermarksForPeer(version, watermarks)
 		err := postTaskSnapshotPagesWithContext(
 			ctx,
 			client,
 			strings.TrimRight(peer.Address, "/")+"/tasks/replica",
 			tasks,
-			taskmgr.SnapshotWatermarks(s.tasks.All()),
+			sent,
 			s.maxSyncBytes,
 			version,
 		)
@@ -154,8 +163,8 @@ func (s *syncerComponent) syncPeerTaskHistoryWithContext(ctx context.Context) {
 			logging.FileErrorf("nodeagent", "FILE_ONLY: nodeagent: task history replication to %s failed: %v", peer.ID, err)
 			continue
 		}
-		if s.memory != nil && fetched && memory.SupportsIncrementalSync(version) {
-			if err := s.memory.SetPeerWatermarks(peer.ID, taskmgr.SnapshotWatermarks(s.tasks.All())); err != nil {
+		if s.memory != nil && fetched && memory.SupportsIncrementalSync(version) && ctx.Err() == nil && s.standaloneLeader() {
+			if err := s.memory.SetPeerWatermarks(peer.ID, sent); err != nil {
 				logging.FileErrorf("nodeagent", "FILE_ONLY: nodeagent: task history watermark persistence for %s failed: %v", peer.ID, err)
 			}
 		}
@@ -189,6 +198,7 @@ func (s *syncerComponent) syncPeerMemoryWithContext(ctx context.Context) {
 	if ctx.Err() != nil || s.memory == nil || !s.standaloneLeader() {
 		return
 	}
+	ctx = httpx.WithWriteFence(ctx, s.standaloneLeader)
 	peers := s.peers()
 	client := s.memorySyncClient()
 	remoteSnapshots := make(map[string]memory.Snapshot)
@@ -217,18 +227,27 @@ func (s *syncerComponent) syncPeerMemoryWithContext(ctx context.Context) {
 			logging.FileErrorf("nodeagent", "FILE_ONLY: nodeagent: cluster memory fetch from %s failed: %v", peer.ID, err)
 			continue
 		}
+		records := memorysync.RecordCount(snapshot)
 		logging.FileInfof("nodeagent", "FILE_ONLY: nodeagent: memory sync direction=peer->node event=receive_complete %s peer_id=%s status=%d body_bytes=%d records=%d elapsed=%s",
-			syncLogFields(requestID, s.nodeID, time.Since(fetchStarted), "none"), peer.ID, status, bodyBytes, memorySyncRecordCount(snapshot), time.Since(fetchStarted))
+			syncLogFields(requestID, s.nodeID, time.Since(fetchStarted), "none"), peer.ID, status, bodyBytes, records, time.Since(fetchStarted))
 		mergeStarted := time.Now()
+		if ctx.Err() != nil || !s.standaloneLeader() {
+			return
+		}
 		if err := s.memory.MergeSnapshotFrom(snapshot, peer.ID); err != nil {
 			logging.FileErrorf("nodeagent", "FILE_ONLY: nodeagent: memory sync direction=peer->node event=merge_failed %s peer_id=%s body_bytes=%d elapsed=%s error=%v",
 				syncLogFields(requestID, s.nodeID, time.Since(mergeStarted), "merge"), peer.ID, bodyBytes, time.Since(mergeStarted), err)
 			logging.FileErrorf("nodeagent", "FILE_ONLY: nodeagent: cluster memory import from %s failed: %v", peer.ID, err)
 		} else {
+			// Only legacy peers need their records later, to deduplicate the
+			// push; incremental peers are filtered by watermarks alone.
+			if memory.SupportsIncrementalSync(snapshot.SyncVersion) {
+				snapshot = memory.Snapshot{SyncVersion: snapshot.SyncVersion, Watermarks: snapshot.Watermarks}
+			}
 			remoteSnapshots[peer.ID] = snapshot
 			peerVersions[peer.ID] = snapshot.SyncVersion
 			logging.FileInfof("nodeagent", "FILE_ONLY: nodeagent: memory sync direction=peer->node event=merge_complete %s peer_id=%s body_bytes=%d records=%d elapsed=%s",
-				syncLogFields(requestID, s.nodeID, time.Since(mergeStarted), "none"), peer.ID, bodyBytes, memorySyncRecordCount(snapshot), time.Since(mergeStarted))
+				syncLogFields(requestID, s.nodeID, time.Since(mergeStarted), "none"), peer.ID, bodyBytes, records, time.Since(mergeStarted))
 		}
 	}
 
@@ -238,6 +257,9 @@ func (s *syncerComponent) syncPeerMemoryWithContext(ctx context.Context) {
 		}
 		if !peer.Healthy || peer.ID == s.nodeID || peer.Address == "" {
 			continue
+		}
+		if !s.standaloneLeader() {
+			return
 		}
 		remoteSnapshot, fetched := remoteSnapshots[peer.ID]
 		peerVersion := 0
@@ -261,40 +283,39 @@ func (s *syncerComponent) syncPeerMemoryWithContext(ctx context.Context) {
 			}
 			outgoing = filtered
 		}
-		payload, err := memory.PayloadFromSnapshot(outgoing)
-		if err != nil {
+		if err := s.bufferMemorySnapshot(outgoing); err != nil {
 			logging.FileErrorf("nodeagent", "FILE_ONLY: nodeagent: memory sync direction=node->peer event=send_failed %s peer_id=%s stage=buffer error=%v",
 				syncLogFields(syncLogRequestID(nil), s.nodeID, 0, "buffer"), peer.ID, err)
-			continue
 		}
-		s.bufferMemoryPayload(payload)
 	}
 	if err := s.flushToClusterWithContext(ctx, peerVersions); err != nil && ctx.Err() == nil {
 		logging.FileErrorf("nodeagent", "FILE_ONLY: nodeagent: cluster memory batch flush failed: %v", err)
 	}
 }
 
-func (s *syncerComponent) bufferMemoryPayload(payload memory.Payload) {
-	if len(payload.RecordIDs) == 0 {
-		return
+// bufferMemorySnapshot queues the records of snapshot that are not already
+// buffered.
+func (s *syncerComponent) bufferMemorySnapshot(snapshot memory.Snapshot) error {
+	if memorysync.RecordCount(snapshot) == 0 {
+		return nil
 	}
 	s.memoryBufferMu.Lock()
 	defer s.memoryBufferMu.Unlock()
 	if s.memoryRecordIDs == nil {
 		s.memoryRecordIDs = make(map[string]struct{})
 	}
-	filtered, err := memory.PayloadDifference(payload, s.memoryRecordIDs)
+	filtered, err := memory.PayloadExcluding(snapshot, s.memoryRecordIDs)
 	if err != nil {
-		logging.FileErrorf("nodeagent", "FILE_ONLY: nodeagent: memory sync event=buffer_failed node_id=%s error=%v", s.nodeID, err)
-		return
+		return err
 	}
 	if len(filtered.RecordIDs) == 0 {
-		return
+		return nil
 	}
 	for _, id := range filtered.RecordIDs {
 		s.memoryRecordIDs[id] = struct{}{}
 	}
 	s.memoryBuffer = append(s.memoryBuffer, filtered)
+	return nil
 }
 
 func (s *syncerComponent) restoreMemoryPayloads(payloads []memory.Payload) {
@@ -398,7 +419,7 @@ func (s *syncerComponent) flushToClusterWithContext(ctx context.Context, peerVer
 			client,
 			strings.TrimRight(peer.Address, "/")+"/memory/sync",
 			bodies,
-			s.memory.Watermarks(),
+			batch.Snapshot.Watermarks,
 			peerVersions[peer.ID],
 		)
 		if err != nil {
@@ -406,6 +427,9 @@ func (s *syncerComponent) flushToClusterWithContext(ctx context.Context, peerVer
 				syncLogFields(requestID, s.nodeID, time.Since(started), "send"), peer.ID, sentBytes, time.Since(started), err)
 			flushErrors = append(flushErrors, fmt.Errorf("replicate memory to %s: %w", peer.ID, err))
 			continue
+		}
+		if err := httpx.CheckWriteFence(ctx); err != nil {
+			return requeue(err)
 		}
 		successfulPeers++
 		logging.FileInfof("nodeagent", "FILE_ONLY: nodeagent: memory sync direction=node->peer event=send_complete %s peer_id=%s status=%d body_bytes=%d elapsed=%s records=%d",

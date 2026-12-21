@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/maistr0/maistr0/internal/cluster"
+	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/memory"
 	"github.com/maistr0/maistr0/internal/scheduler"
 	"github.com/maistr0/maistr0/internal/shardgroup"
@@ -21,6 +22,7 @@ import (
 type dispatchJob struct {
 	taskID     string
 	assignment scheduler.Assignment
+	current    func() bool
 }
 
 type dispatchHTTPClient interface {
@@ -35,6 +37,7 @@ type dispatchHTTPClient interface {
 }
 
 type dispatcherComponent struct {
+	writeFence      func() func() bool
 	shards          *ShardManager
 	shardModel      *nodeClient
 	registry        *cluster.Registry
@@ -89,6 +92,9 @@ func newDispatcherComponent(
 		limit,
 		limit*64,
 		func(ctx context.Context, job dispatchJob) {
+			if job.current != nil {
+				ctx = httpx.WithWriteFence(ctx, job.current)
+			}
 			dispatcher.dispatchWithContext(ctx, job.taskID, job.assignment)
 		},
 		workpool.Options{PropagateSubmitterContext: false},
@@ -114,7 +120,7 @@ func (d *dispatcherComponent) schedulerNodes() []cluster.NodeStatus {
 			}
 		}
 	}
-	nodes := d.registry.Active()
+	nodes := d.registry.SchedulingNodes()
 	if d.shards != nil {
 		groups := d.shards.List()
 		selected := groups[:0]
@@ -125,14 +131,9 @@ func (d *dispatcherComponent) schedulerNodes() []cluster.NodeStatus {
 		}
 		nodes = shardgroup.SchedulerNodes(nodes, selected)
 	}
-	byID := make(map[string]*cluster.NodeStatus, len(nodes))
+	pending := d.tasks.PendingAssignmentsByNode()
 	for i := range nodes {
-		byID[nodes[i].ID] = &nodes[i]
-	}
-	for nodeID, pending := range d.tasks.PendingAssignmentsByNode() {
-		if node, ok := byID[nodeID]; ok {
-			node.QueuedTasks = pending
-		}
+		nodes[i].QueuedTasks = pending[nodes[i].ID]
 	}
 	return nodes
 }
@@ -149,7 +150,14 @@ func (d *dispatcherComponent) submitDispatch(taskID string, assignment scheduler
 	if d.pool == nil {
 		return errors.New("dispatch pool is unavailable")
 	}
-	return d.pool.TrySubmit(taskCtx, dispatchJob{taskID: taskID, assignment: assignment})
+	job := dispatchJob{taskID: taskID, assignment: assignment}
+	if d.writeFence != nil {
+		job.current = d.writeFence()
+		if !job.current() {
+			return httpx.ErrAuthorityChanged
+		}
+	}
+	return d.pool.TrySubmit(taskCtx, job)
 }
 
 type dispatchSnapshot struct {

@@ -90,7 +90,7 @@ func TestUpgradeRejoinTicketSurvivesRestartAndRestoresTrust(t *testing.T) {
 			NodeID: identity.ID(), AdvertiseAddr: "https://127.0.0.1:7451",
 		}}
 		return &orchestratorLink{
-			trust: &identityComponent{identity: identity}, configState: state,
+			trust: &identityComponent{identity: identity}, state: state,
 			orchestratorID: orchestratorIdentity.ID(), orchestratorAddr: httpsServer.URL,
 		}
 	}
@@ -156,7 +156,7 @@ func TestPrepareRejoinTicketRejectsNonHTTPSOrchestratorAddress(t *testing.T) {
 	}
 	link := &orchestratorLink{
 		trust:            &identityComponent{identity: nodeIdentity},
-		configState:      &agentState{cfg: config.NodeConfig{NodeID: nodeIdentity.ID()}},
+		state:            &agentState{cfg: config.NodeConfig{NodeID: nodeIdentity.ID()}},
 		orchestratorID:   orchestratorIdentity.ID(),
 		orchestratorAddr: "http://127.0.0.1:7450",
 	}
@@ -241,8 +241,8 @@ func TestTryPendingRejoinClearsTicketRejectedByOrchestrator(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := &orchestratorLink{
-		trust:       &identityComponent{identity: nodeIdentity},
-		configState: &agentState{cfg: config.NodeConfig{NodeID: nodeIdentity.ID()}},
+		trust: &identityComponent{identity: nodeIdentity},
+		state: &agentState{cfg: config.NodeConfig{NodeID: nodeIdentity.ID()}},
 	}
 	var statuses []cluster.UpgradeStatus
 	link.reportUpgradeStatus = func(status cluster.UpgradeStatus) {

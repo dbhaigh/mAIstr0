@@ -132,27 +132,18 @@ func (m *ShardManager) startOrRestart(ctx context.Context, id string, restart bo
 	m.groups[id] = current
 	m.mu.Unlock()
 	if err := m.persistCurrent(id); err != nil {
-		return m.failCreate(id, err)
+		return m.failCreate(ctx, id, err)
 	}
 	return m.startGroup(ctx, id, request)
 }
 
 func (m *ShardManager) claimMembers(id string, plan shard.ShardPlan, members []ShardGroupMember) error {
 	m.mu.Lock()
-	for otherID, other := range m.groups {
-		if otherID == id || other.State == ShardGroupStopped {
-			continue
-		}
-		for _, existing := range other.Members {
-			if other.State == ShardGroupFailed && !existing.Started {
-				continue
-			}
-			for _, member := range members {
-				if member.NodeID == existing.NodeID && member.EngineID == existing.EngineID {
-					m.mu.Unlock()
-					return fmt.Errorf("%w: engine %s on node %s belongs to group %s", errShardGroupConflict, member.EngineID, member.NodeID, otherID)
-				}
-			}
+	owners := m.engineOwnersLocked(id)
+	for _, member := range members {
+		if owner, owned := owners[shardEngineKey{member.NodeID, member.EngineID}]; owned {
+			m.mu.Unlock()
+			return fmt.Errorf("%w: engine %s on node %s belongs to group %s", errShardGroupConflict, member.EngineID, member.NodeID, owner)
 		}
 	}
 	group := m.groups[id]
@@ -162,4 +153,36 @@ func (m *ShardManager) claimMembers(id string, plan shard.ShardPlan, members []S
 	m.groups[id] = cloneShardGroup(group)
 	m.mu.Unlock()
 	return m.persistCurrent(id)
+}
+
+// shardEngineKey identifies one managed engine on one node.
+type shardEngineKey struct{ nodeID, engineID string }
+
+// engineOwners returns a snapshot of the managed engines that groups other than
+// excludeID hold. Placement uses it to skip those engines; claimMembers
+// re-checks ownership under m.mu because the snapshot can become stale while
+// placement lists engines over the network.
+func (m *ShardManager) engineOwners(excludeID string) map[shardEngineKey]string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.engineOwnersLocked(excludeID)
+}
+
+// engineOwnersLocked maps each engine held by a group other than excludeID to
+// that group's ID. A stopped group holds no engines; a failed group holds only
+// the members it started, which may still be running. The caller holds m.mu.
+func (m *ShardManager) engineOwnersLocked(excludeID string) map[shardEngineKey]string {
+	owners := make(map[shardEngineKey]string)
+	for otherID, other := range m.groups {
+		if otherID == excludeID || other.State == ShardGroupStopped {
+			continue
+		}
+		for _, member := range other.Members {
+			if other.State == ShardGroupFailed && !member.Started {
+				continue
+			}
+			owners[shardEngineKey{member.NodeID, member.EngineID}] = otherID
+		}
+	}
+	return owners
 }

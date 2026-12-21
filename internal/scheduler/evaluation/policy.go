@@ -5,23 +5,32 @@ package evaluation
 import (
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"strings"
 	"time"
 
 	"github.com/maistr0/maistr0/internal/cluster"
+	"github.com/maistr0/maistr0/internal/memory"
 	"github.com/maistr0/maistr0/internal/scheduler/score"
 )
 
 type Policy string
 
 const (
-	RoundRobin Policy = "round_robin"
-	LeastLoad  Policy = "least_loaded"
-	Capability Policy = "capability_aware"
-	Existing   Policy = "existing_scorer"
+	RoundRobin       Policy = "round_robin"
+	Random           Policy = "random"
+	LeastConnections Policy = "least_connections"
+	LeastLoad        Policy = "least_loaded"
+	Capability       Policy = "capability_aware"
+	Latency          Policy = "latency_aware"
+	Residency        Policy = "residency_aware"
+	Existing         Policy = "existing_scorer"
+	Adaptive         Policy = "adaptive_scorer"
 )
 
-func Policies() []Policy { return []Policy{RoundRobin, LeastLoad, Capability, Existing} }
+func Policies() []Policy {
+	return []Policy{RoundRobin, Random, LeastConnections, LeastLoad, Capability, Latency, Residency, Existing, Adaptive}
+}
 
 type Selection struct {
 	Node     int
@@ -34,19 +43,63 @@ type selector struct {
 	cursor       int
 	capabilities [][]string
 	config       score.ScoringConfig
+	random       *rand.Rand
+	resident     []string
+	history      memory.Store
+	costs        map[serviceKey]serviceCost
 }
 
-func newSelector(policy Policy, nodes []cluster.NodeStatus) (*selector, error) {
+type serviceKey struct {
+	node, model, task string
+}
+
+type serviceCost struct {
+	ewmaUS float64
+	count  int
+	at     time.Time
+}
+
+func newSelector(policy Policy, nodes []cluster.NodeStatus, seed int64) (*selector, error) {
+	s := &selector{policy: policy, config: score.DefaultScoringConfig(), resident: make([]string, len(nodes))}
 	switch policy {
-	case RoundRobin, LeastLoad, Capability, Existing:
+	case RoundRobin, LeastConnections, LeastLoad, Capability, Residency, Existing:
+	case Random:
+		s.random = rand.New(rand.NewPCG(uint64(seed), 1))
+	case Adaptive:
+		s.history = memory.NewInMemoryStore()
+	case Latency:
+		s.costs = make(map[serviceKey]serviceCost)
 	default:
 		return nil, fmt.Errorf("unknown evaluation policy %q", policy)
 	}
-	s := &selector{policy: policy, config: score.DefaultScoringConfig()}
 	for _, node := range nodes {
 		s.capabilities = append(s.capabilities, node.EffectiveCapabilities())
 	}
 	return s, nil
+}
+
+// Only finished executions provide observations. Queue time, future output
+// length and the trace's underlying service rates are not selector inputs.
+func (s *selector) observe(key serviceKey, success bool, elapsedUS int64, now time.Time) error {
+	if s.history != nil {
+		_, err := s.history.Record(memory.Experience{
+			NodeID: key.node, Model: key.model, TaskType: key.task, Success: success,
+			DurationMs: elapsedUS / 1000, CreatedAt: now,
+		})
+		return err
+	}
+	if s.costs != nil && success {
+		cost := s.costs[key]
+		if cost.count == 0 || now.Sub(cost.at) > 30*time.Second {
+			cost = serviceCost{ewmaUS: float64(elapsedUS)}
+		} else {
+			cost.ewmaUS += (float64(elapsedUS) - cost.ewmaUS) / 4
+		}
+		cost.count++
+		cost.at = now
+		s.costs[key] = cost
+	}
+	return nil
 }
 
 // All policies use production model/capability/resource eligibility and model
@@ -83,8 +136,28 @@ func (s *selector) choose(nodes []cluster.NodeStatus, task score.Subtask, exclud
 		load := node.ActiveTasks + node.QueuedTasks
 		var value float64
 		switch s.policy {
+		case Random:
+			// Reservoir sampling over eligible nodes, without an index slice.
+			if s.random.IntN(result.Eligible) == 0 {
+				result.Node = i
+			}
+			continue
+		case LeastConnections:
+			value = -float64(node.ActiveTasks)
 		case LeastLoad:
 			value = -float64(load) / float64(max(1, node.MaxConcurrentTasks))
+		case Latency:
+			cost := s.costs[serviceKey{node.ID, candidate.Model(), task.TaskType}]
+			estimate := 1e6
+			if cost.count >= 2 && now.Sub(cost.at) <= 30*time.Second {
+				estimate += (cost.ewmaUS - estimate) * float64(cost.count) / float64(cost.count+5)
+			}
+			value = -estimate * (1 + float64(load)/float64(node.MaxConcurrentTasks))
+		case Residency:
+			value = -float64(load) / float64(max(1, node.MaxConcurrentTasks))
+			if s.resident[i] == candidate.Model() {
+				value += 0.5
+			}
 		case Capability:
 			value = node.Hardware.Score*s.config.HardwareWeight +
 				float64(len(task.RequiredCapabilities))*s.config.RequiredCapMatchBonus
@@ -99,8 +172,12 @@ func (s *selector) choose(nodes []cluster.NodeStatus, task score.Subtask, exclud
 					}
 				}
 			}
-		case Existing:
-			value = score.ScorePreparedValue(node, task, candidate, load, 0, score.Experience{}, s.config, now)
+		case Existing, Adaptive:
+			var experience score.Experience
+			if s.history != nil {
+				experience.LearnedBias = s.history.LearnedBias(node.ID, candidate.Model(), task.TaskType)
+			}
+			value = score.ScorePreparedValue(node, task, candidate, load, 0, experience, s.config, now)
 		}
 		// Strict improvement preserves the production input-order tie break.
 		if value > best {

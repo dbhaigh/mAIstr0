@@ -87,7 +87,7 @@ type lifecycleUnavailableError string
 
 func (err lifecycleUnavailableError) Error() string { return string(err) }
 
-func (a *Agent) lifecycleControl(next http.Handler) http.Handler {
+func (a *Agent) requireOrchestratorForTLS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil {
 			next.ServeHTTP(w, r)
@@ -136,6 +136,6 @@ func isWorkRequest(path string) bool {
 func registerLifecycleRoutes(mux *http.ServeMux, agent *Agent) {
 	mux.Handle("GET /api/lifecycle/status", peeridentity.LoopbackOnly(http.HandlerFunc(agent.handleLifecycleStatus)))
 	mux.Handle("GET /api/lifecycle/authority", peeridentity.LoopbackOnly(http.HandlerFunc(agent.handleLifecycleAuthority)))
-	mux.Handle("POST /api/lifecycle/drain", peeridentity.LoopbackOnly(agent.lifecycleControl(http.HandlerFunc(agent.handleLifecycleDrain))))
-	mux.Handle("POST /api/lifecycle/stop", peeridentity.LoopbackOnly(agent.lifecycleControl(http.HandlerFunc(agent.handleLifecycleStop))))
+	mux.Handle("POST /api/lifecycle/drain", peeridentity.LoopbackOnly(agent.requireOrchestratorForTLS(http.HandlerFunc(agent.handleLifecycleDrain))))
+	mux.Handle("POST /api/lifecycle/stop", peeridentity.LoopbackOnly(agent.requireOrchestratorForTLS(http.HandlerFunc(agent.handleLifecycleStop))))
 }

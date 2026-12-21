@@ -4,8 +4,9 @@
 
 Keep the existing production scoring algorithm and weights. The simple
 baselines show useful tradeoffs, but none improves all workloads without a
-failure-rate or tail-latency regression. No adaptive production policy is
-proposed or enabled.
+failure-rate or tail-latency regression. Production continues to use learned
+bias where available; the new EWMA and residency policies are experiments only.
+See the [Phase 4 comparison](#phase-4-policy-comparison).
 
 This evaluation adds opt-in candidate diagnostics and a standalone, synthetic
 benchmark command. It does not change assignment ordering, capacity semantics,
@@ -16,14 +17,19 @@ API/storage contracts, configuration defaults, or GPU offload support.
 ### Planning
 
 1. [dispatcherComponent.schedulerNodes](../internal/orchestrator/dispatcher_component.go)
-   starts with the registry's healthy, ID-sorted snapshot, overlays managed shard
+   starts with the registry's healthy, ID-sorted snapshot
+   ([Registry.SchedulingNodes](../internal/cluster/registry.go), which omits
+   GPU, NPU and system telemetry histories), overlays managed shard
    advertisements, and includes pending task assignments as queued load.
+   Scoring uses the current `hardware` utilization fields and `TelemetryAt`,
+   not the histories.
 2. [AssignGraph and pickBest](../internal/scheduler/assign.go) traverse subtasks in
    graph order. Each assignment increments simulated load, and graph out-degree
    adds pending-dependent pressure for subsequent assignments.
-3. [score.Prepare](../internal/scheduler/score/score.go) requires a healthy node,
-   every required effective capability, and a compatible ready model. Model
-   specialty tags and minimum size affect eligibility. A missing model size
+3. [score.Prepare](../internal/scheduler/score/score.go) requires a healthy,
+   non-draining node, non-advisory required capabilities, and a compatible
+   ready model. Vision requires a vision tag; other specialties affect rank
+   rather than excluding general text requests. A missing model size
    retains the existing permissive minimum-size behavior.
 4. NPU-targeted models additionally require a compatible device/vendor/backend,
    a reported memory budget that fits, and applicable quantization/context
@@ -42,9 +48,34 @@ API/storage contracts, configuration defaults, or GPU offload support.
    registry snapshots. Equal model scores preserve advertised model order.
    Neither tie rule was changed.
 
-The scorer is pure and lock-free. Historical bias and measured token throughput
-are resolved by the caller before scoring; the benchmark uses no learned
-history. An assignment is a plan, not a capacity lease.
+The scorer is pure and lock-free. An assignment is a plan, not a capacity
+lease. Two different history signals are resolved outside the scorer:
+
+- [Learned bias](../internal/memory/bolt_learning.go) is the existing
+  node/model/task aggregate of success, duration and ratings. It starts at
+  two attempts, weights by `attempts / (attempts + 5)` and is bounded to
+  +/-10. A general fallback is distinct from a specific zero. Workflow
+  executions supply outcomes; transparent requests consume existing history
+  but do not add user content to it.
+- [Estimated throughput](../internal/memory/routing_history.go) uses median
+  successful output runes divided by four (at least one estimated token)
+  per elapsed second, matching node, model and task type within the latest
+  256 experiences. This is **not** a measured decode rate. A plan shares
+  one recent-history window across candidates and subtasks; it does not
+  freeze the separate learned-bias publications. Only latency preference
+  affects ranking through this estimate. Other requests still report the
+  winner's estimate; debug logging still resolves every eligible candidate.
+  The size fallback is `max(1, 24 / sqrt(sizeGB))`, using 7 for unknown size.
+  The load term is an estimate of 50 ms/GiB, not observed residency.
+
+Engine inventory readiness is not a resident-weight measurement. Legacy
+records without engine statuses remain compatible. CPU, GPU and NPU counters
+have separate availability flags and penalties; their percentages are not
+relative performance estimates. The router cannot infer engine-specific
+prompt speed, free GPU fit or exact token context from arbitrary provider
+JSON. The shard planner separately checks free device memory, weights and KV
+cost at the requested context. No synthetic network, load or decode rate
+is used as a production observation.
 
 ### Transparent routing and retries
 
@@ -63,13 +94,22 @@ Task dispatch also waits for dependencies before reserving capacity.
 
 [dispatchCapacityGate](../internal/orchestrator/capacity_gate.go) rechecks
 health/address identity. Capacity older than six seconds by `LastSeen` triggers
-a coalesced authenticated probe; probe failure ejects the node. A nonpositive
+a coalesced authenticated probe. Only a result for the same registration
+can refresh it or mark it unhealthy. A heartbeat, removal or loss of health
+supersedes an in-flight probe, including within a single clock tick. A nonpositive
 advertised concurrency limit retains the configured fallback limit.
 
 [nodeDispatchGate](../internal/orchestrator/node_dispatch_gate.go) accounts for
 both local reservations and externally reported occupancy. It acquires a node
 slot atomically, then the global dispatch slot, with cancellation rollback.
 Full nodes wait; no execution starts just because a planning score won.
+Before sending after a wait, ordinary transparent requests recheck health,
+draining, address, engine, model and protocol; workflows recheck the local
+assignment before marking the subtask started. A rejected assignment releases
+its reservation before reselection. These checks cannot prevent a failure
+after admission. Neither an ambiguous transport failure nor a committed
+stream is replayed. Direct generation still uses its existing worker-side
+admission rather than the transparent router's coordinator gate.
 
 Pipeline placement separately sorts complete ready-stage candidates by layer
 capacity, fast score, then node ID. Pipeline reservation acquires all members
@@ -138,8 +178,9 @@ enable them temporarily during investigations, not for overhead comparisons.
 Run from the repository root:
 
 ```powershell
-go run ./internal/scheduler/cmd/schedbench -seed 17 -requests 256 -iterations 100000 -repetitions 5 -output docs\scheduler-evaluation-seed17.json
-go run ./internal/scheduler/cmd/schedbench -seed 29 -requests 256 -iterations 100000 -repetitions 5 -output docs\scheduler-evaluation-seed29.json
+$env:GOMAXPROCS = '4'
+go run .\internal\scheduler\cmd\schedbench -seed 17 -requests 256 -iterations 10000 -repetitions 3 -output "$env:TEMP\phase4-17.json"
+go run .\internal\scheduler\cmd\schedbench -seed 29 -requests 256 -iterations 10000 -repetitions 3 -output "$env:TEMP\phase4-29.json"
 ```
 
 Omit `-output` for JSON on stdout. No model download, inference server, hardware
@@ -148,21 +189,35 @@ probe, recorded conversation, or dependency installation is needed.
 The [evaluation package](../internal/scheduler/evaluation/) supplies:
 
 - Round-robin: scan from a rotating cursor until the first eligible candidate.
+- Random: uniform reservoir sampling of eligible nodes, using its own seeded
+  PCG stream, independent of trace generation.
+- Least connections: fewest active requests, ignoring queued work and limits.
 - Least-loaded: lowest `(active + queued) / concurrency limit`, with stable ties.
 - Capability-aware: hardware plus required/preferred capability and GPU bonuses,
   intentionally without load/history adaptation.
+- Latency-aware: rank by estimated service time times
+  `1 + (active + queued) / slots`. Update only on successful completion,
+  per node/model/task. EWMA weight 1/4, prior one second, shrinkage
+  `n / (n + 5)` after two samples; reset after 30 seconds without a sample.
+  It does not know future output length or read the trace service rates.
+- Residency-aware: least-loaded plus half a slot of normalized preference
+  for the last successfully loaded model in the single-slot load scenario.
 - Existing scorer: production preparation and `ScorePreparedValue`, with the
-  default weights. A regression test compares its decisions directly with
+  default weights and no history. A regression test compares it directly with
   production planning, including queued and full nodes.
+- Adaptive scorer: the same scorer with real in-memory store `Record` and
+  `LearnedBias` applied to **simulated** completions and interrupted starts.
+  All traces use the default preference, so estimated tokens/s does not
+  affect ranking. No policy trains on a request still waiting in the queue.
 
-All four use the same production hard-eligibility and model-preparation
+All nine use the same production hard-eligibility and model-preparation
 predicates. The baselines compare node ranking, not independent model-selection
 algorithms. Round-robin can examine fewer candidates; counters record only those
 actually examined and found eligible.
 
 ### Trace and simulation model
 
-Each seed produces nine scenarios with eight nodes and 256 requests:
+Generator 2 keeps the nine original scenarios with eight nodes and 256 requests:
 homogeneous, heterogeneous, uneven model availability, missing/stale/future
 telemetry, long-running requests, bursts, simultaneous arrivals, node failures,
 and insufficient NPU memory.
@@ -175,13 +230,23 @@ contain eight arrivals every 600 ms. Failure cases interrupt nodes 3 and 7 for
 five-second windows. Normal heartbeats preserve each scenario's specified
 telemetry-age offset.
 
+It adds three controls. `model_switch` requests alternate models in blocks
+of four, with single-slot nodes, initially cold, 750 ms per switch or initial
+load. A load is counted as avoidable only if an eligible idle peer was
+already warm at start. A timeout cannot publish a new resident model.
+`speed_change` swaps 30 and 150 tokens/s at 10 s for new starts, with
+identical hardware scores, 2-37 ms network delay and 10-80 ms prefill.
+`device_pressure` varies GPU and NPU counters separately; two NPU nodes
+are ineligible due to excessive context and engine unavailability respectively.
+
 The deterministic discrete-event simulator:
 
 - Orders equal-time arrivals by trace index and uses per-node FIFO waits and
   atomic virtual reservations. Full nodes may receive plans, never extra slots.
-- Releases interrupted/expired work, skips abandoned queue entries, and retries
-  interrupted work after 100 ms on an untried node, up to five attempts. Every
-  synthetic node has one model, so node exclusion equals node/model exclusion.
+- Releases interrupted/expired work and skips abandoned queue entries.
+  Unlike generator 1, interrupted **running** requests fail without replay.
+  Only interrupted queued work can move after 100 ms to an untried node,
+  up to five assignments. Outage fixtures have one model per node.
 - Uses a 30-second request deadline. Failure/recovery/deadline events precede
   completion and arrivals at the same instant; completion exactly at the
   deadline is therefore a timeout.
@@ -190,7 +255,8 @@ The deterministic discrete-event simulator:
   Percentiles use nearest rank; utilization imbalance is population standard
   deviation. Its denominator includes downtime and ineligible nodes.
 
-TTFT is final successful start plus synthetic prefill minus original arrival;
+TTFT is final successful start plus synthetic prefill, network and load
+delays where specified, minus original arrival;
 service duration adds output tokens divided by synthetic service rate.
 Successful-only latency distributions must always be read with failure rate:
 dropping slow work can otherwise appear to improve the tail.
@@ -203,7 +269,7 @@ its amortized wall ns/op is throughput, not individual request latency.
 
 ### CPU and allocation measurements
 
-Each policy/scenario has five real ranking measurements, isolated from simulated
+Each policy/scenario has repeated ranking measurements, isolated from simulated
 service time. Each sample records actual iterations, wall ns/decision, process
 user-plus-kernel CPU ns/decision, allocation count, and allocated bytes.
 Process CPU uses Windows `GetProcessTimes` or Linux/macOS `getrusage`, not a
@@ -212,8 +278,10 @@ interval are observed. Windows CPU accounting remains quantized; compare repeate
 samples and avoid interpreting sub-tick differences as improvements.
 
 These samples include production model preparation and ranking, with effective
-capabilities already cached. They exclude snapshot construction, graph building,
-experience lookup, logging, reservation waits, network I/O, and inference.
+capabilities already cached and no completed outcomes or warm models in
+the timing loop. They include any cold policy lookups but exclude snapshot
+construction, graph building, outcome writes, logging, reservation waits,
+network I/O, and inference.
 Runtime allocation counters can include small background-runtime noise.
 
 For standard Go benchmarks, including complete assignment and diagnostics:
@@ -227,13 +295,63 @@ logging sink for comparisons. The default command does not rewrite global
 configuration or system settings. CPU accounting is supported on Windows,
 Linux, and macOS; other platforms return an explicit measurement error.
 
-No real inference was measured. There is no real model, context window,
+No real inference is measured by schedbench. There is no real model, context window,
 engine-specific throughput, or warm/cold inference claim in these results.
 The output records synthetic service/prefill parameters, timeout, outages,
 scoring configuration, Go/OS/architecture/parallelism metadata, and a SHA-256
 fingerprint of each complete generated cluster/trace.
 
-## Recorded findings
+## Phase 4 policy comparison
+
+Go 1.27.5, Windows amd64, 20 Dec 2026, commands above. The 216 simulations
+had zero invalid starts. All nine seed-17 original scenario hashes matched
+the saved pre-change binary; the four original policies reproduced every
+old simulation metric except in `node_failures`, where retry semantics
+deliberately changed. Three calibrated samples per case passed the CPU/time
+checks. Ranking alone is not end-to-end routing cost.
+
+Seed 17 heterogeneous cluster, 256 requests. Wait is the mean for **all**
+requests; p95/p99 are successful end-to-end times. Busy is the unweighted
+mean fraction of occupied slots per node, not accelerator utilization.
+Failures in the last column cover **all 12 traces** (3,072 requests per
+seed); the preceding failure column is for this heterogeneous trace alone.
+
+| Policy | Requests/s | Wait ms | p95 / p99 ms | Busy % | Failed | All failed 17 / 29 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Round robin | 4.63 | 5577 | 20964 / 27205 | 49.2 | 24 | 170 / 158 |
+| Random | 4.77 | 5824 | 19013 / 26498 | 50.1 | 21 | 134 / 123 |
+| Least connections | 3.40 | 10407 | 4750 / 24622 | 32.3 | 86 | 552 / 575 |
+| Least loaded | 11.32 | 19.7 | 2575 / 5000 | 78.1 | 0 | 34 / 29 |
+| Capability | 1.63 | 25104 | 28340 / 29994 | 12.5 | 174 | 2010 / 1949 |
+| Latency EWMA | 11.32 | 201.6 | 2250 / 3600 | 57.2 | 0 | 17 / 15 |
+| Residency | 11.32 | 19.7 | 2575 / 5000 | 78.1 | 0 | 34 / 29 |
+| Existing, no history | 11.24 | 85.8 | 2400 / 4350 | 67.2 | 0 | 29 / 28 |
+| Existing, adaptive | 11.11 | 100.6 | 2300 / 4300 | 63.5 | 0 | 27 / 24 |
+
+- Homogeneous seed 17: both existing variants, EWMA, least connections,
+  least loaded and residency tied at 11.93/s, zero queue and 1,312 ms p99.
+  Round robin added 3 ms mean wait, random 232 ms. Capability-only
+  concentrated work on the first node and failed 176 requests.
+- EWMA versus adaptive improved burst p99 (21.25 to 10.15 s and 18.40
+  to 9.45 s) and reduced total failures. But heterogeneous mean wait rose
+  from 101 to 202 ms and 112 to 268 ms. On speed change seed 17, p99
+  rose from 3.49 to 4.46 s. EWMA omits production quality preferences and
+  does not justify replacing the scorer. A confidence weight is not a
+  calibrated confidence interval: observations are selected by prior
+  placements and request lengths vary. Neither random exploration nor
+  extrapolating stale rates is justified by these traces.
+- On model switches, adaptive made 82 loads (22 / 21 with idle warm
+  alternatives on seeds 17 / 29); residency made 20 / 28 (1 / 0 avoidable).
+  Mean wait dropped from 39.4 / 63.3 to 8.6 / 10.0 ms. Round robin made
+  just eight loads on seed 17 because the four-request blocks align with
+  eight nodes. This is not evidence of actual weight residency. Without
+  reliable worker residency/eviction observations do not infer it from
+  model inventory or enable this policy.
+
+For matched routing measurements including a real local engine, see
+[Phase 4 routing](./performance-evaluation.md#phase-4-routing-and-scheduling).
+
+## Recorded findings (generator 1)
 
 Raw data:
 

@@ -329,26 +329,20 @@ func (c *stageComponent) prefillPipelineStage(
 	ctx context.Context,
 	request engine.PipelineStageRequest,
 ) (engine.PipelineStageOutput, error) {
-	active, err := c.pipelineRequest(request.Assignment, request.RequestID)
-	if err != nil {
-		return engine.PipelineStageOutput{}, err
-	}
-	if err := active.lock(ctx); err != nil {
-		return engine.PipelineStageOutput{}, err
-	}
-	defer active.unlock()
-	key := pipelineRequestKey(active.assignment, active.requestID)
-	if err := c.touchPipelineRequestLocked(key, active); err != nil {
-		return engine.PipelineStageOutput{}, err
-	}
-	output, err := active.runtime.PrefillPipelineStage(ctx, active.assignment, request)
-	c.schedulePipelineRequestExpiryLocked(key, active, c.requestIdleTimeout)
-	return output, err
+	return c.runPipelineStep(ctx, request, engine.PipelineStageEngineV2.PrefillPipelineStage)
 }
 
 func (c *stageComponent) decodePipelineStage(
 	ctx context.Context,
 	request engine.PipelineStageRequest,
+) (engine.PipelineStageOutput, error) {
+	return c.runPipelineStep(ctx, request, engine.PipelineStageEngineV2.DecodePipelineStage)
+}
+
+func (c *stageComponent) runPipelineStep(
+	ctx context.Context,
+	request engine.PipelineStageRequest,
+	step func(engine.PipelineStageEngineV2, context.Context, engine.StageAssignment, engine.PipelineStageRequest) (engine.PipelineStageOutput, error),
 ) (engine.PipelineStageOutput, error) {
 	active, err := c.pipelineRequest(request.Assignment, request.RequestID)
 	if err != nil {
@@ -362,7 +356,7 @@ func (c *stageComponent) decodePipelineStage(
 	if err := c.touchPipelineRequestLocked(key, active); err != nil {
 		return engine.PipelineStageOutput{}, err
 	}
-	output, err := active.runtime.DecodePipelineStage(ctx, active.assignment, request)
+	output, err := step(active.runtime, ctx, active.assignment, request)
 	c.schedulePipelineRequestExpiryLocked(key, active, c.requestIdleTimeout)
 	return output, err
 }

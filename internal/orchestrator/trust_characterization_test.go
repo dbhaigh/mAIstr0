@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/maistr0/maistr0/internal/closeutil"
 	"github.com/maistr0/maistr0/internal/peeridentity"
 )
 
@@ -98,6 +100,38 @@ func nodeJoin(node *peeridentity.Identity, pin string) pairingJoinRequest {
 		ID: node.ID(), Role: "node", PIN: pin, CertificatePEM: node.CertificatePEM(),
 		ClusterID: "test-cluster", RaftAddress: "192.0.2.200:7454",
 		PeerAddr: "https://192.0.2.200:7451",
+	}
+}
+
+func TestEjectionDuringRegistrationCannotRestoreWorker(t *testing.T) {
+	f := newTrustFixture(t)
+	node := trustNode(t, "worker")
+	if err := f.identity.TrustPeerDetails(node.ID(), node.CertificatePEM(), "node", "https://worker:7451"); err != nil {
+		t.Fatal(err)
+	}
+	handler := f.identity.RequireTrustedPeer(f.srv.fenceStateChangingRequests(f.srv.Mux()))
+	body, send := io.Pipe()
+	defer closeutil.Discard(body)
+	req := httptest.NewRequest(http.MethodPost, "/api/nodes/register", body)
+	req.TLS = trustTLS(t, node)
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer closeutil.Discard(body)
+		handler.ServeHTTP(w, req)
+	}()
+	if _, err := io.WriteString(send, `{"id":"worker",`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.identity.EjectNode(node.ID()); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(send, `"address":"https://worker:7451"}`)
+	_ = send.Close()
+	<-done
+	if _, ok := f.srv.registry.Get(node.ID()); ok || w.Code < 400 {
+		t.Fatalf("ejected worker re-registered: status=%d registered=%t", w.Code, ok)
 	}
 }
 

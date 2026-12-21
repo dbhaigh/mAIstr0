@@ -21,6 +21,23 @@ func saveTaskAndCheckpoint(store Store, task *Task, checkpoint *Checkpoint) erro
 	return store.Save(task)
 }
 
+// saveTasksAndCheckpoints saves tasks[i] with checkpoints[i] in order and
+// returns how many leading pairs were saved. Stores without a batch method
+// save pair by pair, so wrappers that intercept single saves still see each.
+func saveTasksAndCheckpoints(store Store, tasks []*Task, checkpoints []*Checkpoint) (int, error) {
+	if batchStore, ok := store.(interface {
+		SaveTasksAndCheckpoints([]*Task, []*Checkpoint) (int, error)
+	}); ok {
+		return batchStore.SaveTasksAndCheckpoints(tasks, checkpoints)
+	}
+	for i := range tasks {
+		if err := saveTaskAndCheckpoint(store, tasks[i], checkpoints[i]); err != nil {
+			return i, err
+		}
+	}
+	return len(tasks), nil
+}
+
 // Checkpoint stores a durable snapshot of task execution state at a consistent frontier.
 type Checkpoint struct {
 	ID        string               `json:"id"`

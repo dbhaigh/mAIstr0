@@ -16,6 +16,7 @@ import (
 	"github.com/maistr0/maistr0/internal/engine"
 	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/memory"
+	"github.com/maistr0/maistr0/internal/memorysync"
 	"github.com/maistr0/maistr0/internal/scheduler"
 	"github.com/maistr0/maistr0/internal/syncinterval"
 )
@@ -444,7 +445,13 @@ func (a *Agent) syncOrchestratorMemoryWithContext(ctx context.Context, addr stri
 	if a.mem == nil {
 		return fmt.Errorf("memory store unavailable")
 	}
-	peerID := a.getOrchestratorID()
+	view := a.orchestratorLink.selection()
+	if view.address != "" && view.address != addr {
+		return errCoordinatorChanged
+	}
+	current := func() bool { return a.orchestratorLink.selection() == view }
+	ctx = httpx.WithWriteFence(ctx, current)
+	peerID := view.id
 	if peerID == "" {
 		peerID = addr
 	}
@@ -466,21 +473,27 @@ func (a *Agent) syncOrchestratorMemoryWithContext(ctx context.Context, addr stri
 		return fmt.Errorf("fetch merged snapshot: %w", err)
 	}
 	logging.FileInfof("nodeagent", "FILE_ONLY: nodeagent: memory sync direction=orchestrator->node event=receive_complete %s peer=%s status=%d body_bytes=%d records=%d elapsed=%s",
-		syncLogFields(requestID, a.cfg.NodeID, time.Since(fetchStarted), "none"), addr, status, bodyBytes, memorySyncRecordCount(remoteSnapshot), time.Since(fetchStarted))
+		syncLogFields(requestID, a.cfg.NodeID, time.Since(fetchStarted), "none"), addr, status, bodyBytes, memorysync.RecordCount(remoteSnapshot), time.Since(fetchStarted))
 	mergeStarted := time.Now()
+	if !current() {
+		return errCoordinatorChanged
+	}
 	if err := a.mem.MergeSnapshotFrom(remoteSnapshot, peerID); err != nil {
 		logging.FileErrorf("nodeagent", "FILE_ONLY: nodeagent: memory sync direction=orchestrator->node event=merge_failed %s peer=%s body_bytes=%d elapsed=%s error=%v",
 			syncLogFields(requestID, a.cfg.NodeID, time.Since(mergeStarted), "merge"), addr, bodyBytes, time.Since(mergeStarted), err)
 		return fmt.Errorf("merge orchestrator snapshot: %w", err)
 	}
 	logging.FileInfof("nodeagent", "FILE_ONLY: nodeagent: memory sync direction=orchestrator->node event=merge_complete %s peer=%s body_bytes=%d records=%d elapsed=%s",
-		syncLogFields(requestID, a.cfg.NodeID, time.Since(mergeStarted), "none"), addr, bodyBytes, memorySyncRecordCount(remoteSnapshot), time.Since(mergeStarted))
+		syncLogFields(requestID, a.cfg.NodeID, time.Since(mergeStarted), "none"), addr, bodyBytes, memorysync.RecordCount(remoteSnapshot), time.Since(mergeStarted))
 
 	snapshot, err := memory.LoadSnapshotForPeer(a.mem, remoteSnapshot.SyncVersion, remoteSnapshot.Watermarks)
 	if err != nil {
 		return fmt.Errorf("read local snapshot: %w", err)
 	}
-	if memorySyncRecordCount(snapshot) == 0 {
+	if !current() {
+		return errCoordinatorChanged
+	}
+	if memorysync.RecordCount(snapshot) == 0 {
 		if memory.SupportsIncrementalSync(remoteSnapshot.SyncVersion) {
 			if err := a.mem.SetPeerWatermarks(peerID, snapshot.Watermarks); err != nil {
 				return fmt.Errorf("persist orchestrator watermarks: %w", err)
@@ -506,13 +519,13 @@ func (a *Agent) syncOrchestratorMemoryWithContext(ctx context.Context, addr stri
 		totalBodyBytes += int64(len(body))
 	}
 	logging.FileInfof("nodeagent", "FILE_ONLY: nodeagent: memory sync direction=node->orchestrator event=send_start %s peer=%s body_bytes=%d pages=%d records=%d",
-		syncLogFields(requestID, a.cfg.NodeID, time.Since(postStarted), "none"), addr, totalBodyBytes, len(bodies), memorySyncRecordCount(snapshot))
+		syncLogFields(requestID, a.cfg.NodeID, time.Since(postStarted), "none"), addr, totalBodyBytes, len(bodies), memorysync.RecordCount(snapshot))
 	sentBytes, err := postMemorySnapshotPagesWithContext(
 		ctx,
 		a.memorySyncClient,
 		strings.TrimRight(addr, "/")+"/api/memory/sync",
 		bodies,
-		a.mem.Watermarks(),
+		snapshot.Watermarks,
 		remoteSnapshot.SyncVersion,
 	)
 	if err != nil {
@@ -522,6 +535,9 @@ func (a *Agent) syncOrchestratorMemoryWithContext(ctx context.Context, addr stri
 	}
 	logging.FileInfof("nodeagent", "FILE_ONLY: nodeagent: memory sync direction=node->orchestrator event=send_complete %s peer=%s status=%d body_bytes=%d elapsed=%s",
 		syncLogFields(requestID, a.cfg.NodeID, time.Since(postStarted), "none"), addr, http.StatusOK, sentBytes, time.Since(postStarted))
+	if !current() {
+		return errCoordinatorChanged
+	}
 	if memory.SupportsIncrementalSync(remoteSnapshot.SyncVersion) {
 		if err := a.mem.SetPeerWatermarks(peerID, snapshot.Watermarks); err != nil {
 			logging.FileErrorf("nodeagent", "FILE_ONLY: nodeagent: memory sync direction=node->orchestrator event=watermark_persist_failed %s peer=%s error=%v",

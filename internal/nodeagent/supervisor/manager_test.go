@@ -363,6 +363,27 @@ func TestRemoteRPCBindIsRejectedEvenWithCompatibilityFlag(t *testing.T) {
 	}
 }
 
+func TestRPCHandshakeFailureRejectsHealthyLocalFallback(t *testing.T) {
+	binary := buildFakeEngine(t)
+	manager, err := New(testConfig(binary, config.ManagedEngineLlamaServer, freePort(t)), testOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeutil.Discard(manager)
+	manager.SetRPCRelayController(testRPCRelayController{})
+	plan := &ShardPlan{TensorSplit: "2", RPCRelays: []RPCRelayTarget{{PeerID: "worker", Address: "192.0.2.1:7452"}}}
+	t.Setenv("MAISTR0_FAKE_ENGINE_MODE", "rpc-mismatch")
+	err = manager.Start(t.Context(), "test-engine", plan)
+	status, _ := manager.Status("test-engine")
+	if err == nil || !strings.Contains(err.Error(), "RPC handshake") || status.State != stateFailed || status.PID != 0 {
+		t.Fatalf("local fallback after RPC failure: status=%+v err=%v", status, err)
+	}
+	t.Setenv("MAISTR0_FAKE_ENGINE_MODE", "http")
+	if err := manager.Start(t.Context(), "test-engine", plan); err != nil {
+		t.Fatalf("clean launch inherited handshake failure: %v", err)
+	}
+}
+
 func TestLlamaServerRPCRelayPlanBecomesLoopbackArgv(t *testing.T) {
 	binary := buildFakeEngine(t)
 	cfg := testConfig(binary, config.ManagedEngineLlamaServer, freePort(t))

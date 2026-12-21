@@ -24,6 +24,23 @@ import (
 	"github.com/maistr0/maistr0/internal/fileguard"
 )
 
+func TestHTTPSPeerAddressPreservesOriginOnly(t *testing.T) {
+	for addr, want := range map[string]string{
+		"https://Node.Example:7443/": "https://Node.Example:7443",
+		"https://[::1]":              "https://[::1]",
+	} {
+		if got, ok := HTTPSPeerAddress(addr); !ok || got != want {
+			t.Errorf("address %q: got %q, %v", addr, got, ok)
+		}
+	}
+	for _, addr := range []string{"", "https://", "http://node", " https://node", "https://user@node",
+		"https://node/path", "https://node?q=x", "https://node#fragment", "https://node:bad"} {
+		if _, ok := HTTPSPeerAddress(addr); ok {
+			t.Errorf("accepted %q", addr)
+		}
+	}
+}
+
 func TestPairingPINIsSingleUse(t *testing.T) {
 	identity, err := Open(filepath.Join(t.TempDir(), "identity.json"), "orchestrator")
 	if err != nil {

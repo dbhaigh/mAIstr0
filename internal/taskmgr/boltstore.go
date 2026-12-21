@@ -91,30 +91,77 @@ func (s *boltStore) SaveCheckpoint(checkpoint *Checkpoint) error {
 }
 
 func (s *boltStore) SaveTaskAndCheckpoint(task *Task, checkpoint *Checkpoint) error {
+	encodedTask, encodedCheckpoint, err := encodeTaskAndCheckpoint(task, checkpoint)
+	if err != nil {
+		return err
+	}
+	return s.db.Batch(func(tx *bolt.Tx) error {
+		return putTaskAndCheckpoint(tx, task, checkpoint, encodedTask, encodedCheckpoint)
+	})
+}
+
+// maxSyncTxBytes bounds the encoded task and checkpoint bytes that one
+// transaction holds while a batch of synchronized tasks is saved.
+const maxSyncTxBytes = 4 << 20
+
+// SaveTasksAndCheckpoints saves tasks[i] with checkpoints[i] in as few
+// transactions as maxSyncTxBytes allows. It returns how many leading pairs are
+// durable; on error, the pairs after them were not saved.
+func (s *boltStore) SaveTasksAndCheckpoints(tasks []*Task, checkpoints []*Checkpoint) (int, error) {
+	if len(checkpoints) != len(tasks) {
+		return 0, fmt.Errorf("taskmgr: %d checkpoints for %d tasks", len(checkpoints), len(tasks))
+	}
+	saved := 0
+	for saved < len(tasks) {
+		next := saved
+		err := s.db.Update(func(tx *bolt.Tx) error {
+			for size := 0; next < len(tasks) && size < maxSyncTxBytes; next++ {
+				encodedTask, encodedCheckpoint, err := encodeTaskAndCheckpoint(tasks[next], checkpoints[next])
+				if err != nil {
+					return err
+				}
+				if err := putTaskAndCheckpoint(tx, tasks[next], checkpoints[next], encodedTask, encodedCheckpoint); err != nil {
+					return err
+				}
+				size += len(encodedTask) + 2*len(encodedCheckpoint)
+			}
+			return nil
+		})
+		if err != nil {
+			return saved, err
+		}
+		saved = next
+	}
+	return saved, nil
+}
+
+func encodeTaskAndCheckpoint(task *Task, checkpoint *Checkpoint) ([]byte, []byte, error) {
 	if task == nil || task.ID == "" {
-		return fmt.Errorf("taskmgr: task id is required")
+		return nil, nil, fmt.Errorf("taskmgr: task id is required")
 	}
 	if checkpoint == nil || checkpoint.ID == "" || checkpoint.TaskID != task.ID {
-		return fmt.Errorf("taskmgr: checkpoint id and matching task id are required")
+		return nil, nil, fmt.Errorf("taskmgr: checkpoint id and matching task id are required")
 	}
 	encodedTask, err := json.Marshal(task)
 	if err != nil {
-		return fmt.Errorf("taskmgr: encode task %s: %w", task.ID, err)
+		return nil, nil, fmt.Errorf("taskmgr: encode task %s: %w", task.ID, err)
 	}
 	encodedCheckpoint, err := json.Marshal(checkpoint)
 	if err != nil {
-		return fmt.Errorf("taskmgr: encode checkpoint %s: %w", checkpoint.ID, err)
+		return nil, nil, fmt.Errorf("taskmgr: encode checkpoint %s: %w", checkpoint.ID, err)
 	}
-	return s.db.Batch(func(tx *bolt.Tx) error {
-		if err := tx.Bucket([]byte("tasks")).Put([]byte(task.ID), encodedTask); err != nil {
-			return err
-		}
-		bucket := tx.Bucket([]byte("checkpoints"))
-		if err := bucket.Put([]byte(checkpoint.ID), encodedCheckpoint); err != nil {
-			return err
-		}
-		return bucket.Put([]byte("latest:"+task.ID), encodedCheckpoint)
-	})
+	return encodedTask, encodedCheckpoint, nil
+}
+
+func putTaskAndCheckpoint(tx *bolt.Tx, task *Task, checkpoint *Checkpoint, encodedTask, encodedCheckpoint []byte) error {
+	if err := tx.Bucket([]byte("tasks")).Put([]byte(task.ID), encodedTask); err != nil {
+		return err
+	}
+	bucket := tx.Bucket([]byte("checkpoints"))
+	if err := bucket.Put([]byte(checkpoint.ID), encodedCheckpoint); err != nil {
+		return err
+	}
+	return bucket.Put([]byte("latest:"+task.ID), encodedCheckpoint)
 }
 
 func (s *boltStore) Checkpoints(taskID string) ([]Checkpoint, error) {

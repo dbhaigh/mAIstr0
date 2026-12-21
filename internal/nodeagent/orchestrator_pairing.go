@@ -31,16 +31,17 @@ func (c *orchestratorLink) pairLocal(orchestratorID, certificatePEM, address str
 	if err := c.trust.TrustPeerDetails(orchestratorID, certificatePEM, "orchestrator", address); err != nil {
 		return err
 	}
-	c.setLocalOrchestratorID(orchestratorID)
-	c.setOrchestratorAddr(address)
-	c.setOrchestratorID(orchestratorID)
+	c.orchMu.Lock()
+	c.localOrchestratorID = orchestratorID
+	c.selectLocked(orchestratorID, address)
+	c.orchMu.Unlock()
 	return nil
 }
 
 func (c *orchestratorLink) pairOrchestratorContext(ctx context.Context, candidate orchestratorCandidate) error {
 	allowSubnetAutoPair := c.trust.IsTrustedID(candidate.id) || !c.trust.HasTrustedOrchestrator()
 	return c.pairWithAddressContextAndSubnetPolicy(
-		ctx, candidate.address, candidate.id, c.configState.configSnapshot().PairingPIN, allowSubnetAutoPair,
+		ctx, candidate.address, candidate.id, c.state.configSnapshot().PairingPIN, allowSubnetAutoPair,
 	)
 }
 
@@ -118,7 +119,7 @@ func (c *orchestratorLink) pairWithAddressContextAndSubnetRequirement(
 	} else {
 		logging.Infof("nodeagent", "nodeagent: starting pairing with orchestrator at %s", address)
 	}
-	cfg := c.configState.configSnapshot()
+	cfg := c.state.configSnapshot()
 	transport := c.trust.BootstrapTransport()
 	if useSubnetPairing {
 		transport = c.trust.BootstrapTransportForLANID(expectedID)
@@ -165,6 +166,7 @@ func (c *orchestratorLink) pairWithAddressContextAndSubnetRequirement(
 		return fmt.Errorf("prepare pairing request: %w", err)
 	}
 	request.Header.Set("Content-Type", "application/json")
+	view := c.selection()
 	resp, err := client.Do(request)
 	if err != nil {
 		return fmt.Errorf("pair with orchestrator at %s: %w", address, err)
@@ -184,7 +186,7 @@ func (c *orchestratorLink) pairWithAddressContextAndSubnetRequirement(
 	if err := json.Unmarshal(data, &result); err != nil {
 		return fmt.Errorf("decode pairing response: %w", err)
 	}
-	if err := c.applyOrchestratorPairingResponse(result, resp.TLS, expectedID, address); err != nil {
+	if err := c.applyOrchestratorPairingResponse(result, resp.TLS, expectedID, address, view); err != nil {
 		return err
 	}
 	logging.Infof("nodeagent", "nodeagent: successfully paired with orchestrator %s at %s", result.ID, address)
@@ -221,8 +223,9 @@ func (c *orchestratorLink) applyOrchestratorPairingResponse(
 	result nodePairingResponse,
 	connection *tls.ConnectionState,
 	expectedID, address string,
+	view coordinatorSelection,
 ) error {
-	cfg := c.configState.configSnapshot()
+	cfg := c.state.configSnapshot()
 	if result.Role != "orchestrator" || result.ID == "" || (expectedID != "" && result.ID != expectedID) {
 		return fmt.Errorf("pairing server identity %q does not match discovered orchestrator %q", result.ID, expectedID)
 	}
@@ -242,6 +245,9 @@ func (c *orchestratorLink) applyOrchestratorPairingResponse(
 			}
 		}
 	}
+	if c.selection() != view {
+		return errCoordinatorChanged
+	}
 	if err := c.applyBlockedNodeIDs(result.BlockedNodeIDs, result.ID); err != nil {
 		return fmt.Errorf("apply pairing blocklist: %w", err)
 	}
@@ -256,9 +262,10 @@ func (c *orchestratorLink) applyOrchestratorPairingResponse(
 			return fmt.Errorf("trust paired peer %q: %w", id, err)
 		}
 	}
-	c.configState.clearPairingPIN()
-	c.setOrchestratorAddr(address)
-	c.setOrchestratorID(result.ID)
+	if !c.selectIfCurrent(view, result.ID, address, false) {
+		return errCoordinatorChanged
+	}
+	c.state.clearPairingPIN()
 	return nil
 }
 
@@ -267,7 +274,7 @@ func (c *orchestratorLink) applyBlockedNodeIDs(ids []string, orchestratorID stri
 		return nil
 	}
 	for _, id := range ids {
-		if id == orchestratorID || id == c.configState.configSnapshot().NodeID {
+		if id == orchestratorID || id == c.state.configSnapshot().NodeID {
 			return errors.New("ejection blocklist contains the coordinator or local node")
 		}
 	}

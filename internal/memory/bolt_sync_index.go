@@ -167,6 +167,12 @@ func (s *boltStore) loadPageSnapshot(
 	localUpper := s.Watermarks()
 	if upper == nil {
 		upper = cloneWatermarks(localUpper)
+	} else {
+		for origin, sequence := range upper {
+			if sequence > localUpper[origin] {
+				return Snapshot{}, nil, nil, false, errors.New("memory: sync page upper bound exceeds published watermarks")
+			}
+		}
 	}
 	if cursor == nil {
 		cursor = make(map[string]uint64)

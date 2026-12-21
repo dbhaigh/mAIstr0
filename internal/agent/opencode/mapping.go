@@ -1,14 +1,13 @@
 package opencode
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/maistr0/maistr0/internal/agent"
 	"github.com/maistr0/maistr0/internal/agent/execution"
 )
 
@@ -22,57 +21,8 @@ type sessionMapping struct {
 	PendingID string `json:"pending_id,omitempty"`
 }
 
-func ensureMappingDirectory(path string) (string, error) {
-	if path == "" || !filepath.IsAbs(path) || strings.ContainsRune(path, '\x00') {
-		return "", ErrInvalidConfiguration
-	}
-	if err := os.MkdirAll(path, 0o700); err != nil {
-		return "", ErrSessionMapping
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return "", ErrSessionMapping
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", ErrSessionMapping
-	}
-	return filepath.Clean(resolved), nil
-}
-
-func canonicalDirectory(path string) (string, error) {
-	if path == "" || !filepath.IsAbs(path) || strings.ContainsRune(path, '\x00') {
-		return "", execution.ErrInvalidConfig
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", execution.ErrInvalidConfig
-	}
-	info, err := os.Stat(resolved)
-	if err != nil || !info.IsDir() {
-		return "", execution.ErrInvalidConfig
-	}
-	return filepath.Clean(resolved), nil
-}
-
 func pathsOverlap(first, second string) bool {
-	return pathWithin(first, second) || pathWithin(second, first)
-}
-
-func pathWithin(parent, candidate string) bool {
-	relative, err := filepath.Rel(parent, candidate)
-	if err != nil {
-		return false
-	}
-	if relative == "." {
-		return true
-	}
-	return relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
-}
-
-func mappingFilename(sessionID string) string {
-	digest := sha256.Sum256([]byte(sessionID))
-	return hex.EncodeToString(digest[:]) + ".json"
+	return execution.PathWithin(first, second) || execution.PathWithin(second, first)
 }
 
 func saveMapping(directory string, mapping sessionMapping) error {
@@ -106,7 +56,7 @@ func saveMapping(directory string, mapping sessionMapping) error {
 	if err := temp.Close(); err != nil {
 		return ErrSessionMapping
 	}
-	target := filepath.Join(directory, mappingFilename(mapping.SessionID))
+	target := filepath.Join(directory, agent.MappingFilename(mapping.SessionID))
 	if info, err := os.Lstat(target); err == nil {
 		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
 			return ErrSessionMapping
@@ -124,7 +74,7 @@ func loadMapping(directory, sessionID string) (sessionMapping, error) {
 	if strings.TrimSpace(sessionID) == "" || strings.ContainsRune(sessionID, '\x00') {
 		return sessionMapping{}, ErrSessionMapping
 	}
-	path := filepath.Join(directory, mappingFilename(sessionID))
+	path := filepath.Join(directory, agent.MappingFilename(sessionID))
 	info, err := os.Lstat(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -150,7 +100,7 @@ func loadMapping(directory, sessionID string) (sessionMapping, error) {
 }
 
 func removeMapping(directory, sessionID string) error {
-	err := os.Remove(filepath.Join(directory, mappingFilename(sessionID)))
+	err := os.Remove(filepath.Join(directory, agent.MappingFilename(sessionID)))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

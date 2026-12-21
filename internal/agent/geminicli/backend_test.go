@@ -64,7 +64,7 @@ func TestGeminiProcessHelper(t *testing.T) {
 		}
 		writeGeminiSuccess(sessionID)
 	case "resumed turn":
-		if resumeID == "" || sessionID != "" || !validSessionID(resumeID) {
+		if resumeID == "" || sessionID != "" || !agent.ValidSessionUUID(resumeID) {
 			os.Exit(26)
 		}
 		writeGeminiEvent(`{"type":"init","session_id":"` + resumeID + `","model":"fake-model"}`)

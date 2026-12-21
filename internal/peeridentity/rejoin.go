@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -189,12 +188,11 @@ func validateRejoinPeerAddress(address string) (string, error) {
 	if address == "" {
 		return "", nil
 	}
-	parsed, err := url.Parse(address)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
-		(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+	normalized, ok := HTTPSPeerAddress(address)
+	if !ok {
 		return "", ErrRejoinPeerAddress
 	}
-	return "https://" + parsed.Host, nil
+	return normalized, nil
 }
 
 // StorePendingRejoinTicket writes the raw one-use token to a protected

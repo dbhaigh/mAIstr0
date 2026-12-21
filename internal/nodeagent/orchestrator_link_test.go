@@ -17,6 +17,56 @@ import (
 	"github.com/maistr0/maistr0/internal/peeridentity"
 )
 
+func TestDelayedCoordinatorRepliesAfterHandoff(t *testing.T) {
+	for _, operation := range []string{"registration", "legacy policy", "events"} {
+		t.Run(operation, func(t *testing.T) {
+			f := newAuthorityFixture(t, "handoff-worker")
+			link := f.agent.orchestratorLink
+			if err := f.previous.TrustPeer(f.agent.ID(), f.agent.identity.CertificatePEM()); err != nil {
+				t.Fatal(err)
+			}
+			var applied, called atomic.Bool
+			link.applyPairingPolicy = func(bool) error { applied.Store(true); return nil }
+			server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called.Store(true)
+				f.agent.setOrchestratorID(f.current.ID())
+				switch operation {
+				case "registration":
+					w.WriteHeader(http.StatusNoContent)
+				case "legacy policy":
+					writeJSON(w, http.StatusOK, map[string]bool{"require_pairing_verification": false})
+				case "events":
+					f.agent.setOrchestratorID(f.previous.ID())
+					_, _ = w.Write([]byte("data: {\"nodes\":[{\"id\":\"obsolete\"}]}\n\n"))
+				}
+			}))
+			server.TLS = f.previous.ServerTLSConfig()
+			server.StartTLS()
+			defer server.Close()
+			f.agent.setOrchestratorAddr(server.URL)
+			f.agent.setOrchestratorID(f.previous.ID())
+			switch operation {
+			case "registration":
+				link.registerCandidateList(context.Background(), []orchestratorCandidate{{id: f.previous.ID(), address: server.URL, role: "orchestrator"}})
+				if link.getOrchestratorID() != f.current.ID() {
+					t.Error("stale registration displaced new coordinator")
+				}
+			case "legacy policy":
+				if err := link.refreshPairingPolicy(context.Background(), f.previous.ID(), server.URL); err == nil || applied.Load() {
+					t.Errorf("late pairing policy: applied=%t err=%v", applied.Load(), err)
+				}
+			case "events":
+				if err := link.subscribeOnceContext(context.Background(), server.URL); err == nil || len(f.agent.Peers()) != 0 {
+					t.Errorf("old stream survived A-B-A handoff: peers=%d err=%v", len(f.agent.Peers()), err)
+				}
+			}
+			if !called.Load() {
+				t.Fatal("coordinator was never contacted")
+			}
+		})
+	}
+}
+
 func TestPairingPolicyPropagatesEjectionAndReauthorization(t *testing.T) {
 	leader := pairingSecurityIdentity(t, "blocklist-leader")
 	ejected := pairingSecurityIdentity(t, "blocklist-ejected")

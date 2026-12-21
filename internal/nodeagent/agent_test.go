@@ -777,9 +777,7 @@ func TestFormerOrchestratorWorkerJoinsNewLeader(t *testing.T) {
 	server.StartTLS()
 	defer server.Close()
 
-	agent.joinedMu.Lock()
-	agent.joined = false
-	agent.joinedMu.Unlock()
+	agent.orchestratorLink.clearJoined()
 	agent.setOrchestratorAddr(server.URL)
 	agent.setOrchestratorID(newLeader.ID())
 	response := httptest.NewRecorder()
@@ -1436,9 +1434,8 @@ func TestStaleOrchestratorCannotMutateAfterYieldButCanServeItsPartition(t *testi
 				wrote = true
 				w.WriteHeader(http.StatusNoContent)
 			})
-			fenced := currentCoordinatorWriteFence(next, agent.identity.IsTrustedOrchestratorID, func() string {
-				return test.electedID
-			})
+			agent.setOrchestratorID(test.electedID)
+			fenced := agent.currentCoordinatorWriteFence(next)
 			handler := agent.identity.RequireTrustedPeer(fenced)
 			request := httptest.NewRequest(http.MethodPost, "/api/models", nil)
 			request.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{oldCertificate}}

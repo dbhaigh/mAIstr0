@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/logging"
 	"github.com/maistr0/maistr0/internal/shard"
 )
@@ -84,27 +85,35 @@ func (m *ShardManager) Create(ctx context.Context, request CreateShardGroupReque
 }
 
 func (m *ShardManager) startGroup(ctx context.Context, id string, request CreateShardGroupRequest) (ShardGroup, error) {
-	candidates, engineByNode, err := m.candidates(ctx, request)
+	candidates, engineByNode, owned, err := m.candidates(ctx, request, m.engineOwners(id))
 	if err != nil {
-		return m.failCreate(id, err)
+		return m.failCreate(ctx, id, err)
 	}
-	plan, err := m.planner(request.Model, candidates, shard.Policy{
+	policy := shard.Policy{
 		Mode: request.Mode, SafetyMarginMB: managedShardSafetyMarginMB,
 		RequireAllNodes: request.RequireAllNodes,
-	})
+	}
+	plan, err := m.planner(request.Model, candidates, policy)
 	if err != nil {
-		return m.failCreate(id, err)
+		// Report a conflict, as claimMembers did before placement skipped
+		// owned engines, when only another group's engines block the plan.
+		if len(owned) > 0 {
+			if _, blockedErr := m.planner(request.Model, append(slices.Clip(candidates), owned...), policy); blockedErr == nil {
+				err = fmt.Errorf("%w: placement needs managed engines that belong to another group: %v", errShardGroupConflict, err)
+			}
+		}
+		return m.failCreate(ctx, id, err)
 	}
 	if request.RequireAllNodes {
 		for _, nodeID := range request.PinnedNodes {
 			if !slices.ContainsFunc(plan.Nodes, func(node shard.NodePlan) bool { return node.NodeID == nodeID }) {
-				return m.failCreate(id, fmt.Errorf("%w: selected member %q cannot receive layers; check free device memory and plan compatibility", errShardGroupUnavailable, nodeID))
+				return m.failCreate(ctx, id, fmt.Errorf("%w: selected member %q cannot receive layers; check free device memory and plan compatibility", errShardGroupUnavailable, nodeID))
 			}
 		}
 	}
 	networkWarnings, err := shardPlanNetworkWarnings(plan, candidates)
 	if err != nil {
-		return m.failCreate(id, err)
+		return m.failCreate(ctx, id, err)
 	}
 	plan.Rationale = append(plan.Rationale, networkWarnings...)
 	for _, rationale := range plan.Rationale {
@@ -114,15 +123,18 @@ func (m *ShardManager) startGroup(ctx context.Context, id string, request Create
 	}
 	members, err := buildShardMembers(plan, engineByNode, m.registry, request.HeadNodeID)
 	if err != nil {
-		return m.failCreate(id, err)
+		return m.failCreate(ctx, id, err)
+	}
+	if err := httpx.CheckWriteFence(ctx); err != nil {
+		return m.failCreate(ctx, id, err)
 	}
 	if err := m.claimMembers(id, plan, members); err != nil {
-		return m.failCreate(id, err)
+		return m.failCreate(ctx, id, err)
 	}
 
 	reservation, err := m.capacity.ReserveShardNodes(ctx, capacityTargets(members))
 	if err != nil {
-		return m.failCreate(id, fmt.Errorf("%w: reserve member capacity: %v", errShardGroupUnavailable, err))
+		return m.failCreate(ctx, id, fmt.Errorf("%w: reserve member capacity: %w", errShardGroupUnavailable, err))
 	}
 	m.mu.Lock()
 	m.reservations[id] = reservation
@@ -130,24 +142,27 @@ func (m *ShardManager) startGroup(ctx context.Context, id string, request Create
 	for _, member := range members {
 		if member.Role == "head" {
 			if err := m.engines.VerifyModel(ctx, member.Address, member.EngineID, request.Model, true); err != nil {
-				return m.failCreate(id, fmt.Errorf("verify saved model on head %s: %w", member.NodeID, err))
+				return m.failCreate(ctx, id, fmt.Errorf("verify saved model on head %s: %w", member.NodeID, err))
 			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return m.failCreate(id, err)
+		return m.failCreate(ctx, id, err)
 	}
 
 	for index := range members {
+		if err := httpx.CheckWriteFence(ctx); err != nil {
+			return m.failCreate(ctx, id, err)
+		}
 		if index == len(members)-1 {
 			if err := m.mutate(id, func(current *ShardGroup) { current.State = ShardGroupStartingHead }); err != nil {
-				return m.failCreate(id, err)
+				return m.failCreate(ctx, id, err)
 			}
 		}
 		member := members[index]
 		status, startErr := m.engines.Start(ctx, member.Address, member.EngineID, memberStartPlan(plan, member, members))
 		if startErr != nil {
-			return m.failCreate(id, fmt.Errorf("start %s engine %s on node %s: %w", member.Role, member.EngineID, member.NodeID, startErr))
+			return m.failCreate(ctx, id, fmt.Errorf("start %s engine %s on node %s: %w", member.Role, member.EngineID, member.NodeID, startErr))
 		}
 		if !strings.EqualFold(status.State, "ready") {
 			cause := fmt.Errorf("managed engine %s on node %s did not report ready", member.EngineID, member.NodeID)
@@ -156,21 +171,24 @@ func (m *ShardManager) startGroup(ctx context.Context, id string, request Create
 			if err := m.mutate(id, func(current *ShardGroup) {
 				current.Members[index].Started = true
 			}); err != nil {
-				return m.failCreate(id, errors.Join(cause, err))
+				return m.failCreate(ctx, id, errors.Join(cause, err))
 			}
-			return m.failCreate(id, cause)
+			return m.failCreate(ctx, id, cause)
 		}
 		if err := m.mutate(id, func(current *ShardGroup) {
 			current.Members[index].Started = true
 		}); err != nil {
-			return m.failCreate(id, err)
+			return m.failCreate(ctx, id, err)
 		}
+	}
+	if err := httpx.CheckWriteFence(ctx); err != nil {
+		return m.failCreate(ctx, id, err)
 	}
 	if err := m.mutate(id, func(current *ShardGroup) {
 		current.State = ShardGroupReady
 		current.Error = ""
 	}); err != nil {
-		return m.failCreate(id, err)
+		return m.failCreate(ctx, id, err)
 	}
 	m.mu.Lock()
 	m.verified[id] = true
@@ -275,6 +293,9 @@ func (m *ShardManager) stopMembers(ctx context.Context, group ShardGroup, force 
 		if !force && !member.Started {
 			continue
 		}
+		if err := httpx.CheckWriteFence(ctx); err != nil {
+			return errors.Join(result, err)
+		}
 		_, err := m.engines.Stop(ctx, member.Address, member.EngineID)
 		if err != nil {
 			result = errors.Join(result, fmt.Errorf("stop engine %s on node %s: %w", member.EngineID, member.NodeID, err))
@@ -292,12 +313,14 @@ func (m *ShardManager) stopMembers(ctx context.Context, group ShardGroup, force 
 	return result
 }
 
-func (m *ShardManager) failCreate(id string, cause error) (ShardGroup, error) {
+func (m *ShardManager) failCreate(ctx context.Context, id string, cause error) (ShardGroup, error) {
 	group, ok := m.Get(id)
 	if !ok {
 		return ShardGroup{}, cause
 	}
-	stopErr := m.stopMembers(context.Background(), group, false)
+	// Caller cancellation must not suppress rollback, but a retired
+	// coordinator must not tear down members under a successor.
+	stopErr := m.stopMembers(context.WithoutCancel(ctx), group, false)
 	m.releaseReservation(id)
 	mutateErr := m.mutate(id, func(current *ShardGroup) {
 		current.State = ShardGroupFailed

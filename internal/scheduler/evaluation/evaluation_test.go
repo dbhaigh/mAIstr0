@@ -54,6 +54,9 @@ func TestGeneratedTracesAreDeterministicAndPoliciesRespectInvariants(t *testing.
 						if scenario.Name == "resource_limits" && i%2 == 0 && got.Started[i] != 0 {
 							t.Fatalf("insufficient NPU memory selected on node %d", i)
 						}
+						if scenario.Name == "device_pressure" && i >= 6 && got.Started[i] != 0 {
+							t.Fatalf("unsupported context or unready engine selected on node %d", i)
+						}
 					}
 				})
 			}
@@ -126,6 +129,75 @@ func TestSimulationDeadlineAndFailureCleanup(t *testing.T) {
 	}
 }
 
+func TestOnlyUnstartedWorkMovesAfterOutage(t *testing.T) {
+	s := tinyScenario()
+	b := s.Nodes[0]
+	b.ID = "backup"
+	s.Nodes = append(s.Nodes, b)
+	s.TokensPerSecond = append(s.TokensPerSecond, 10)
+	s.PrefillUS = append(s.PrefillUS, 50_000)
+	s.Outages = []Outage{{Node: 0, AtUS: 100_000, EndUS: 2_000_000}}
+	got, err := Simulate(s, Capability)
+	if err != nil || got.Interrupted != 1 || got.Failed != 1 || got.Succeeded != 1 ||
+		got.Attempts != 3 || got.Started[1] != 1 || got.Latency.P50MS != 1250 {
+		t.Fatalf("ambiguous execution replayed or queue lost: %+v %v", got, err)
+	}
+}
+
+func TestResidencyIsObservedOnlyAfterSuccessfulCompletion(t *testing.T) {
+	s := tinyScenario()
+	s.NetworkUS = []int64{10_000}
+	s.LoadUS = 500_000
+	got, err := Simulate(s, Residency)
+	if err != nil || got.ModelLoads != 1 || got.FirstToken.P50MS != 560 ||
+		got.FirstToken.P99MS != 1620 || got.HorizonUS != 2_620_000 {
+		t.Fatalf("cold/warm costs: %+v %v", got, err)
+	}
+	s.TimeoutUS = 1_200_000
+	s.Requests[1].ArrivalUS = 1_300_000
+	got, err = Simulate(s, Residency)
+	if err != nil || got.ModelLoads != 2 || got.Failed != 2 {
+		t.Fatalf("timeout left a warm observation: %+v %v", got, err)
+	}
+}
+
+func TestOutcomeRankingIsCausalAndModelSpecific(t *testing.T) {
+	s, err := Scenarios(17, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := s[0].Nodes[:2]
+	task := s[0].Requests[0].Task
+	for _, policy := range []Policy{Adaptive, Latency} {
+		sel, err := newSelector(policy, nodes, 17)
+		if err != nil {
+			t.Fatal(err)
+		}
+		choose := func(at time.Time) int { return sel.choose(nodes, task, nil, at).Node }
+		key := serviceKey{nodes[1].ID, nodes[1].Models[0].Name, task.TaskType}
+		if err := sel.observe(key, true, 100_000, Epoch()); err != nil {
+			t.Fatal(err)
+		}
+		if choose(Epoch()) != 0 {
+			t.Fatal("one outcome changed a cold decision")
+		}
+		if err := sel.observe(key, true, 200_000, Epoch()); err != nil {
+			t.Fatal(err)
+		}
+		if choose(Epoch()) != 1 {
+			t.Fatalf("%s ignored completed observations", policy)
+		}
+		if policy == Latency && choose(Epoch().Add(31*time.Second)) != 0 {
+			t.Fatal("stale service estimate influenced selection")
+		}
+		nodes[1].Models[0].Name = "other"
+		if choose(Epoch()) != 0 {
+			t.Fatal("outcomes crossed models")
+		}
+		nodes[1].Models[0].Name = key.model
+	}
+}
+
 func TestEveryPolicyUsesProductionHardEligibilityAndStableTies(t *testing.T) {
 	for _, policy := range Policies() {
 		for _, test := range []struct {
@@ -149,7 +221,7 @@ func TestEveryPolicyUsesProductionHardEligibilityAndStableTies(t *testing.T) {
 					base.Capabilities = []string{"gpu"}
 				}
 				nodes := []cluster.NodeStatus{bad, base}
-				s, err := newSelector(policy, nodes)
+				s, err := newSelector(policy, nodes, 17)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -159,10 +231,13 @@ func TestEveryPolicyUsesProductionHardEligibilityAndStableTies(t *testing.T) {
 				}
 			})
 		}
+		if policy == Random {
+			continue
+		}
 		t.Run(string(policy)+"/tie", func(t *testing.T) {
 			node := tinyScenario().Nodes[0]
 			nodes := []cluster.NodeStatus{node, node}
-			s, err := newSelector(policy, nodes)
+			s, err := newSelector(policy, nodes, 17)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -182,6 +257,9 @@ func TestEvaluationRejectsInvalidInputs(t *testing.T) {
 	for _, edit := range []func(*Scenario){
 		func(s *Scenario) { s.TokensPerSecond[0] = math.NaN() },
 		func(s *Scenario) { s.TimeoutUS = 0 },
+		func(s *Scenario) { s.NetworkUS = []int64{-1} },
+		func(s *Scenario) { s.ChangeUS = 10 },
+		func(s *Scenario) { s.LoadUS = 1; s.Nodes[0].MaxConcurrentTasks = 2 },
 		func(s *Scenario) { s.Requests[1].ArrivalUS = -1 },
 		func(s *Scenario) { s.Outages = []Outage{{Node: 1, AtUS: 0, EndUS: 1}} },
 		func(s *Scenario) { s.Outages = []Outage{{Node: 0, AtUS: 0, EndUS: 3}, {Node: 0, AtUS: 1, EndUS: 2}} },
@@ -203,7 +281,7 @@ func TestMeasurementOutputShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	if report.SchemaVersion != 1 || report.InferenceMeasured || len(report.Scenarios) != 1 ||
-		len(report.Scenarios[0].TraceSHA256) != 64 || len(report.Scenarios[0].Results) != 4 {
+		len(report.Scenarios[0].TraceSHA256) != 64 || len(report.Scenarios[0].Results) != len(Policies()) {
 		t.Fatalf("invalid report: %+v", report)
 	}
 	for _, result := range report.Scenarios[0].Results {
@@ -236,7 +314,7 @@ func BenchmarkPolicies(b *testing.B) {
 
 		for _, policy := range Policies() {
 			b.Run(strconv.Itoa(count)+"/"+string(policy), func(b *testing.B) {
-				s, err := newSelector(policy, nodes)
+				s, err := newSelector(policy, nodes, 17)
 				if err != nil {
 					b.Fatal(err)
 				}
@@ -276,13 +354,13 @@ func TestExistingPolicyMatchesProductionPlanningWithQueuedAndFullNodes(t *testin
 				}
 			}
 			task := scenario.Requests[0].Task
-			policy, err := newSelector(Existing, nodes)
+			policy, err := newSelector(Existing, nodes, scenario.Seed)
 			if err != nil {
 				t.Fatal(err)
 			}
 			got := policy.choose(nodes, task, nil, now)
 			want, err := scheduler.Assign([]scheduler.Subtask{{
-				ID: "synthetic", TaskType: task.TaskType, RequiredCapabilities: task.RequiredCapabilities,
+				ID: "synthetic", TaskType: task.TaskType, RequiredCapabilities: task.RequiredCapabilities, PreferredModel: task.PreferredModel,
 			}}, nodes)
 			if err != nil || len(want) != 1 || got.Node < 0 || nodes[got.Node].ID != want[0].NodeID {
 				t.Fatalf("benchmark scorer diverges from production: %+v, %+v, %v", got, want, err)
@@ -302,7 +380,7 @@ func BenchmarkPoliciesParallel(b *testing.B) {
 		b.Run(string(policy), func(b *testing.B) {
 			b.ReportAllocs()
 			b.RunParallel(func(pb *testing.PB) {
-				s, err := newSelector(policy, nodes)
+				s, err := newSelector(policy, nodes, 17)
 				if err != nil {
 					b.Error(err)
 					return

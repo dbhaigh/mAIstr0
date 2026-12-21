@@ -125,6 +125,7 @@ func (c *peerComponent) dispatchToPeer(ctx context.Context, taskID string, asg s
 	request.Header.Set(httpx.RequestIDHeader, requestID)
 	request.Header.Set(inferroute.HeaderRequestID, requestID)
 	request.Header.Set(inferroute.HeaderAttemptID, attemptID)
+	request.GetBody = nil
 	finishAttempt := func(status int, failureClass string, attemptErr error) {
 		if err := c.tasks.FinishDispatchAttemptChecked(
 			taskID, asg.Subtask.ID, attemptNumber, taskmgr.DispatchAttemptFailed,
@@ -141,8 +142,9 @@ func (c *peerComponent) dispatchToPeer(ctx context.Context, taskID string, asg s
 	}
 	defer closeutil.Discard(resp.Body)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_, readErr := io.ReadAll(io.LimitReader(resp.Body, 4*1024))
-		if readErr != nil || (resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusNotFound) {
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4*1024+1))
+		missing := resp.StatusCode == http.StatusNotFound && len(body) <= 4*1024 && inferroute.MissingModelResponse(body)
+		if readErr != nil || (resp.StatusCode != http.StatusBadRequest && !missing) {
 			finishAttempt(resp.StatusCode, taskmgr.DispatchFailureClassOutcomeUnknown, taskmgr.ErrOutcomeUnknown)
 			return
 		}
@@ -150,17 +152,13 @@ func (c *peerComponent) dispatchToPeer(ctx context.Context, taskID string, asg s
 		return
 	}
 
-	var out executeResponse
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		finishAttempt(resp.StatusCode, taskmgr.DispatchFailureClassOutcomeUnknown, taskmgr.ErrOutcomeUnknown)
-		return
-	}
-	if out.Error != "" {
+	output, err := inferroute.DecodeOutput(resp.Body)
+	if err != nil {
 		finishAttempt(resp.StatusCode, taskmgr.DispatchFailureClassOutcomeUnknown, taskmgr.ErrOutcomeUnknown)
 		return
 	}
 	if _, err := c.tasks.CompleteDispatchAttemptChecked(
-		taskID, asg.Subtask.ID, attemptNumber, "none", resp.StatusCode, time.Since(started), out.Output,
+		taskID, asg.Subtask.ID, attemptNumber, "none", resp.StatusCode, time.Since(started), output,
 	); err != nil {
 		logging.Errorf("nodeagent", "nodeagent: could not persist peer dispatch result %s: %v", attemptID, err)
 	}

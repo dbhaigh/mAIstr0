@@ -575,15 +575,10 @@ func (s *Server) handleGenerateRequest(w http.ResponseWriter, r *http.Request, r
 	}
 
 	start := time.Now()
-	var output string
-	if idempotencyKey != "" {
-		output, err = s.callNodeGenerateWithOptionsContextAndIdempotency(
-			r.Context(), targetNode.Address, targetModel, fullPrompt,
-			req.Temperature, req.MaxTokens, idempotencyKey,
-		)
-	} else {
-		output, err = s.callNodeGenerateWithOptions(targetNode.Address, targetModel, fullPrompt, req.Temperature, req.MaxTokens)
-	}
+	output, err := s.callNodeGenerateWithOptionsContextAndIdempotency(
+		r.Context(), targetNode.Address, targetModel, fullPrompt,
+		req.Temperature, req.MaxTokens, idempotencyKey,
+	)
 	duration := time.Since(start).Milliseconds()
 
 	if err != nil {
@@ -673,7 +668,7 @@ func (s *Server) handleNodeModelTest(w http.ResponseWriter, r *http.Request) {
 	testPrompt := "Respond with OK in 3 words."
 	start := time.Now()
 	s.registry.IncrementLoad(n.ID, 1)
-	out, err := s.callNodeGenerate(n.Address, model, testPrompt)
+	out, err := s.callNodeGenerateWithOptionsContext(r.Context(), n.Address, model, testPrompt, 0, 0)
 	s.registry.IncrementLoad(n.ID, -1)
 	elapsed := time.Since(start).Milliseconds()
 

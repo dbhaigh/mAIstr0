@@ -136,7 +136,7 @@ historical prompt-pack phase numbering below.
 
 | Behavior | Existing assertions |
 |---|---|
-| Heuristic, explicit subtasks/graph, automatic planning and planner failure | `TestTaskCreateHTTPContracts`, `TestAutoPlanHTTPContracts`, and `TestAutoPlanRetriesWithAnotherModelAfterModelLoadFailure` |
+| Heuristic, explicit subtasks/graph, automatic planning and planner failure | `TestTaskCreateHTTPContracts`, `TestAutoPlanHTTPContracts`, and `TestAutoPlanRetriesOnlyAfterMissingModel` |
 | Dependency ordering/output propagation, reviewer insertion, approval and cancellation | `TestTaskDependencyReviewAndApprovalContracts`, `TestTaskHTTPErrorAndCancelContracts`, and `TestGraphTopologicalOrderContract` |
 | Task execution failure, restart recovery, and checkpoint visibility after completion | `TestTaskExecutionFailureHTTPContract`, `TestInterruptedTaskRecoveryHTTPContract`, `TestRestartRecoveryContract`, `TestCompletedTaskCheckpointContract`, and `TestWaitDoesNotReturnBeforeTerminalCheckpointIsPersisted` |
 | Deterministic assignment, unassignable tasks, no healthy nodes, and telemetry freshness | `TestAssignmentContractForFixedNodeAndModel`, `TestAssignmentErrorsAndTelemetryContract`, `TestScheduler_TelemetryFreshnessWindow`, and `TestAssignIgnoresStaleAcceleratorTelemetry` |
@@ -188,10 +188,125 @@ historical prompt-pack phase numbering below.
   The stable dashboard aliases are retained as compatibility URLs; CI checks
   generated asset drift and tests the actual hashed deployed script.
 
+## Phase 2 semantic consolidation
+
+This follow-up uses the working tree after the authority and recovery changes,
+not the historical Phase 2 baseline. See the [comparison and retained
+boundaries](./cleanup-inventory.md#phase-2-semantic-consolidation) and
+[benchmarks](./performance-evaluation.md#phase-2-reservation-and-sync-comparison).
+The main duplication was in shared mechanics implemented by separate
+owners: capacity admission, sync negotiation, storage copies, peer validation
+and backend session handling. Keep separate authority, retry and resource
+lifetime policies. A deterministic first-turn test also reproduced inventory
+discovery under the dialogue lock; initialization now rechecks publication
+after resolving the model outside the lock.
+
+## Phase 3 sync optimisation
+
+This phase profiled memory and task-history synchronization at 10K to 1M
+records; see the [results, method and rejected experiments](./performance-evaluation.md#phase-3-memory-and-task-history-sync-2026-12-20).
+The main costs were task-history GET pages that cloned and sorted every
+task per request, task merges that committed one bbolt transaction per
+task, bbolt transactions holding every merged experience and fact or every
+performance aggregate, and
+push deduplication that computed each record ID twice. Pages are now
+selected from live tasks, task merges save in batches, memory merges commit
+about 2 MiB per transaction, and pushes filter in one pass. The immutable
+learning snapshot holds only derived biases, not a second copy of the
+performance aggregates. Page boundaries, wire bytes and storage formats
+are unchanged.
+
+The investigation also found an existing defect: the bbolt merge advanced
+carried watermarks before performance records and dialogues were stored, so
+a failed merge could make peers skip records. Watermarks are now published
+only in a merge's final transaction, including positions assigned to legacy
+imports and locally revised dialogues. Duplicate-only retries recover those
+positions after restart. Matched loopback TLS runs separate the cost of
+serving and decoding pages from transporting the compressed response bodies.
+The 100K task pull improved; isolated transport and memory pull times showed
+no consistent improvement. Encoding and posting task pages one at a time
+increased peak heap and was rejected. The page-window filter and JSON sizer
+are shared through `syncpage`; merge, persistence and authority policies
+stay with each store. Task pages still scan the full history under the
+manager read lock, and pulls still hold the complete snapshot before
+merging.
+
+## Phase 4 routing and scheduling
+
+[Profiling](./performance-evaluation.md#phase-4-routing-and-scheduling)
+found repeated history reads and a full nested cache copy after load
+changes. A plan now reuses one bounded throughput window. Registry cache
+construction and capacity checks avoid unnecessary inventory copies.
+Delayed probes cannot supersede later registrations or loss of health.
+Queued work rechecks its target before executing. Deterministic tests cover
+stale success, stale failure, removal, recovery and loss of engine readiness.
+
+The [nine-policy comparison](./scheduler-evaluation.md#phase-4-policy-comparison)
+includes the production scorer both cold and with learned outcomes. Keep
+production weights and queue policy. Measured local first-token and synthetic
+HTTP improvements do not establish faster decoding, better accelerator
+utilization or fewer fleet failures. Reliable worker residency, eviction
+and per-stage timing data remain prerequisites for production experiments.
+
+## Phase 5 sharding and heterogeneous hardware
+
+The [Phase 5 evaluation](./performance-evaluation.md#phase-5-sharding-and-heterogeneous-hardware-2026-12-20)
+found these problems in placement inputs and lifecycle:
+
+- An integrated GPU's Vulkan budget counted host RAM as free device memory.
+- Windows NPUs could report no vendor.
+- NVIDIA per-device free memory was never refreshed.
+- Placement could choose engines another group held, so creation failed
+  even when free nodes could host the model.
+- Explicit vLLM tensor-across-nodes planning ignored the minimum link speed.
+
+- Both runtimes broke comparable placement ties by ID. The manager also
+  admitted draining candidates, could overlook the only available head
+  and accepted an unrelated engine's NPU RPC validation.
+- Identical pin edits restarted healthy groups. A failed recovery save
+  could leave a group admitting without its reservation. A mismatched
+  RPC worker could disappear while the head still served local HTTP.
+
+The [placement comparison](./shard-planner.md#placement-policy-evaluation)
+keeps the minimum-node constraint. It now considers head availability,
+advertised links, model history and control-call latency before ID where
+comparable. No extra probes or inferred peak device speeds. The 16-node
+llama.cpp planner allocated 25.1% fewer bytes; 16-node vLLM elapsed time
+was inconclusive and allocated bytes rose 0.41%. Neither is inference speed.
+Regression tests cover placement, reuse, recovery and startup diagnostics.
+
+The [paired hardware comparison](./hardware-validation.md#managed-llamacpp-on-two-windows-machines)
+measured 26.42 useful tokens/s on the managed Radeon 890M host versus 9.30
+with a remote RTX 2070 Max-Q. The 3B model fit locally. The first response
+after worker loss completed at 78.35 s with an explicit rebuild, not live
+migration. This was a pinned deployment on 0.1.1.26, not a benchmark of
+the working-tree planner. Other combinations, including distributed vLLM,
+still need separate real-machine validation.
+
 ## Highest-risk design and correctness questions
 
-- **Coordinator authority during partitions:** startup election and `discovery.IsElectedOrchestrator` choose from currently visible announcements; `cmd/maistr0/main.go` uses a startup candidate window, and `internal/discovery/discovery.go` expires peers by TTL. This is a LAN ranking/election mechanism, not a quorum or consensus protocol. A partition can make independent groups believe their local candidate wins. Before changing it, document the intended split-brain behavior and identify any fencing/authority checks in every state-changing API.
-- **Ambiguous dispatch outcomes:** `internal/orchestrator/dispatcher_component.go` retries transient dispatch failures across distinct node/model pairs under a deadline. If a worker completes an inference but the response is lost, a retry can repeat compute. Characterize this boundary and cancellation behavior; do not claim exactly-once execution without an idempotency mechanism that spans the worker and failure boundary.
+- **Phase 1: coordinator authority and recovery.** The [mutation inventory and
+  failure-mode matrix](./distributed-guarantees.md#authority-and-mutation-inventory)
+  distinguish local admission from Raft commits. Coordinator loss and worker
+  handoff invalidate local work. A timestamp-only probe guard was rejected:
+  a frozen-clock test reproduced a newer registration being marked offline
+  in the same clock tick. Compare the captured registration instead. Shard
+  recovery must verify membership and authority before restoring capacity.
+  Task replicas cannot simply replace completed work with running state or
+  erase outstanding attempts. Sync acknowledges the sent snapshot rather
+  than rereading newer watermarks. Admission and body-read checks alone
+  missed six bodyless mutations after reinstatement, and a standalone relay
+  pinned as a worker could finish an upload after a coordinator took over.
+  Recheck at the local mutation and replica import boundaries.
+- **Phase 1: ambiguous dispatch.** Regression fixtures counted two upstream
+  calls after a lost router or direct generation response and five for a
+  first-byte timeout; each now requires one. The mixed duplicate, conflict,
+  legacy and failure fixture went from 11 engine executions to seven. These
+  are behavior counts, not performance measurements. Automatic replay on
+  transport/5xx failure was rejected because a lost result does not prove
+  non-execution. The bounded worker cache is not replicated or durable.
+  Global exclusion across partitions and durable cross-worker reconciliation
+  remain unsupported; staged quorum application writes stay disabled.
 - **Large ownership surfaces remain:** routing and pipeline dispatch still span
   large files, and `nodeagent.Agent` embeds several stateful components. Further
   refactors need a concrete ownership boundary, not another line-count target.

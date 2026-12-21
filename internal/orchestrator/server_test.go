@@ -762,6 +762,47 @@ func TestSchedulerNodesIncludeQueuedWorkflowAssignments(t *testing.T) {
 	}
 }
 
+func TestSchedulerNodesOmitTelemetryHistoryKeptByNodeAPI(t *testing.T) {
+	srv := newTestServer(t)
+	status := cluster.NodeStatus{
+		ID: "history-worker", Address: "http://history-worker",
+		Models:        []engine.Model{{Name: "model", Tags: []string{"general"}}},
+		TelemetryAt:   time.Now().UTC(),
+		Hardware:      hardware.Info{GPUStatsAvailable: true, GPUUtilization: 23},
+		GPUHistory:    []hardware.GPUUsageSample{{Available: true, Utilization: 73}},
+		NPUHistory:    []hardware.NPUUsageSample{{Available: true, Utilization: 63}},
+		SystemHistory: []hardware.SystemUsageSample{{CPUAvailable: true, CPUUtilization: 42}},
+	}
+	srv.registry.Upsert(status)
+
+	nodes := srv.schedulerNodes()
+	if len(nodes) != 1 || nodes[0].ID != status.ID || len(nodes[0].Models) != 1 ||
+		!nodes[0].TelemetryAt.Equal(status.TelemetryAt) || !reflect.DeepEqual(nodes[0].Hardware, status.Hardware) {
+		t.Fatalf("scheduler nodes = %+v", nodes)
+	}
+	if nodes[0].GPUHistory != nil || nodes[0].NPUHistory != nil || nodes[0].SystemHistory != nil {
+		t.Fatal("scheduler nodes copied telemetry history")
+	}
+
+	mux := srv.Mux()
+	for _, path := range []string{"/api/nodes", "/api/nodes/all"} {
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s returned %d: %s", path, response.Code, response.Body.String())
+		}
+		var listed []cluster.NodeStatus
+		if err := json.Unmarshal(response.Body.Bytes(), &listed); err != nil {
+			t.Fatal(err)
+		}
+		if len(listed) != 1 || !reflect.DeepEqual(listed[0].GPUHistory, status.GPUHistory) ||
+			!reflect.DeepEqual(listed[0].NPUHistory, status.NPUHistory) ||
+			!reflect.DeepEqual(listed[0].SystemHistory, status.SystemHistory) {
+			t.Fatalf("GET %s changed telemetry history: %+v", path, listed)
+		}
+	}
+}
+
 func TestAnthropicTextBlocksAndRequestValidation(t *testing.T) {
 	var received struct {
 		Prompt   string `json:"prompt"`
@@ -1860,7 +1901,7 @@ func TestDispatchPermanentFailureDoesNotRetry(t *testing.T) {
 		Models: []engine.Model{{Name: "other", Engine: "ollama", LocalOnly: true, Tags: []string{"general"}}},
 	})
 	task, err := srv.tasks.CreateChecked("Run one step", []scheduler.Assignment{{
-		Subtask: scheduler.Subtask{ID: "permanent", Description: "Run it", TaskType: "general", Tags: []string{"general"}},
+		Subtask: scheduler.Subtask{ID: "permanent", Description: "Run it", TaskType: "general", Tags: []string{"general"}, MaxRetries: 2},
 		NodeID:  "node-a", Address: first.URL, Model: "general", Engine: "ollama",
 	}})
 	if err != nil {
@@ -2272,9 +2313,9 @@ func TestDispatchRetryClassificationExcludesClientErrors(t *testing.T) {
 		retryable bool
 		class     string
 	}{
-		{http.StatusRequestTimeout, "", true, "timeout"},
-		{http.StatusTooManyRequests, "", true, "rate_limit"},
-		{http.StatusServiceUnavailable, "", true, "upstream_5xx"},
+		{http.StatusRequestTimeout, "", false, "timeout"},
+		{http.StatusTooManyRequests, "", false, "rate_limit"},
+		{http.StatusServiceUnavailable, "", false, "upstream_5xx"},
 		{http.StatusNotImplemented, "", false, "client_error"},
 		{http.StatusBadRequest, "", false, "client_error"},
 		{http.StatusUnauthorized, "", false, "client_error"},

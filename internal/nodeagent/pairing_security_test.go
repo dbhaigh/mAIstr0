@@ -298,7 +298,7 @@ func TestPairingResponsePersistsEjectionBlocklist(t *testing.T) {
 		BlockedNodeIDs: []string{ejected.ID()},
 	}
 	connection := &tls.ConnectionState{PeerCertificates: []*x509.Certificate{pairingSecurityCertificate(t, leader)}}
-	if err := agent.orchestratorLink.applyOrchestratorPairingResponse(result, connection, leader.ID(), "https://127.0.0.1:7450"); err != nil {
+	if err := agent.orchestratorLink.applyOrchestratorPairingResponse(result, connection, leader.ID(), "https://127.0.0.1:7450", agent.orchestratorLink.selection()); err != nil {
 		t.Fatal(err)
 	}
 	if agent.identity.IsTrustedID(ejected.ID()) || len(agent.identity.BlockedNodeIDs()) != 1 {
@@ -321,7 +321,7 @@ func TestPairingResponseRejectsBlocklistContainingCoordinator(t *testing.T) {
 		BlockedNodeIDs: []string{leader.ID()},
 	}
 	connection := &tls.ConnectionState{PeerCertificates: []*x509.Certificate{pairingSecurityCertificate(t, leader)}}
-	if err := agent.orchestratorLink.applyOrchestratorPairingResponse(result, connection, leader.ID(), "https://127.0.0.1:7450"); err == nil {
+	if err := agent.orchestratorLink.applyOrchestratorPairingResponse(result, connection, leader.ID(), "https://127.0.0.1:7450", agent.orchestratorLink.selection()); err == nil {
 		t.Fatal("accepted a blocklist containing the coordinator")
 	}
 	if agent.identity.IsTrustedID(leader.ID()) || len(agent.identity.BlockedNodeIDs()) != 0 {

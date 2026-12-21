@@ -262,6 +262,9 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apperr.NotFoundError(errors.New("task not found")))
 		return
 	}
+	if !requireCurrentWrite(w, r) {
+		return
+	}
 	cancelled, cancelledOK, err := s.tasks.CancelAndSnapshotChecked(id)
 	if err != nil {
 		writeError(w, apperr.InternalError(fmt.Errorf("could not persist cancellation: %w", err)))
@@ -283,6 +286,9 @@ func (s *Server) handleApproveTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if taskBeforeApproval.Status != taskmgr.StatusAwaitingApproval {
 		writeError(w, apperr.ConflictError(errors.New("task is not awaiting approval")))
+		return
+	}
+	if !requireCurrentWrite(w, r) {
 		return
 	}
 	if err := s.tasks.ApproveChecked(id); err != nil {
@@ -320,6 +326,9 @@ func (s *Server) handleResumeTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, apperr.ConflictError(errors.New("task is not resumable")))
 		return
 	}
+	if !requireCurrentWrite(w, r) {
+		return
+	}
 	resumed, err := s.tasks.ResumeTaskChecked(id)
 	if err != nil {
 		if errors.Is(err, taskmgr.ErrNotResumable) {
@@ -331,7 +340,7 @@ func (s *Server) handleResumeTask(w http.ResponseWriter, r *http.Request) {
 	}
 	var admissionErr error
 	synchronization := taskmgr.TaskSynchronization{
-		Dispatch: s.submitDispatch,
+		Dispatch: fencedDispatch(r.Context(), s),
 		OnDispatchFailure: func(assignment scheduler.Assignment, err error) {
 			logging.Errorf("orchestrator", "orchestrator: could not queue resumed subtask %s: %v", assignment.Subtask.ID, err)
 		},

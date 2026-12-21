@@ -24,7 +24,6 @@ import (
 	"github.com/maistr0/maistr0/internal/selfupdate"
 	"github.com/maistr0/maistr0/internal/taskmgr"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -201,7 +200,7 @@ func newAgentWithNormalizedConfig(cfg config.NodeConfig, tasks *taskmgr.Manager,
 	}
 	identity := newIdentityComponent()
 	events := hub.New()
-	link := newOrchestratorLink(state, identity, telemetry, engines, tasks, events)
+	link := newOrchestratorLink(state, identity, telemetry, tasks, events)
 	stages := newStageComponent()
 	statusReporter := newStatusComponent(state, telemetry, engines, executor, stages)
 	vllmModelReport := newManagedVLLMModelReport(managedEngines.VLLMModels)
@@ -374,12 +373,11 @@ func (a *Agent) PairWithOrchestrator(address, pin string) error {
 }
 
 func normalizeOrchestratorAddress(address string) (string, error) {
-	parsed, err := url.Parse(strings.TrimSpace(address))
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
-		(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+	normalized, ok := peeridentity.HTTPSPeerAddress(strings.TrimSpace(address))
+	if !ok {
 		return "", errors.New("orchestrator address must be an https URL without user information")
 	}
-	return "https://" + parsed.Host, nil
+	return normalized, nil
 }
 
 func (a *Agent) pairWithAddress(address, expectedID, pin string) error {

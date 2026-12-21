@@ -60,6 +60,9 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 			status.Address = verified
 		}
 	}
+	if !requireCurrentWrite(w, r) {
+		return
+	}
 	if status.Version != "" {
 		for _, existing := range s.registry.All() {
 			if existing.Version != "" && version.Compare(status.Version, existing.Version) < 0 {
@@ -80,7 +83,7 @@ func (s *Server) handleEject(w http.ResponseWriter, r *http.Request) {
 	id, ok := handler_utils.RequirePathValue(
 		w, r, "id", "node id is required", handler_utils.RespondInvalid,
 	)
-	if !ok {
+	if !ok || !requireCurrentWrite(w, r) {
 		return
 	}
 	if s.quorumMode {
@@ -296,6 +299,9 @@ func (s *Server) handleNodeControl(w http.ResponseWriter, r *http.Request) {
 		var result supervisor.WorkerInstallResult
 		if readErr != nil || len(data) > int(httpx.ControlJSONBodyBytes) || json.Unmarshal(data, &result) != nil {
 			writeError(w, apperr.UpstreamError(errors.New("invalid worker installation response")))
+			return
+		}
+		if !requireCurrentWrite(w, r) {
 			return
 		}
 		if result.Devices != nil && !s.registry.UpdateDevices(n.ID, n.Address, result.Devices) {

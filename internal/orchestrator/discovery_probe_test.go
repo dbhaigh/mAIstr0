@@ -42,6 +42,45 @@ func (p *roleSwitchStatusProbe) DiscoveredNodeStatusForID(_ context.Context, add
 	return p.status, nil
 }
 
+func TestPartitionHealingCrashAndRestartInvalidateOldWrites(t *testing.T) {
+	viewA, viewB := &roleSwitchDiscovery{}, &roleSwitchDiscovery{}
+	server := func(id string, view *roleSwitchDiscovery) *Server {
+		s := newTestServer(t)
+		s.election.SetSelfID(id)
+		s.election.SetDiscoveryView(view)
+		return s
+	}
+	a, b := server("a", viewA), server("b", viewB)
+	register := func(s *Server, old http.Header, status int) http.Header {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "/api/nodes/register", strings.NewReader(`{"id":"worker","address":"https://worker:7451"}`))
+		if old != nil {
+			r.Header = old.Clone()
+		}
+		w := httptest.NewRecorder()
+		requireElectedOrchestrator(s.Elected, s.fenceStateChangingRequests(s.Mux()), nil).ServeHTTP(w, r)
+		if w.Code != status {
+			t.Fatalf("%s registration status=%d want=%d", s.SelfID(), w.Code, status)
+		}
+		return w.Header()
+	}
+	// Both sides can admit the same worker while isolated.
+	firstA := register(a, nil, http.StatusNoContent)
+	firstB := register(b, nil, http.StatusNoContent)
+	annA, annB := a.LeadershipAnnouncement(), b.LeadershipAnnouncement()
+	viewB.peers = []discovery.Peer{{Announcement: annA, LastSeen: time.Now()}}
+	viewA.peers = []discovery.Peer{{Announcement: annB, LastSeen: time.Now()}}
+	register(a, firstA, http.StatusNoContent)
+	register(b, firstB, http.StatusServiceUnavailable)
+	// Crash is observed as removal from the TTL-filtered view.
+	viewB.peers = nil
+	register(b, firstB, http.StatusConflict)
+	register(b, nil, http.StatusNoContent)
+	restarted := server("a", viewA)
+	register(restarted, firstA, http.StatusConflict)
+	register(restarted, nil, http.StatusNoContent)
+}
+
 func TestRegistrationKeepsRecentlyVerifiedWorkerEndpoint(t *testing.T) {
 	const unavailable = "https://unreachable:7451"
 	const reachable = "https://reachable:7451"

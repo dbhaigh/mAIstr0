@@ -132,11 +132,13 @@ func TestCleanupPendingRecoversStagedJobAfterCrash(t *testing.T) {
 
 func TestCentralUpdatePollSkipsWhenOrchestratorIsNotElected(t *testing.T) {
 	publicKey, catalog := signedCentralCatalog(t, "9.0.1")
+	retired := make(chan struct{})
+	coordinator := &centralUpdateTestCoordinator{elected: false, nodesBehind: true, retired: retired}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(retired)
 		_ = json.NewEncoder(w).Encode(catalog)
 	}))
 	defer server.Close()
-	coordinator := &centralUpdateTestCoordinator{elected: false, nodesBehind: true}
 	options := CentralUpdateOptions{
 		ManifestURL:        server.URL + "/latest.json",
 		PublisherPublicKey: publicKey,
@@ -153,6 +155,13 @@ func TestCentralUpdatePollSkipsWhenOrchestratorIsNotElected(t *testing.T) {
 	}
 	if len(coordinator.broadcasts) != 0 {
 		t.Fatalf("unelected orchestrator broadcast %+v", coordinator.broadcasts)
+	}
+	coordinator.elected = true
+	if err := pollCentralUpdate(context.Background(), options); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(options.Distribution.Executable + ".central-update-pending"); !os.IsNotExist(err) {
+		t.Fatalf("authority loss during fetch left a pending rollout: %v", err)
 	}
 }
 

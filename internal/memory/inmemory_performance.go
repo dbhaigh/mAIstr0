@@ -37,11 +37,11 @@ func (s *memoryStore) updatePerformanceLocked(experience Experience) {
 }
 
 func (s *memoryStore) publishPerformanceSnapshotLocked() {
-	records := make(map[string]Performance, len(s.performances))
+	biases := make(map[string]float64, len(s.performances))
 	for key, performance := range s.performances {
-		records[key] = performance
+		biases[key] = learnedBias(performance)
 	}
-	s.learnedBiases.Store(&performanceSnapshot{records: records})
+	s.learnedBiases.Store(&performanceSnapshot{biases: biases})
 }
 
 func (s *memoryStore) Performances() []Performance {

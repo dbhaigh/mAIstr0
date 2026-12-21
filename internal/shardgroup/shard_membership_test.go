@@ -5,14 +5,42 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/hardware"
 	"github.com/maistr0/maistr0/internal/shard"
-	"strings"
 )
+
+func TestShardMembershipRepeatedPinsReuseOnlyReadyEngines(t *testing.T) {
+	m, _, engines, capacity, _ := newTestShardManager(t, "")
+	request := testShardRequest()
+	request.PinnedNodes = []string{"node-1", "node-2"}
+	request.RequireAllNodes = true
+	group, err := m.Create(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := ShardMembershipRequest{NodeIDs: request.PinnedNodes}
+	before := len(engines.events)
+	current, err := m.Reconfigure(t.Context(), group.ID, edit)
+	if err != nil || !reflect.DeepEqual(current, group) || len(engines.events) != before ||
+		capacity.reservations != 1 || capacity.releases != 0 {
+		t.Fatalf("unchanged edit: err=%v events=%v capacity=%+v", err, engines.events[before:], capacity)
+	}
+	engines.setState("https://node-2:7451", "rpc-2", "failed")
+	current, err = m.Reconfigure(t.Context(), group.ID, edit)
+	if err != nil || current.State != ShardGroupReady || capacity.reservations != 2 || capacity.releases != 1 {
+		t.Fatalf("failed worker was not rebuilt: err=%v capacity=%+v", err, capacity)
+	}
+	engines.modelError = errors.New("saved head model no longer matches")
+	current, err = m.Reconfigure(t.Context(), group.ID, edit)
+	if !errors.Is(err, engines.modelError) || current.State != ShardGroupFailed {
+		t.Fatalf("reused a mismatched model: %v %v", current.State, err)
+	}
+}
 
 func TestShardMembershipOmittedNodePersistsRetryableFailure(t *testing.T) {
 	omitNode2 := false

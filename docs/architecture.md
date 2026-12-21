@@ -85,10 +85,16 @@ correlated router diagnostics, and their deliberate scope limits.
   documented in the [API reference](./api.md).
 - **Interactive harness:** registered backends expose typed tools and explicit
   capability declarations; session ownership remains fixed for each session.
+  [Session copies](../internal/agent/message_clone.go) distinguish writable
+  session memory from copies that preserve absent memory and clone tool state.
+  [CLI events](../internal/agent/cli_session.go) and
+  [mapping paths](../internal/agent/session_mapping.go) share mechanics, not
+  backend mutexes, native thread IDs or persistence formats.
 - **Memory sync:** the memory and task-history transports share a
   [paged exchange](../internal/memorysync/exchange.go) that checks cursor
-  progress and snapshot bounds. The transports retain their own record
-  formats and merge rules. See [memory synchronization](./memory-sync.md).
+  progress and snapshot bounds, and a [GET header parser](../internal/memorysync/snapshot.go).
+  Endpoints authorize access before serving records. Each transport owns
+  its record format and merge rules. See [memory synchronization](./memory-sync.md).
 
 Pi is the default interactive backend. Its coordinator model is selected from
 healthy nodes in the local cluster; no Pi CLI, API key, or cloud inference
@@ -126,6 +132,11 @@ explicitly; components do not discover dependencies through `Agent`.
   and peer membership. The configuration's model fields are startup seeds, not
   authoritative runtime selection; HTTP adapters obtain current selection from
   the inventory owner. No storage/configuration schema has changed.
+- The orchestrator link uses one `linkState` for configuration and peers and
+  one `linkTrust` for identity operations. It gets engine status through the
+  status snapshot, not a second model provider. Parsing an
+  [HTTPS peer origin](../internal/peeridentity/identity.go) does not grant
+  membership, pin a certificate or confer coordinator authority.
 
 ### Responsibility-based refactoring assessment
 

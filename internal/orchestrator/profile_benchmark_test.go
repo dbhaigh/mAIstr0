@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 	"github.com/maistr0/maistr0/internal/scheduler"
 	"github.com/maistr0/maistr0/internal/shard"
 	"github.com/maistr0/maistr0/internal/testutil"
+	"github.com/maistr0/maistr0/internal/workpool"
 )
 
 func profileWorker(b *testing.B, id string, delay time.Duration, fail bool, calls *atomic.Int64) *httptest.Server {
@@ -133,10 +135,31 @@ func BenchmarkProfileRouting(b *testing.B) {
 }
 
 func BenchmarkProfileHeterogeneousRouting(b *testing.B) {
+	benchmarkHeterogeneousRouting(b, false)
+}
+
+func BenchmarkProfileHeterogeneousRoutingHistory(b *testing.B) {
+	benchmarkHeterogeneousRouting(b, true)
+}
+
+type timedAdmission struct {
+	workpool.CapacityGate
+	nanos atomic.Int64
+}
+
+func (g *timedAdmission) Reserve(ctx context.Context, targets []workpool.CapacityTarget) (workpool.CapacityReservation, error) {
+	start := time.Now()
+	reservation, err := g.CapacityGate.Reserve(ctx, targets)
+	g.nanos.Add(time.Since(start).Nanoseconds())
+	return reservation, err
+}
+
+func benchmarkHeterogeneousRouting(b *testing.B, withHistory bool) {
 	silenceBenchmarkLogs(b)
+	const requests = 16
 	var calls atomic.Int64
 	first := profileWorker(b, "simulated-node", 3*time.Millisecond, false, &calls)
-	server := newPerformanceOrchestrator(b, first, 16)
+	server := newPerformanceOrchestrator(b, first, requests)
 	for i, limit := range []int{1, 2, 4} {
 		id, address := "simulated-node", first.URL
 		if i > 0 {
@@ -150,6 +173,15 @@ func BenchmarkProfileHeterogeneousRouting(b *testing.B) {
 			Models:   []engine.Model{{Name: benchmarkModel, Engine: "simulated", Tags: []string{"general"}, Protocols: []string{"openai"}}},
 		})
 	}
+	gate := &timedAdmission{CapacityGate: server.dispatcher.capacityGate}
+	if withHistory {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.MaxIdleConnsPerHost = requests
+		b.Cleanup(transport.CloseIdleConnections)
+		server.nodeClient.dispatcher.Transport = transport
+		server.dispatcher.capacityGate = gate
+		server.dispatcher.memory = routingBenchmarkStore(b, "bolt", server.registry.SchedulingNodes())
+	}
 	mux := server.Mux()
 	body := []byte(`{"model":"simulated-general","messages":[{"role":"user","content":"synthetic"}]}`)
 	latencies := &testutil.Latencies{}
@@ -157,7 +189,6 @@ func BenchmarkProfileHeterogeneousRouting(b *testing.B) {
 		elapsed time.Duration
 		err     error
 	}
-	const requests = 16
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
@@ -178,21 +209,98 @@ func BenchmarkProfileHeterogeneousRouting(b *testing.B) {
 			}()
 		}
 		close(start)
+		var batchErr error
 		for range requests {
 			got := <-results
 			if got.err != nil {
-				b.Fatal(got.err)
+				batchErr = got.err
 			}
 			latencies.Record(got.elapsed)
 		}
+		if batchErr != nil {
+			b.Fatal(batchErr)
+		}
 	}
 	latencies.Report(b, requests)
+	if withHistory {
+		b.ReportMetric(float64(gate.nanos.Load())/float64(b.N*requests)/1000, "admission-us/request")
+	}
 	if server.dispatcher.reservations().Active() != 0 {
 		b.Fatal("concurrent router leaked capacity")
 	}
 }
 
 func BenchmarkRouterCandidateSelection(b *testing.B) {
+	benchmarkRouterCandidateSelection(b, 0, false)
+}
+
+// BenchmarkRouterCandidateSelectionTelemetryHistory uses the node agent's full
+// 60-sample GPU, NPU, and system histories, as reported after five minutes.
+func BenchmarkRouterCandidateSelectionTelemetryHistory(b *testing.B) {
+	benchmarkRouterCandidateSelection(b, 60, false)
+}
+
+func BenchmarkRouterCandidateSelectionTelemetryHistoryWithLoad(b *testing.B) {
+	benchmarkRouterCandidateSelection(b, 60, true)
+}
+
+func routingBenchmarkStore(b *testing.B, backend string, nodes []cluster.NodeStatus) memory.Store {
+	b.Helper()
+	var store memory.Store
+	if backend == "bolt" {
+		var err error
+		store, err = memory.Open(filepath.Join(b.TempDir(), "routing.db"), "benchmark")
+		if err != nil {
+			b.Fatal(err)
+		}
+	} else {
+		store = memory.NewInMemoryStore()
+	}
+	b.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			b.Error(err)
+		}
+	})
+	for i := range 256 {
+		if _, err := store.Record(memory.Experience{
+			NodeID: nodes[i%len(nodes)].ID, Model: benchmarkModel, TaskType: "general",
+			Success: true, Output: strings.Repeat("x", 512), DurationMs: int64(1000 + i),
+		}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	return store
+}
+
+func BenchmarkRoutingHistory(b *testing.B) {
+	silenceBenchmarkLogs(b)
+	for _, backend := range []string{"memory", "bolt"} {
+		b.Run(backend, func(b *testing.B) {
+			nodes := make([]cluster.NodeStatus, 16)
+			for i := range nodes {
+				nodes[i] = cluster.NodeStatus{
+					ID: "worker-" + strconv.Itoa(i), Healthy: true,
+					Models: []engine.Model{{Name: benchmarkModel, Engine: "simulated"}},
+				}
+			}
+			store := routingBenchmarkStore(b, backend, nodes)
+			for _, pref := range []string{"quality", "latency"} {
+				b.Run(pref, func(b *testing.B) {
+					tasks := []scheduler.Subtask{{ID: "test", TaskType: "general", RoutingPreference: pref}}
+					b.ReportAllocs()
+					for b.Loop() {
+						got, err := scheduler.AssignWithExperience(tasks, nodes, store)
+						if err != nil || len(got) != 1 || got[0].Factors.EstimatedTokensPerSecond < 100 {
+							b.Fatalf("missing history: %+v %v", got, err)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func benchmarkRouterCandidateSelection(b *testing.B, historySamples int, trackLoad bool) {
 	previousLogger, previousOutput, previousFlags := slog.Default(), log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})))
 	b.Cleanup(func() {
@@ -212,11 +320,17 @@ func BenchmarkRouterCandidateSelection(b *testing.B) {
 				Name: name, Engine: "simulated", Tags: []string{"general"}, Protocols: []string{"openai"},
 			}
 		}
-		server.registry.Upsert(cluster.NodeStatus{
+		status := cluster.NodeStatus{
 			ID: "router-benchmark-" + strconv.Itoa(nodeIndex), Address: "http://simulated-node",
 			FastScore: float64(nodeIndex), Healthy: true, MaxConcurrentTasks: 16, AvailableCapacity: 16,
 			Engines: []engine.Status{{Name: "simulated", Ready: true}}, Models: models,
-		})
+		}
+		if historySamples > 0 {
+			status.GPUHistory = make([]hardware.GPUUsageSample, historySamples)
+			status.NPUHistory = make([]hardware.NPUUsageSample, historySamples)
+			status.SystemHistory = make([]hardware.SystemUsageSample, historySamples)
+		}
+		server.registry.Upsert(status)
 	}
 
 	tried := make(map[string]bool)
@@ -226,6 +340,11 @@ func BenchmarkRouterCandidateSelection(b *testing.B) {
 		assignment, err := server.assignRouterRequest(benchmarkModel, inferroute.ProtocolOpenAI, tried)
 		if err != nil || assignment.NodeID == "" {
 			b.Fatalf("candidate selection failed: assignment=%+v err=%v", assignment, err)
+		}
+		if trackLoad {
+			// Starting and releasing a routed attempt invalidate the next snapshot.
+			server.registry.IncrementLoad(assignment.NodeID, 1)
+			server.registry.IncrementLoad(assignment.NodeID, -1)
 		}
 	}
 }

@@ -209,12 +209,17 @@ func (m *ShardManager) persistCurrent(id string) error {
 	if !ok {
 		return nil
 	}
+	return m.saveGroup(group)
+}
+
+// saveGroup is called with persistMu held and mu released.
+func (m *ShardManager) saveGroup(group ShardGroup) error {
 	payload, err := json.Marshal(group)
 	if err != nil {
-		return fmt.Errorf("encode shard group %s: %w", id, err)
+		return fmt.Errorf("encode shard group %s: %w", group.ID, err)
 	}
-	if err := m.store.SaveShardGroup(id, payload); err != nil {
-		return fmt.Errorf("persist shard group %s: %w", id, err)
+	if err := m.store.SaveShardGroup(group.ID, payload); err != nil {
+		return fmt.Errorf("persist shard group %s: %w", group.ID, err)
 	}
 	return nil
 }
@@ -252,12 +257,7 @@ func (m *ShardManager) completeOperation(id string, change func(*ShardGroup)) er
 	}
 	change(&group)
 	group.UpdatedAt = time.Now().UTC()
-	payload, err := json.Marshal(group)
-	if err != nil {
-		err = fmt.Errorf("encode shard group %s: %w", id, err)
-	} else if saveErr := m.store.SaveShardGroup(id, payload); saveErr != nil {
-		err = fmt.Errorf("persist shard group %s: %w", id, saveErr)
-	}
+	err := m.saveGroup(group)
 	m.mu.Lock()
 	m.groups[id] = cloneShardGroup(group)
 	delete(m.operations, id)

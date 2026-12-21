@@ -2,6 +2,7 @@ package hardware
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -51,16 +52,28 @@ func TestNPUVendorFromPCI(t *testing.T) {
 }
 
 func TestParseNVIDIAUsageUsesBusyAndAvailableGPU(t *testing.T) {
-	utilization, freeMemory, ok := parseNVIDIAUsage("10, 1024\n70, 4096\n")
-	if !ok || utilization != 70 || freeMemory != 4096 {
-		t.Fatalf("parseNVIDIAUsage returned (%d, %d, %t), want (70, 4096, true)", utilization, freeMemory, ok)
+	usage := parseNVIDIAUsage([]byte("0, NVIDIA GeForce RTX 2070, 8192, 1024, 10\n1, NVIDIA RTX A4000, 16376, 4096, 70\n"))
+	if !usage.Available || usage.Utilization != 70 || usage.FreeMemoryMB != 4096 {
+		t.Fatalf("parseNVIDIAUsage aggregate = (%d, %d, %t), want (70, 4096, true)", usage.Utilization, usage.FreeMemoryMB, usage.Available)
+	}
+	want := []Device{
+		{Kind: "gpu", Vendor: "nvidia", Name: "NVIDIA GeForce RTX 2070", Index: 0, MemoryMB: 8192, FreeMemoryMB: 1024, Backends: []string{"cuda", "vulkan"}},
+		{Kind: "gpu", Vendor: "nvidia", Name: "NVIDIA RTX A4000", Index: 1, MemoryMB: 16376, FreeMemoryMB: 4096, Backends: []string{"cuda", "vulkan"}},
+	}
+	if !reflect.DeepEqual(usage.Devices, want) {
+		t.Fatalf("parseNVIDIAUsage devices = %+v, want %+v", usage.Devices, want)
 	}
 }
 
 func TestParseNVIDIAUsageDoesNotTreatUnknownAsIdle(t *testing.T) {
-	utilization, freeMemory, ok := parseNVIDIAUsage("N/A, N/A\ninvalid")
-	if ok || utilization != 0 || freeMemory != 0 {
-		t.Fatalf("invalid telemetry returned (%d, %d, %t), want zero values and unavailable", utilization, freeMemory, ok)
+	usage := parseNVIDIAUsage([]byte("0, NVIDIA GeForce RTX 2070, 8192, [N/A], [N/A]\ninvalid"))
+	if usage.Available || usage.Utilization != 0 || usage.FreeMemoryMB != 0 || len(usage.Devices) != 0 {
+		t.Fatalf("invalid telemetry = %+v, want zero values and unavailable", usage)
+	}
+	// Unknown utilization does not make known free memory unknown.
+	usage = parseNVIDIAUsage([]byte("0, NVIDIA GeForce RTX 2070, 8192, 6000, [N/A]\n"))
+	if usage.Available || len(usage.Devices) != 1 || usage.Devices[0].FreeMemoryMB != 6000 {
+		t.Fatalf("utilization-only gap = %+v, want one device reading and unavailable aggregate", usage)
 	}
 }
 

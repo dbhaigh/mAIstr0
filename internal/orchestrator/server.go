@@ -464,6 +464,10 @@ func newWithMemoryHarnessAndConcurrency(
 		syncTimeout:       syncTimeout,
 	}
 	syncer.runRecovery = srv.background.Go
+	syncer.isLeader = srv.canWrite
+	syncer.writeFence = srv.WriteFence
+	nodeClient.canWrite = srv.canWrite
+	dispatcher.writeFence = srv.WriteFence
 	for _, model := range shardedModels {
 		model.Normalize()
 		srv.shardedModels[model.LogicalID] = model
@@ -838,23 +842,26 @@ func (s *Server) run(ctx context.Context, listenAddr string) error {
 	if err := s.InitializeIdentity(); err != nil {
 		return fmt.Errorf("orchestrator: initialize cluster identity: %w", err)
 	}
-	if s.shards != nil {
+	if err := s.electionPort().StartBeacon(ctx, listenAddr, s.advertiseAddr, s.automaticAddress); err != nil {
+		return fmt.Errorf("orchestrator: start cluster discovery: %w", err)
+	}
+	if s.shards != nil && s.canWrite() {
+		ctx := httpx.WithWriteFence(ctx, s.WriteFence())
 		if err := s.shards.Recover(ctx); err != nil {
 			logging.Warnf("orchestrator", "some persisted shard groups could not be restored: %v", err)
 		}
 	}
-	s.background.Go(s.healthSweepLoop)
-	if s.shardIntents != nil {
-		s.background.Go(s.shardReconcileLoop)
-	}
 	s.background.Go(s.leaderLogLoop)
-	s.background.Go(s.syncer.taskHistorySyncLoop)
-	if err := s.electionPort().StartBeacon(ctx, listenAddr, s.advertiseAddr, s.automaticAddress); err != nil {
-		return fmt.Errorf("orchestrator: start cluster discovery: %w", err)
+	if !s.quorumReadOnly {
+		s.background.Go(s.healthSweepLoop)
+		if s.shardIntents != nil {
+			s.background.Go(s.shardReconcileLoop)
+		}
+		s.background.Go(s.syncer.taskHistorySyncLoop)
+		s.background.Go(func(ctx context.Context) {
+			s.electionPort().DiscoverySyncLoop(ctx, s.publishSnapshot)
+		})
 	}
-	s.background.Go(func(ctx context.Context) {
-		s.electionPort().DiscoverySyncLoop(ctx, s.publishSnapshot)
-	})
 	logging.Infof("orchestrator", "orchestrator listening on %s", listenAddr)
 	mux := s.fenceStateChangingRequests(s.Mux())
 	secure := requireElectedOrchestrator(s.isElectedOrchestrator, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

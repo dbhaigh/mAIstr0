@@ -156,19 +156,50 @@ loss policies for replaceable notifications, not silent loss of task jobs.
   paths. Side-effecting task executions are not hedged. Planning may choose a
   full node; execution waits on bounded capacity, consistent with the selected
   queued-planning policy. GPU offload compatibility is unchanged.
+- The registry's sorted cache shares nested data only inside the registry
+  lock. Scheduling and public snapshots still copy the inventories they
+  return. Capacity probes take a scalar snapshot and registration together,
+  release locks for I/O and conditionally publish only for that registration.
+  Owner and waiters reread the winning state. A late reply cannot override
+  removal, loss of health or a newer heartbeat. Ordinary routed and workflow
+  requests revalidate their target after admission, before execution.
+- Each scheduler plan owns its lazy, bounded throughput lookup. Once read,
+  the recent experience window is private to the plan. No read transaction,
+  mutex, background refresh or cross-request cache survives the store call.
+- [Multi-node admission](../internal/orchestrator/multi_node_capacity.go)
+  copies and sorts targets by unique node ID. Registry and capacity probes
+  finish before taking the set of node locks. Lock in ID order, include
+  external occupancy, reserve all or none, then unlock in reverse order.
+  On contention, return the pipeline's global slot before waiting for the
+  first busy gate, cancellation or a refresh tick. A shard holds only node
+  slots for its group lifetime. A successful grant has one idempotent release,
+  also used when cancellation races the grant.
 - Node execution and pipeline/shard gates reject already-canceled admission,
   including cancellation racing a slot grant; rollback does not leak a token
   or create active state. Per-request pipeline state is released by the owner.
-- Node `max_concurrent_tasks` still applies to `/execute` and stage requests,
-  **not** direct generate/chat/proxy/dialogue routes. Extending that scope
-  would be a separate behavioral decision.
-- Streaming router retry is disallowed after response bytes are committed.
+  [Prefill and decode](../internal/nodeagent/stage_component.go) share the
+  cancellable per-request lock, registration check and idle timer refresh;
+  the stage registry mutex is not held during the engine call.
+- [Dialogue initialization](../internal/nodeagent/dialogue_component.go)
+  can refresh model inventory. Do this outside `dialoguesMu`, then check
+  again under the lock before inserting an implicit first-turn dialogue.
+  Append the turn and copy the history under that lock. The
+  [overlap tests](../internal/nodeagent/dialogue_overlap_test.go) exercise a
+  competing create during lookup as well as per-turn cancellation.
+- Node execution slots also cover direct generation, chat, proxy and dialogue
+  inference. A worker rechecks admission after obtaining a slot. Its bounded
+  idempotency cache protects entries and the byte budget under one mutex;
+  no engine call or duplicate wait holds that mutex.
+- Streaming router retry is disallowed on ambiguous failure, including
+  before the first byte.
 - Router first-token and idle-timeout timers cancel the upstream request;
   request/body cleanup stops them. Their cancellation callbacks are not engine
   workers and do not add another task queue.
 - Request contexts propagate through capacity waits, task execution,
   planning/dispatch HTTP calls, streaming, and synchronous synthesis.
   Accepted asynchronous task execution instead uses the canonical task context.
+  A queued job carries the local coordinator generation check separately;
+  reloading the task context must not discard that check.
 
 Capacity waiters are caller-owned blocked operations, not an unbounded
 internal job channel. This does **not** impose an aggregate HTTP connection
@@ -245,6 +276,14 @@ Its manager wait group and once-guarded close join owned workers. Preflight
 runs before opening pipes. Restart attempts/backoff are bounded and canceled
 by owner shutdown. Shard groups serialize lifecycle and capacity changes;
 partial startup releases reservations and stops already-started workers.
+The existing bounded pipe reader records recognized RPC handshake failures
+only for the current launch generation before readiness. It takes the engine
+lock alone and retains no raw output. Startup recovery verifies members and
+reserves capacity before saving the ready snapshot under `persistMu` with
+the group state lock released. It rechecks authority, then publishes readiness
+and reservation together under the state lock. A failed save releases that
+reservation without admitting requests. Recovery runs before serving traffic
+and starting the health and reconciliation loops.
 
 Process creation remains under manager/engine serialization locks so
 start/publication/close cannot race. This OS-call-under-lock exception is
@@ -284,6 +323,9 @@ Evidence: [signal integration test](../cmd/maistr0/signal_shutdown_test.go).
   Close callers close the socket once and all wait for the reader to finish.
   Peer TTL is 15 seconds. Reconnect delay grows from 250 ms to five seconds
   and retries for the service lifetime.
+- The worker link's `orchMu` protects coordinator selection, its generation,
+  joined state and pairing policy. Capture the selection under the lock,
+  release before contacting peers, and check the generation again before use.
 - Heartbeat probes are serial and bounded. Cooperative election callbacks are
   cancelled on recovery or coordinator changes and joined on shutdown; legacy
   callbacks remain caller-owned. The failover owner joins its elections,
@@ -300,7 +342,19 @@ Evidence: [signal integration test](../cmd/maistr0/signal_shutdown_test.go).
 - Memory/task sync loops are service-owned, paginated, cancellable, and use
   existing adaptive intervals. Snapshots/page metadata can be proportional
   to stored data; page limits do not make snapshot memory constant-size.
-  Persistence formats, transaction ordering, and watermark recovery are unchanged.
+  Persistence formats are unchanged. A bbolt memory merge commits about
+  2 MiB of records per transaction. Carried sequences, legacy assignments
+  and local dialogue revisions remain reserved until the final transaction
+  publishes the merge's watermarks. Opening a store does not publish those
+  reservations. Performance aggregates keep the store mutex across their
+  transactions so the aggregate cache takes each commit. Both stores publish
+  the derived biases as a single immutable map for lock-free readers; the
+  aggregate records stay with the store. Task sync saves
+  up to 256 tasks per batch, starting a new transaction after about 4 MiB
+  of task/checkpoint data. It releases `Manager.mu` during each store write
+  while holding `persistGate` exclusively: readers see the state before the
+  batch and no other task writer runs. Task GET pages hold the `Manager.mu`
+  read lock while they select, sort, size and copy one page.
 - Preserve task-manager lock order: `persistGate` then task `persistMu` then
   `Manager.mu`; release manager state before waiting for a task lock.
   Recent-history readers hold `Manager.mu` continuously from cache validation

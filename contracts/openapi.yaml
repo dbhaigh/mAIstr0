@@ -24,7 +24,20 @@ paths:
       responses: {"200": {description: Node health status}}
   /execute:
     post:
-      responses: {"200": {description: Execute a subtask}}
+      description: An attempt ID coalesces matching requests on this worker for the same authenticated caller while retained. Omit it for legacy execution. Not a durable or cluster-wide guarantee.
+      parameters:
+        - name: X-Maistr0-Attempt-ID
+          in: header
+          required: false
+          schema: {type: string}
+      responses:
+        "200": {description: Subtask output or matching retained result}
+        "400": {description: Invalid request}
+        "404": {description: Requested model unavailable before execution}
+        "408": {description: Interrupted request}
+        "409": {description: Attempt payload conflict or prior outcome unavailable}
+        "500": {description: Execution failed}
+        "503": {description: Authority changed or all attempt slots are in flight}
   /stage/load:
     post:
       description: Load a contiguous model stage on this node; cluster requests require the existing trusted mTLS identity.
@@ -1624,6 +1637,7 @@ paths:
       responses: {"200": {description: Anthropic-compatible message}}
   /router/{path...}:
     post:
+      description: Retries only pre-dispatch placement failures or a recognized missing-model refusal. Transport failures, timeouts and ambiguous HTTP errors are not replayed.
       parameters:
         - name: path
           in: path
@@ -2044,7 +2058,7 @@ x-maistr0-registered-routes:
   - "node|GET /api/pairing/invitation"
   - "node|POST /api/pairing/invitation/accept"
   - "node|POST /api/pairing/invitation/reject"
-  - "node|/execute"
+  - "node|POST /execute"
   - "node|POST /stage/load"
   - "node|POST /stage/open"
   - "node|POST /stage/prefill"
@@ -2066,7 +2080,7 @@ x-maistr0-registered-routes:
   - "node|/models"
   - "node|/models/all"
   - "node|POST /models/refresh"
-  - "node|/models/pull"
+  - "node|POST /models/pull"
   - "node|/engine"
   - "node|/properties"
   - "node|GET /peers"

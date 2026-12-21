@@ -100,7 +100,7 @@ func New(config Config) (*Backend, error) {
 	if err != nil {
 		return nil, err
 	}
-	mappingDir, err := ensureMappingDirectory(config.SessionDir)
+	mappingDir, err := agent.EnsureMappingDirectory(config.SessionDir, ErrInvalidConfiguration, ErrSessionMapping)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +199,7 @@ func (b *Backend) CreateSession(title string, cfg agent.SessionConfig) (*agent.S
 	}
 	b.sessions[id] = state
 	b.mu.Unlock()
-	return cloneSession(session), nil
+	return agent.CloneSession(session), nil
 }
 
 func (b *Backend) RestoreSession(session *agent.Session) error {
@@ -218,7 +218,7 @@ func (b *Backend) RestoreSession(session *agent.Session) error {
 	if _, exists := b.sessions[session.ID]; exists {
 		return errors.New("Hermes session already exists")
 	}
-	restored := cloneSession(session)
+	restored := agent.CloneSession(session)
 	restored.Harness = Name
 	restored.Active = mapping.Pending
 	b.sessions[restored.ID] = &sessionState{session: restored, mapping: mapping}
@@ -235,7 +235,7 @@ func (b *Backend) GetSession(id string) (*agent.Session, bool) {
 	if state.deleted {
 		return nil, false
 	}
-	return cloneSession(state.session), true
+	return agent.CloneSession(state.session), true
 }
 
 func (b *Backend) ListSessions() []*agent.Session {
@@ -249,7 +249,7 @@ func (b *Backend) ListSessions() []*agent.Session {
 	for _, state := range states {
 		state.mu.Lock()
 		if !state.deleted {
-			sessions = append(sessions, cloneSession(state.session))
+			sessions = append(sessions, agent.CloneSession(state.session))
 		}
 		state.mu.Unlock()
 	}
@@ -612,13 +612,13 @@ func (b *Backend) settleRun(
 		if appendResult {
 			appendLocalMessage(state, agent.RoleAssistant, outcome.message.Content, outcome.message.ID)
 			sessionID := sessionIDOf(state)
-			if err := emit(ctx, streamChan, agent.StreamEvent{
+			if err := agent.Emit(ctx, streamChan, agent.StreamEvent{
 				Type: agent.EventFinalMessage, SessionID: sessionID,
 				Message: agentMessageCopy(outcome.message),
 			}); err != nil {
 				return runOutcome{}, err
 			}
-			if err := emit(ctx, streamChan, agent.StreamEvent{Type: agent.EventDone, SessionID: sessionID}); err != nil {
+			if err := agent.Emit(ctx, streamChan, agent.StreamEvent{Type: agent.EventDone, SessionID: sessionID}); err != nil {
 				return runOutcome{}, err
 			}
 		}
@@ -631,10 +631,10 @@ func (b *Backend) settleRun(
 			return runOutcome{}, err
 		}
 		if appendResult {
-			_ = emit(ctx, streamChan, agent.StreamEvent{
+			_ = agent.Emit(ctx, streamChan, agent.StreamEvent{
 				Type: agent.EventError, SessionID: sessionIDOf(state), Error: ErrTurnFailed.Error(),
 			})
-			_ = emit(ctx, streamChan, agent.StreamEvent{Type: agent.EventDone, SessionID: sessionIDOf(state)})
+			_ = agent.Emit(ctx, streamChan, agent.StreamEvent{Type: agent.EventDone, SessionID: sessionIDOf(state)})
 		}
 		return outcome, ErrTurnFailed
 	case "cancelled":
@@ -645,10 +645,10 @@ func (b *Backend) settleRun(
 			return runOutcome{}, err
 		}
 		if appendResult {
-			_ = emit(ctx, streamChan, agent.StreamEvent{
+			_ = agent.Emit(ctx, streamChan, agent.StreamEvent{
 				Type: agent.EventInterrupted, SessionID: sessionIDOf(state),
 			})
-			_ = emit(ctx, streamChan, agent.StreamEvent{
+			_ = agent.Emit(ctx, streamChan, agent.StreamEvent{
 				Type: agent.EventDone, SessionID: sessionIDOf(state),
 			})
 		}
@@ -690,14 +690,14 @@ func (b *Backend) applyEvent(
 		if text == "" {
 			return nil
 		}
-		return emit(ctx, streamChan, agent.StreamEvent{
+		return agent.Emit(ctx, streamChan, agent.StreamEvent{
 			Type: agent.EventTextDelta, SessionID: sessionID, Content: text,
 		})
 	case "tool.started":
 		if event.Tool == "" {
 			return ErrProtocol
 		}
-		return emit(ctx, streamChan, agent.StreamEvent{
+		return agent.Emit(ctx, streamChan, agent.StreamEvent{
 			Type: agent.EventToolCall, SessionID: sessionID,
 			ToolCall: &agent.ToolCall{
 				ID: event.ToolCallID, Name: event.Tool, Arguments: map[string]any{},
@@ -714,7 +714,7 @@ func (b *Backend) applyEvent(
 		if json.Unmarshal(event.Error, &isError) == nil && isError {
 			toolResponse.Error = "tool failed"
 		}
-		return emit(ctx, streamChan, agent.StreamEvent{
+		return agent.Emit(ctx, streamChan, agent.StreamEvent{
 			Type: agent.EventToolResponse, SessionID: sessionID, ToolResp: toolResponse,
 		})
 	case "approval.request":
@@ -893,42 +893,12 @@ func sessionIDOf(state *sessionState) string {
 	return state.session.ID
 }
 
-func cloneSession(session *agent.Session) *agent.Session {
-	if session == nil {
-		return nil
-	}
-	cloned := *session
-	cloned.Messages = append([]agent.Message(nil), session.Messages...)
-	for index := range cloned.Messages {
-		cloned.Messages[index] = agent.CloneMessage(cloned.Messages[index])
-	}
-	if session.Memory != nil {
-		cloned.Memory = make(map[string]string, len(session.Memory))
-		for key, value := range session.Memory {
-			cloned.Memory[key] = value
-		}
-	}
-	return &cloned
-}
-
 func agentMessageCopy(message *agent.Message) *agent.Message {
 	if message == nil {
 		return nil
 	}
 	cloned := *message
 	return &cloned
-}
-
-func emit(ctx context.Context, streamChan chan<- agent.StreamEvent, event agent.StreamEvent) error {
-	if streamChan == nil {
-		return nil
-	}
-	select {
-	case streamChan <- event:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 var _ agent.Backend = (*Backend)(nil)

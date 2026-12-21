@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strings"
 	"time"
 
@@ -15,6 +16,8 @@ import (
 	"github.com/maistr0/maistr0/internal/apperr"
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/engine"
+	"github.com/maistr0/maistr0/internal/httpx"
+	"github.com/maistr0/maistr0/internal/inferroute"
 	"github.com/maistr0/maistr0/internal/scheduler"
 	"github.com/maistr0/maistr0/internal/taskmgr"
 )
@@ -87,6 +90,15 @@ type taskStore interface {
 
 type taskDispatcher interface {
 	submitDispatch(string, scheduler.Assignment) error
+}
+
+func fencedDispatch(ctx context.Context, dispatcher taskDispatcher) func(string, scheduler.Assignment) error {
+	return func(id string, assignment scheduler.Assignment) error {
+		if err := httpx.CheckWriteFence(ctx); err != nil {
+			return err
+		}
+		return dispatcher.submitDispatch(id, assignment)
+	}
 }
 
 type plannerModel interface {
@@ -285,13 +297,16 @@ func (p *taskPlanner) createTask(ctx context.Context, req createTaskRequest) (*t
 	if err := ctx.Err(); err != nil {
 		return nil, apperr.ConflictError(fmt.Errorf("task creation canceled before persistence: %w", err))
 	}
+	if err := httpx.CheckWriteFence(ctx); err != nil {
+		return nil, apperr.UnavailableError(err)
+	}
 	task, err := p.tasks.CreateWithGraphAndOptionsChecked(req.Description, graph, assignments, req.RequireApproval)
 	if err != nil {
 		return nil, apperr.InternalError(fmt.Errorf("could not persist task: %w", err))
 	}
 	var admissionErr error
 	synchronization := taskmgr.TaskSynchronization{
-		Dispatch: p.dispatch.submitDispatch,
+		Dispatch: fencedDispatch(ctx, p.dispatch),
 		OnDispatchFailure: func(assignment scheduler.Assignment, err error) {
 			logging.Errorf("orchestrator", "orchestrator: could not queue subtask %s: %v", assignment.Subtask.ID, err)
 		},
@@ -461,6 +476,10 @@ User request:
 			}
 			if modelErr != nil {
 				lastModelErr = fmt.Errorf("planning model %s on node %s: %w", assignment.Model, assignment.NodeID, modelErr)
+				var rejected *nodeResponseError
+				if !errors.As(modelErr, &rejected) || rejected.statusCode != http.StatusNotFound || !inferroute.MissingModelResponse([]byte(rejected.body)) {
+					return nil, nil, apperr.UpstreamError(lastModelErr)
+				}
 				break
 			}
 			graph, subtasks, planErr := decodeTaskPlan(output)

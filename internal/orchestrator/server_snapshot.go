@@ -15,6 +15,7 @@ import (
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/config"
 	"github.com/maistr0/maistr0/internal/discovery"
+	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/hub"
 	"github.com/maistr0/maistr0/internal/memory"
 	"github.com/maistr0/maistr0/internal/pipeline"
@@ -24,17 +25,19 @@ import (
 
 func (s *Server) healthSweepLoop(ctx context.Context) {
 	background.RunEvery(ctx, 5*time.Second, func(ctx context.Context) {
-		if !s.isElectedOrchestrator() {
+		current := s.WriteFence()
+		if !current() {
 			return
 		}
+		cutoff := time.Now().Add(-30 * time.Second)
 		for _, node := range s.registry.All() {
-			if node.Healthy && time.Since(node.LastSeen) > 30*time.Second {
-				s.registry.MarkUnhealthy(node.ID)
+			if node.Healthy && node.LastSeen.Before(cutoff) && current() {
+				s.registry.MarkUnhealthyBefore(node.ID, cutoff)
 				logging.Errorf("orchestrator", "orchestrator: node %s is offline after missing heartbeats", node.ID)
 			}
 		}
-		if s.shards != nil {
-			if err := s.shards.CheckHealth(ctx); err != nil {
+		if s.shards != nil && current() {
+			if err := s.shards.CheckHealth(httpx.WithWriteFence(ctx, current)); err != nil {
 				logging.Errorf("orchestrator", "orchestrator: shard group health check failed: %v", err)
 			}
 
@@ -48,10 +51,11 @@ func (s *Server) healthSweepLoop(ctx context.Context) {
 // load and must not delay offline detection or snapshots.
 func (s *Server) shardReconcileLoop(ctx context.Context) {
 	background.RunEvery(ctx, 5*time.Second, func(ctx context.Context) {
-		if !s.isElectedOrchestrator() {
+		current := s.WriteFence()
+		if !current() {
 			return
 		}
-		if err := s.shardIntents.Sweep(ctx); err != nil && ctx.Err() == nil {
+		if err := s.shardIntents.Sweep(httpx.WithWriteFence(ctx, current)); err != nil && ctx.Err() == nil {
 			logging.Errorf("orchestrator", "orchestrator: shard intent reconciliation failed: %v", err)
 		}
 	})

@@ -6,38 +6,49 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/engine"
 	"github.com/maistr0/maistr0/internal/hardware"
 	"github.com/maistr0/maistr0/internal/nodeagent/supervisor"
+	"github.com/maistr0/maistr0/internal/scheduler"
 	"github.com/maistr0/maistr0/internal/shard"
 	"github.com/maistr0/maistr0/internal/workpool"
 )
 
+// candidates lists the nodes eligible for request and their managed engines.
+// Engines in owners belong to other groups and are never selected. A node
+// whose only engine for the requested mode is owned is returned in owned
+// rather than candidates, so the caller can tell a placement blocked by
+// another group from one the cluster cannot satisfy. A nil owners map
+// disables the filter.
 func (m *ShardManager) candidates(
 	ctx context.Context,
 	request CreateShardGroupRequest,
-) ([]shard.CandidateNode, map[string]map[string]supervisor.Status, error) {
+	owners map[shardEngineKey]string,
+) ([]shard.CandidateNode, map[string]map[string]supervisor.Status, []shard.CandidateNode, error) {
 	pinned := make(map[string]struct{}, len(request.PinnedNodes))
 	for _, id := range request.PinnedNodes {
 		pinned[id] = struct{}{}
 	}
 	nodes := m.registry.All()
-	healthyCount := 0
-	for _, node := range nodes {
-		if node.Healthy {
-			healthyCount++
-		}
+	modeKind := ""
+	switch request.Mode {
+	case shard.ModeLlamaCPPRPC:
+		modeKind = "ggml-rpc-server"
+	case shard.ModeVLLMMP:
+		modeKind = "vllm"
 	}
 	seenPinned := make(map[string]bool, len(pinned))
-	var candidates []shard.CandidateNode
+	var candidates, owned []shard.CandidateNode
 	engineByNode := make(map[string]map[string]supervisor.Status)
+	ownedHead := false
 	for _, node := range nodes {
 		if snapshot, ok := request.nodeSnapshots[node.ID]; ok {
 			node = snapshot
 		}
-		if !node.Healthy {
+		if !node.Healthy || node.Draining {
 			continue
 		}
 		if len(request.CandidateNodeIDs) > 0 && !slices.Contains(request.CandidateNodeIDs, node.ID) {
@@ -49,12 +60,15 @@ func (m *ShardManager) candidates(
 			}
 			seenPinned[node.ID] = true
 		}
+		started := time.Now()
 		statuses, err := m.engines.List(ctx, node.Address)
+		latency := time.Since(started)
 		if err != nil {
-			return nil, nil, fmt.Errorf("list managed engines on node %s: %w", node.ID, err)
+			return nil, nil, nil, fmt.Errorf("list managed engines on node %s: %w", node.ID, err)
 		}
 		servingVLLM, otherVLLM := reportedVLLMEngines(node, request.Model.Name)
 		byKind := make(map[string]supervisor.Status)
+		var ownedByKind map[string]supervisor.Status
 		for _, status := range statuses {
 			kind := strings.ToLower(status.Kind)
 			if kind == "llama-server" && request.HeadNodeID != "" &&
@@ -68,26 +82,38 @@ func (m *ShardManager) candidates(
 			if kind == "vllm" && (otherVLLM[status.ID] || (servingVLLM != "" && status.ID != servingVLLM)) {
 				continue
 			}
+			if owner, ok := owners[shardEngineKey{node.ID, status.ID}]; ok {
+				if kind == "llama-server" && request.HeadNodeID != "" {
+					return nil, nil, nil, fmt.Errorf("%w: head engine %s on node %s belongs to group %s", errShardGroupConflict, status.ID, node.ID, owner)
+				}
+				if ownedByKind == nil {
+					ownedByKind = make(map[string]supervisor.Status)
+				}
+				if _, exists := ownedByKind[kind]; !exists {
+					ownedByKind[kind] = status
+				}
+				continue
+			}
 			if _, exists := byKind[kind]; !exists {
 				byKind[kind] = status
 			}
 		}
 		engineByNode[node.ID] = byKind
-		var modeEngine supervisor.Status
-		switch request.Mode {
-		case shard.ModeLlamaCPPRPC:
-			modeEngine = byKind["ggml-rpc-server"]
-			if modeEngine.ID == "" {
-				continue
-			}
-		case shard.ModeVLLMMP:
-			modeEngine = byKind["vllm"]
-			if modeEngine.ID == "" {
-				continue
-			}
-		default:
+		if modeKind == "" {
 			continue
 		}
+		modeEngine, ownedOnly := byKind[modeKind], false
+		if modeEngine.ID == "" {
+			modeEngine = ownedByKind[modeKind]
+			if modeEngine.ID == "" {
+				continue
+			}
+			if _, ok := pinned[node.ID]; ok {
+				return nil, nil, nil, fmt.Errorf("%w: pinned node %q engine %s belongs to group %s", errShardGroupConflict, node.ID, modeEngine.ID, owners[shardEngineKey{node.ID, modeEngine.ID}])
+			}
+			ownedOnly = true
+		}
+		ownedHead = ownedHead || ownedByKind["llama-server"].ID != "" || (ownedOnly && byKind["llama-server"].ID != "")
 		capabilities := managedShardCapabilities(node, request.Mode)
 		rpcAddress := ""
 		switch request.Mode {
@@ -98,22 +124,32 @@ func (m *ShardManager) candidates(
 		}
 		rpcProtected := request.Mode != shard.ModeLlamaCPPRPC ||
 			validRemoteRPCRelayAddress(modeEngine.RelayEndpoint)
-		candidates = append(candidates, shard.CandidateNode{
+		candidate := shard.CandidateNode{
 			ID: node.ID, OS: strings.ToLower(node.Hardware.OS),
 			RPCAddress: rpcAddress, RPCProtected: rpcProtected,
 			AllowInsecureShardNetwork: node.AllowInsecureShardNetwork,
 			Devices:                   append([]hardware.Device(nil), node.Hardware.Devices...),
 			NetworkLinks:              append([]hardware.NetworkLink(nil), node.Hardware.NetworkLinks...),
 			Capabilities:              capabilities,
-		})
+			ManagedHead:               request.Mode == shard.ModeLlamaCPPRPC && !request.AllowHeadlessPlanning && byKind["llama-server"].ID != "",
+			ControlLatency:            latency,
+		}
+		if ownedOnly {
+			owned = append(owned, candidate)
+		} else {
+			candidates = append(candidates, candidate)
+		}
 	}
 	for id := range pinned {
 		if !seenPinned[id] {
-			return nil, nil, fmt.Errorf("%w: pinned node %q is not healthy or not registered", errShardGroupUnavailable, id)
+			return nil, nil, nil, fmt.Errorf("%w: pinned node %q is not healthy, is draining or is not registered", errShardGroupUnavailable, id)
 		}
 	}
 	if len(candidates) == 0 {
-		return nil, nil, fmt.Errorf("%w: no healthy nodes have the managed engines required by the requested shard mode", errShardGroupUnavailable)
+		if len(owned) > 0 {
+			return nil, nil, nil, fmt.Errorf("%w: every eligible node's %s engine belongs to another group", errShardGroupConflict, modeKind)
+		}
+		return nil, nil, nil, fmt.Errorf("%w: no healthy nodes have the managed engines required by the requested shard mode", errShardGroupUnavailable)
 	}
 	if request.Mode == shard.ModeLlamaCPPRPC && !request.AllowHeadlessPlanning {
 		hasHead := false
@@ -124,19 +160,33 @@ func (m *ShardManager) candidates(
 			}
 		}
 		if !hasHead {
-			return nil, nil, fmt.Errorf("%w: no candidate node has a configured llama-server head engine", errShardGroupUnavailable)
+			if ownedHead {
+				return nil, nil, nil, fmt.Errorf("%w: every eligible llama-server head belongs to another group", errShardGroupConflict)
+			}
+			return nil, nil, nil, fmt.Errorf("%w: no candidate node has a configured llama-server head engine", errShardGroupUnavailable)
 		}
 	}
-	return candidates, engineByNode, nil
+	if !request.RequireAllNodes && len(candidates) > 1 && request.Model.Name != "" {
+		if history, ok := m.store.(scheduler.ThroughputSnapshotter); ok {
+			rate := history.ThroughputSnapshot()
+			for i := range candidates {
+				candidates[i].ModelTokensPerSecond = rate(candidates[i].ID, request.Model.Name, "general")
+			}
+		}
+	}
+	return candidates, engineByNode, owned, nil
 }
 
 // Candidates returns the eligible nodes and their managed engine statuses for
-// a shard-group request.
+// a shard-group request. It does not exclude engines held by existing groups;
+// group startup applies that filter and re-checks ownership when it claims
+// members.
 func (m *ShardManager) Candidates(
 	ctx context.Context,
 	request CreateShardGroupRequest,
 ) ([]shard.CandidateNode, map[string]map[string]supervisor.Status, error) {
-	return m.candidates(ctx, request)
+	candidates, engineByNode, _, err := m.candidates(ctx, request, nil)
+	return candidates, engineByNode, err
 }
 
 // Plan runs the planner configured for this manager.
@@ -197,9 +247,6 @@ func managedShardCapabilities(node cluster.NodeStatus, mode shard.Mode) engine.C
 	if mode == shard.ModeVLLMMP {
 		capabilities.HomogeneousOnly = true
 		capabilities.OS = appendUniqueString(capabilities.OS, "linux")
-	}
-	for _, status := range node.Engines {
-		capabilities.ValidatedRPC = capabilities.ValidatedRPC || status.Capabilities.ValidatedRPC
 	}
 	return capabilities
 }
@@ -282,7 +329,7 @@ func buildShardMembers(
 	}
 	for i := range members {
 		node, ok := registry.Get(members[i].NodeID)
-		if !ok || !node.Healthy || strings.TrimSpace(node.Address) == "" {
+		if !ok || !node.Healthy || node.Draining || strings.TrimSpace(node.Address) == "" {
 			return nil, fmt.Errorf("node %s is no longer healthy or has no address", members[i].NodeID)
 		}
 		members[i].Address = node.Address
@@ -291,7 +338,7 @@ func buildShardMembers(
 		headNode := plan.Nodes[0]
 		headStatus := engineByNode[headNode.NodeID]["vllm"]
 		head, ok := registry.Get(headNode.NodeID)
-		if !ok || !head.Healthy || strings.TrimSpace(head.Address) == "" {
+		if !ok || !head.Healthy || head.Draining || strings.TrimSpace(head.Address) == "" {
 			return nil, fmt.Errorf("node %s is no longer healthy or has no address", headNode.NodeID)
 		}
 		masterAddr := advertisedNodeHost(head.Address)

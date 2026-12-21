@@ -45,6 +45,36 @@ An HTTP adapter can run on a different OS from its engine server.
   follow each server's build. These adapters do not imply managed shard-group
   or protocol-v2 partial-layer support.
 
+### Managed shard-group devices
+
+A managed `llamacpp-rpc` group places layers only on devices with a valid
+free-memory reading. Host RAM is never substituted for an unknown reading.
+The node's own probes supply readings: NVIDIA `nvidia-smi`, Linux `rocm-smi`,
+and `llama-server --list-devices` from the installer-managed runtime. That
+runtime is downloaded only for Windows amd64 and Linux amd64, as an official
+Vulkan or an XDNA build, and its probe recognizes only Vulkan, CUDA, ROCm and
+XDNA devices. One group can combine GPU vendors because each worker uses its
+own backend. The [managed two-machine test](./hardware-validation.md#managed-llamacpp-on-two-windows-machines)
+exercised a Radeon 890M head and RTX 2070 Max-Q worker with matching
+llama.cpp b13559 builds. The table describes eligibility, not validation
+of every backend or combination.
+
+| Devices | Layer placement | Reason or limit |
+| --- | --- | --- |
+| NVIDIA GPU | Yes | `nvidia-smi` refreshes each GPU's free memory, and the Vulkan runtime refreshes it when installed. |
+| AMD discrete GPU | Yes | Linux `rocm-smi` or the Vulkan runtime reports free memory. |
+| AMD or Intel integrated GPU | Yes, capped | Vulkan's budget is capped at host RAM available now, because the GPU allocates from host RAM. The cap requires `vulkaninfo --summary` to report the device as integrated; Windows drivers install it, but Linux needs `vulkan-tools`. |
+| Intel Arc GPU | Vulkan only | SYCL builds are not installed or probed, so SYCL devices have no free-memory reading. |
+| AMD XDNA 2 NPU | Opt-in | Requires the XDNA build, compatible device/backend and `validated_rpc` on the matching llama.cpp engine, not an unrelated profile. An unvalidated NPU is limited to whole-model placement. |
+| Intel or Snapdragon NPU | No | No managed runtime reports their free memory; whole-model use goes through their engine profiles. |
+| Apple silicon | No | No managed runtime is installed on macOS and Metal devices report no free memory. Standalone llama.cpp RPC is operator-managed. |
+| CPU only | No | The group API leaves CPU offload disabled, and host RAM is not counted as device memory. |
+
+Managed `vllm-mp` groups are Linux-only and require nodes with the same GPU
+signature and count. Mixed vendors, NPUs, CPUs, Windows and macOS are refused
+because the mode runs one vLLM build across identical devices. The Windows
+RPC comparison does not validate distributed vLLM, NPU execution or Metal.
+
 
 ## Engine configuration
 

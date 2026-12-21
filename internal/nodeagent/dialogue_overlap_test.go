@@ -39,6 +39,44 @@ func (g *gatedChatEngine) ChatWithContext(ctx context.Context, _ string, _ []eng
 	}
 }
 
+type dialogueModelProbe struct {
+	resolve func() []engine.Model
+}
+
+func (p dialogueModelProbe) defaultModelName() string       { return "" }
+func (p dialogueModelProbe) enabledModels() []engine.Model  { return p.resolve() }
+func (p dialogueModelProbe) engineFor(string) engine.Engine { return nil }
+
+func TestDialogueCreationResolvesModelsOutsideStateLock(t *testing.T) {
+	c := &dialogueComponent{dialogues: make(map[string]*Dialogue), dialogueCancels: make(map[string]map[*dialogueTurnHandle]struct{})}
+	c.models = dialogueModelProbe{resolve: func() []engine.Model {
+		if !c.dialoguesMu.TryLock() {
+			t.Fatal("model discovery called while holding dialogue state")
+		}
+		c.dialoguesMu.Unlock()
+		return []engine.Model{{Name: "enabled"}}
+	}}
+	explicit := c.create("explicit", "", "system")
+	if _, err := c.turn("implicit", "", "system", "user", "text", ""); err == nil {
+		t.Fatal("expected missing engine")
+	}
+	got, ok := c.get("implicit")
+	if !ok || explicit.Model != "enabled" || got.Model != explicit.Model || len(got.Messages) != 2 ||
+		got.Messages[0].Role != "system" || got.Messages[0].Content != explicit.Messages[0].Content {
+		t.Fatalf("inconsistent initial dialogue: %+v", got)
+	}
+	c.models = dialogueModelProbe{resolve: func() []engine.Model {
+		c.create("concurrent", "chosen", "existing")
+		return []engine.Model{{Name: "fallback"}}
+	}}
+	if _, err := c.turn("concurrent", "", "ignored", "user", "text", ""); err == nil {
+		t.Fatal("expected missing engine")
+	}
+	if got, ok := c.get("concurrent"); !ok || got.Model != "chosen" || got.System != "existing" || len(got.Messages) != 2 {
+		t.Fatalf("concurrent create was overwritten: %+v", got)
+	}
+}
+
 func TestOverlappingDialogueTurnsKeepTheirOwnCancellation(t *testing.T) {
 	a := newTestAgent(t, "node-overlap")
 	eng := &gatedChatEngine{calls: make(chan chan string)}

@@ -16,25 +16,30 @@ type hardwareUsageSample struct {
 	gpuUtilization  int
 	gpuFreeMemory   uint64
 	gpuAvailable    bool
+	gpuDevices      []hardware.Device
 	npuUtilization  int
 	npuAvailable    bool
 	cpuUtilization  int
 	cpuAvailable    bool
 	memoryUsage     int
 	memoryAvailable bool
+	// hostAvailableMB is valid only when memoryAvailable is set.
+	hostAvailableMB uint64
 	runtimeDevices  []hardware.Device
 	runtimeProbe    bool
 }
 
 func currentHardwareUsage() hardwareUsageSample {
-	gpuUtilization, gpuFreeMemory, gpuAvailable := hardware.CurrentGPUUsage()
+	gpu := hardware.CurrentGPUUsage()
 	npuUtilization, npuAvailable := hardware.CurrentNPUUsage()
-	cpuUtilization, cpuAvailable, memoryUsage, memoryAvailable := hardware.CurrentSystemUsage()
+	system := hardware.CurrentSystemUsage()
 	return hardwareUsageSample{
-		gpuUtilization: gpuUtilization, gpuFreeMemory: gpuFreeMemory, gpuAvailable: gpuAvailable,
+		gpuUtilization: gpu.Utilization, gpuFreeMemory: gpu.FreeMemoryMB, gpuAvailable: gpu.Available,
+		gpuDevices:     gpu.Devices,
 		npuUtilization: npuUtilization, npuAvailable: npuAvailable,
-		cpuUtilization: cpuUtilization, cpuAvailable: cpuAvailable,
-		memoryUsage: memoryUsage, memoryAvailable: memoryAvailable,
+		cpuUtilization: system.CPUUtilization, cpuAvailable: system.CPUAvailable,
+		memoryUsage: system.MemoryUtilization, memoryAvailable: system.MemoryAvailable,
+		hostAvailableMB: system.AvailableMemoryMB,
 	}
 }
 
@@ -110,14 +115,23 @@ func (c *telemetryComponent) recordHardwareUsage(usage hardwareUsageSample) {
 	c.hw.GPUStatsAvailable = usage.gpuAvailable
 	c.hw.GPUUtilization = usage.gpuUtilization
 	c.hw.GPUMemoryFreeMB = usage.gpuFreeMemory
-	if usage.runtimeProbe {
-		c.hw.Devices = hardware.ApplyRuntimeDevices(c.hw.Devices, c.runtimeDevices)
-		c.hw.Devices = hardware.ApplyRuntimeDevices(c.hw.Devices, usage.runtimeDevices)
-		c.runtimeDevices = append(c.runtimeDevices[:0], usage.runtimeDevices...)
-		for i := range c.runtimeDevices {
-			c.runtimeDevices[i].FreeMemoryMB = 0
+	// Runtime readings are applied afterwards and keep precedence for a GPU
+	// both sources report.
+	c.hw.Devices = refreshDeviceReadings(c.hw.Devices, &c.nvidiaDevices, usage.gpuDevices)
+	if len(usage.gpuDevices) > 0 {
+		c.hw.HasGPU = true
+		if c.hw.GPUVendor == "" {
+			c.hw.GPUVendor = "nvidia"
 		}
-		for _, device := range usage.runtimeDevices {
+	}
+	if usage.runtimeProbe {
+		hostAvailableMB := uint64(0)
+		if usage.memoryAvailable {
+			hostAvailableMB = usage.hostAvailableMB
+		}
+		readings := hardware.LimitUnifiedMemory(c.hw.Devices, usage.runtimeDevices, hostAvailableMB)
+		c.hw.Devices = refreshDeviceReadings(c.hw.Devices, &c.runtimeDevices, readings)
+		for _, device := range readings {
 			switch device.Kind {
 			case "gpu":
 				c.hw.HasGPU = true
@@ -146,6 +160,23 @@ func (c *telemetryComponent) recordHardwareUsage(usage hardwareUsageSample) {
 	c.systemHistory = appendSystemUsageSample(c.systemHistory, systemSample)
 	c.hwGeneration++
 	c.hwMu.Unlock()
+}
+
+// refreshDeviceReadings replaces one telemetry source's device readings. It
+// first clears the free memory of every device the source reported last time,
+// so a device the source no longer reports, or a failed probe, cannot keep a
+// stale free-memory figure. previous holds those devices for the next call.
+func refreshDeviceReadings(devices []hardware.Device, previous *[]hardware.Device, readings []hardware.Device) []hardware.Device {
+	if len(*previous) == 0 && len(readings) == 0 {
+		return devices
+	}
+	devices = hardware.ApplyRuntimeDevices(devices, *previous)
+	devices = hardware.ApplyRuntimeDevices(devices, readings)
+	*previous = append((*previous)[:0], readings...)
+	for i := range *previous {
+		(*previous)[i].FreeMemoryMB = 0
+	}
+	return devices
 }
 
 func (c *telemetryComponent) hardwareUsageLoopContext(ctx context.Context) {

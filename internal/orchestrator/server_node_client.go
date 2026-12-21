@@ -19,14 +19,6 @@ func (s *Server) streamNodeGenerate(w http.ResponseWriter, r *http.Request, addr
 	s.nodeClientPort().streamNodeGenerate(w, r, address, model, request, prompt)
 }
 
-func (s *Server) callNodeGenerate(nodeAddr, model, prompt string) (string, error) {
-	return s.nodeClientPort().callNodeGenerate(nodeAddr, model, prompt)
-}
-
-func (s *Server) callNodeGenerateWithOptions(nodeAddr, model, prompt string, temperature float64, maxTokens int) (string, error) {
-	return s.nodeClientPort().callNodeGenerateWithOptions(nodeAddr, model, prompt, temperature, maxTokens)
-}
-
 func (s *Server) callNodeGenerateWithOptionsContext(ctx context.Context, nodeAddr, model, prompt string, temperature float64, maxTokens int) (string, error) {
 	return s.nodeClientPort().callNodeGenerateWithOptionsContext(ctx, nodeAddr, model, prompt, temperature, maxTokens)
 }

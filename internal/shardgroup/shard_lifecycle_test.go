@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maistr0/maistr0/internal/hardware"
 	"github.com/maistr0/maistr0/internal/nodeagent/supervisor"
 	"github.com/maistr0/maistr0/internal/shard"
 )
@@ -268,6 +269,52 @@ func TestShardGroupStoppedRecoveryAndShutdown(t *testing.T) {
 				t.Fatalf("start recovered group: %+v %v", started, err)
 			}
 		})
+	}
+}
+
+func TestShardGroupPlacementSkipsEnginesOwnedByOtherGroups(t *testing.T) {
+	m, registry, engines, _, _ := newTestShardManagerWithPlanner(t, "", shard.Plan)
+	for id, node := range registry.nodes {
+		node.Hardware.Devices = []hardware.Device{{Kind: "gpu", Vendor: "nvidia", MemoryMB: 16 << 10, FreeMemoryMB: 16 << 10}}
+		node.TelemetryAt = time.Now()
+		registry.nodes[id] = node
+	}
+	engines.statuses["https://node-2:7451"]["llama-head-2"] = supervisor.Status{
+		ID: "llama-head-2", Kind: "llama-server", State: "stopped", Endpoint: "http://127.0.0.1:8080",
+	}
+	modelRequest := func(name string, sizeGiB uint64) CreateShardGroupRequest {
+		request := testShardRequest()
+		request.Model.Name = name
+		request.Model.FileSizeBytes = sizeGiB << 30
+		return request
+	}
+
+	first, err := m.Create(context.Background(), modelRequest("first-model", 1))
+	if err != nil || len(first.Plan.Nodes) != 1 || first.Plan.Nodes[0].NodeID != "node-1" {
+		t.Fatalf("first group = %+v, %v; want whole-model placement on node-1", first.Plan.Nodes, err)
+	}
+	second, err := m.Create(context.Background(), modelRequest("second-model", 1))
+	if err != nil || second.State != ShardGroupReady ||
+		len(second.Plan.Nodes) != 1 || second.Plan.Nodes[0].NodeID != "node-2" {
+		t.Fatalf("second group = %+v, %v; want placement on unowned node-2", second, err)
+	}
+
+	before := len(engines.events)
+	current, err := m.Reconfigure(context.Background(), second.ID, ShardMembershipRequest{NodeIDs: []string{"node-2", "node-1"}})
+	if !errors.Is(err, errShardGroupConflict) || current.State != ShardGroupReady || len(engines.events) != before {
+		t.Fatalf("pinning another group's node = %+v, %v; want conflict without stopping the group", current.State, err)
+	}
+
+	if err := m.Delete(context.Background(), second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Create(context.Background(), modelRequest("needs-both-nodes", 20)); !errors.Is(err, errShardGroupConflict) {
+		t.Fatalf("placement blocked only by another group = %v, want conflict", err)
+	}
+	_, err = m.Create(context.Background(), modelRequest("larger-than-cluster", 40))
+	var refusal *shard.Refusal
+	if errors.Is(err, errShardGroupConflict) || !errors.As(err, &refusal) {
+		t.Fatalf("model larger than the cluster = %v, want a planner refusal rather than a conflict", err)
 	}
 }
 

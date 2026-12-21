@@ -199,6 +199,11 @@ func TestWatermarksPersistAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantWatermarks := store.Watermarks()
+	// A writer that committed earlier can reach cache publication last.
+	store.(*boltStore).cachePeerWatermarks("peer-node", map[string]uint64{"remote-node": 41})
+	if got := store.PeerWatermarks("peer-node")["remote-node"]; got != 42 {
+		t.Errorf("late cache publication regressed committed watermark to %d", got)
+	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -610,6 +615,61 @@ func TestAppendDialogueTurnsPersistsTogether(t *testing.T) {
 	}
 }
 
+func TestOpaqueRecordsAreOrderedAndOwned(t *testing.T) {
+	disk, err := Open(filepath.Join(t.TempDir(), "records.db"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeutil.Discard(disk)
+	for name, store := range map[string]Store{"memory": NewInMemoryStore(), "bolt": disk} {
+		intents, ok := store.(interface {
+			SaveShardIntent(string, []byte) error
+			ShardIntents() ([][]byte, error)
+			DeleteShardIntent(string) error
+		})
+		if !ok {
+			t.Fatalf("%s does not support shard intents", name)
+		}
+		for _, records := range []struct {
+			name   string
+			save   func(string, []byte) error
+			list   func() ([][]byte, error)
+			remove func(string) error
+		}{
+			{"sessions", func(id string, p []byte) error { return store.SaveAgentSession("pi", id, p) }, store.AgentSessions,
+				func(id string) error { return store.DeleteAgentSession("pi", id) }},
+			{"groups", store.SaveShardGroup, store.ShardGroups, store.DeleteShardGroup},
+			{"intents", intents.SaveShardIntent, intents.ShardIntents, intents.DeleteShardIntent},
+		} {
+			t.Run(name+"/"+records.name, func(t *testing.T) {
+				if empty, err := records.list(); err != nil || len(empty) != 0 || (empty == nil) != (name == "bolt") {
+					t.Fatalf("empty result: %#v, %v", empty, err)
+				}
+				for _, id := range []string{"z", "a"} {
+					p := []byte(id)
+					if err := records.save(id, p); err != nil {
+						t.Fatal(err)
+					}
+					p[0] = 'x'
+				}
+				for range 2 {
+					got, err := records.list()
+					if err != nil || !reflect.DeepEqual(got, [][]byte{[]byte("a"), []byte("z")}) {
+						t.Fatalf("ordered records: %q, %v", got, err)
+					}
+					got[0][0] = 'x'
+				}
+				if err := records.remove("a"); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := records.list(); err != nil || len(got) != 1 || string(got[0]) != "z" {
+					t.Fatalf("after deletion: %q, %v", got, err)
+				}
+			})
+		}
+	}
+}
+
 func TestAgentSessionPersistence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sessions.db")
 	store, err := Open(path, "test-owner")
@@ -645,6 +705,23 @@ func TestAgentSessionPersistence(t *testing.T) {
 	}
 	if len(sessions) != 0 {
 		t.Fatalf("sessions after delete = %d, want 0", len(sessions))
+	}
+}
+
+func TestMergedBiasDistinguishesMissingAndNeutral(t *testing.T) {
+	for _, factory := range syncStoreFactories() {
+		t.Run(factory.name, func(t *testing.T) {
+			store := factory.open(t, "local")
+			general := Performance{NodeID: "worker", Model: "model", TaskType: "general", Attempts: 8, SuccessRate: 1}
+			neutral := Performance{NodeID: "worker", Model: "model", TaskType: "code", Attempts: 1}
+			store.MergePerformances([]Performance{general, neutral})
+			if got := store.LearnedBias("worker", "model", "math"); got != learnedBias(general) {
+				t.Fatalf("missing task type got %v instead of general bias", got)
+			}
+			if got := store.LearnedBias("worker", "model", "code"); got != 0 {
+				t.Fatalf("neutral task type fell back to %v", got)
+			}
+		})
 	}
 }
 

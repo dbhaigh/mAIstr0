@@ -1,14 +1,14 @@
 package openhands
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/maistr0/maistr0/internal/agent"
 )
 
 const mappingVersion = 1
@@ -23,29 +23,6 @@ type sessionMapping struct {
 	PendingSeen     bool      `json:"pending_seen"`
 	PendingStartSeq int64     `json:"pending_start_seq"`
 	PendingSince    time.Time `json:"pending_since,omitempty"`
-}
-
-func ensureMappingDirectory(path string) (string, error) {
-	if path == "" || !filepath.IsAbs(path) || strings.ContainsRune(path, '\x00') {
-		return "", ErrInvalidConfiguration
-	}
-	if err := os.MkdirAll(path, 0o700); err != nil {
-		return "", ErrSessionMapping
-	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return "", ErrSessionMapping
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", ErrSessionMapping
-	}
-	return filepath.Clean(resolved), nil
-}
-
-func mappingFilename(sessionID string) string {
-	digest := sha256.Sum256([]byte(sessionID))
-	return hex.EncodeToString(digest[:]) + ".json"
 }
 
 func saveMapping(directory string, mapping sessionMapping) error {
@@ -79,7 +56,7 @@ func saveMapping(directory string, mapping sessionMapping) error {
 	if err := temp.Close(); err != nil {
 		return ErrSessionMapping
 	}
-	target := filepath.Join(directory, mappingFilename(mapping.SessionID))
+	target := filepath.Join(directory, agent.MappingFilename(mapping.SessionID))
 	if info, err := os.Lstat(target); err == nil {
 		if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
 			return ErrSessionMapping
@@ -97,7 +74,7 @@ func loadMapping(directory, sessionID string) (sessionMapping, error) {
 	if strings.TrimSpace(sessionID) == "" || strings.ContainsRune(sessionID, '\x00') {
 		return sessionMapping{}, ErrSessionMapping
 	}
-	path := filepath.Join(directory, mappingFilename(sessionID))
+	path := filepath.Join(directory, agent.MappingFilename(sessionID))
 	info, err := os.Lstat(path)
 	if err != nil {
 		return sessionMapping{}, ErrSessionMapping
@@ -119,7 +96,7 @@ func loadMapping(directory, sessionID string) (sessionMapping, error) {
 }
 
 func removeMapping(directory, sessionID string) error {
-	err := os.Remove(filepath.Join(directory, mappingFilename(sessionID)))
+	err := os.Remove(filepath.Join(directory, agent.MappingFilename(sessionID)))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

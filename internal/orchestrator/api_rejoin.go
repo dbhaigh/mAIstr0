@@ -56,6 +56,9 @@ func (s *Server) handleRejoinTicket(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "rejoin tickets are restricted to the previously trusted local subnet", http.StatusForbidden)
 		return
 	}
+	if !requireCurrentWrite(w, r) {
+		return
+	}
 	ticket, expiresAt, err := s.identity.IssueRejoinTicket(peerID, time.Now(), rejoinTicketTTL)
 	if err != nil {
 		logRejoinAudit("rejected", peerID, "ticket_persistence_failed")
@@ -113,6 +116,9 @@ func (s *Server) handleRejoin(w http.ResponseWriter, r *http.Request) {
 	if !requestOnSameSubnet(r) {
 		logRejoinAudit("rejected", request.ID, "outside_local_subnet")
 		http.Error(w, "rejoin is restricted to the previously trusted local subnet", http.StatusForbidden)
+		return
+	}
+	if !requireCurrentWrite(w, r) {
 		return
 	}
 	if err := s.identity.ConsumeRejoinTicketAndTrust(

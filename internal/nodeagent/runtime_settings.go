@@ -81,13 +81,3 @@ func (a *Agent) handleRuntimeSettings(w http.ResponseWriter, r *http.Request) {
 	a.runtimeSettingsMu.Unlock()
 	writeJSON(w, http.StatusOK, settings)
 }
-
-func (a *Agent) runtimeSettingsMutation(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS == nil {
-			next.ServeHTTP(w, r)
-			return
-		}
-		a.requireManagedEngineOrchestrator(next).ServeHTTP(w, r)
-	})
-}

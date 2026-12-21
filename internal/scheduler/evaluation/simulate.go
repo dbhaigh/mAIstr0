@@ -37,6 +37,9 @@ type Metrics struct {
 	MaxActive         []int        `json:"max_active_per_node"`
 	Started           []int        `json:"started_per_node"`
 	InvalidStarts     int          `json:"invalid_starts"`
+	ModelLoads        int          `json:"model_loads"`
+	AvoidableLoads    int          `json:"loads_with_idle_warm_alternative"`
+	Interrupted       int          `json:"interrupted_executions"`
 }
 
 const (
@@ -89,6 +92,8 @@ type requestState struct {
 	node       int
 	attempts   int
 	start      int64
+	firstToken int64
+	model      string
 	queuedAt   int64
 	queueUS    int64
 	generation int
@@ -117,12 +122,26 @@ func (s Scenario) validate() error {
 		len(s.TokensPerSecond) != len(s.Nodes) || len(s.PrefillUS) != len(s.Nodes) {
 		return fmt.Errorf("scenario requires nodes, requests, positive timeout and per-node service parameters")
 	}
+	if s.LoadUS < 0 || (len(s.NetworkUS) != 0 && len(s.NetworkUS) != len(s.Nodes)) ||
+		s.ChangeUS < 0 || (s.ChangeUS == 0 && len(s.ChangedRates) != 0) ||
+		(s.ChangeUS > 0 && len(s.ChangedRates) != len(s.Nodes)) {
+		return fmt.Errorf("invalid load, network or rate change parameters")
+	}
 	seen := make(map[string]bool, len(s.Nodes))
 	for i, node := range s.Nodes {
 		tps := s.TokensPerSecond[i]
 		if node.MaxConcurrentTasks <= 0 || node.ActiveTasks != 0 || node.QueuedTasks != 0 ||
 			tps <= 0 || math.IsNaN(tps) || math.IsInf(tps, 0) || s.PrefillUS[i] < 0 {
 			return fmt.Errorf("invalid service parameters or nonempty initial load for node %d", i)
+		}
+		if (s.LoadUS > 0 && node.MaxConcurrentTasks != 1) || (len(s.NetworkUS) > 0 && s.NetworkUS[i] < 0) {
+			return fmt.Errorf("residency requires one slot and network delay must be nonnegative on node %d", i)
+		}
+		if s.ChangeUS > 0 {
+			rate := s.ChangedRates[i]
+			if rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
+				return fmt.Errorf("invalid changed service rate for node %d", i)
+			}
 		}
 		if node.ID == "" || seen[node.ID] {
 			return fmt.Errorf("node IDs must be nonempty and unique")
@@ -154,7 +173,7 @@ func Simulate(scenario Scenario, policy Policy) (Metrics, error) {
 	if err := scenario.validate(); err != nil {
 		return Metrics{}, err
 	}
-	selector, err := newSelector(policy, scenario.Nodes)
+	selector, err := newSelector(policy, scenario.Nodes, scenario.Seed)
 	if err != nil {
 		return Metrics{}, err
 	}
@@ -181,27 +200,37 @@ func Simulate(scenario Scenario, policy Policy) (Metrics, error) {
 		case eventFailure:
 			node := scenario.Outages[e.id].Node
 			s.nodes[node].Healthy = false
+			s.selector.resident[node] = ""
 			for i := range s.requests {
 				r := &s.requests[i]
 				if r.node == node && (r.state == queued || r.state == running) {
-					s.finishAttempt(i, false, true)
+					// Only work known not to have started can safely move.
+					if r.state == running {
+						s.metrics.Interrupted++
+					}
+					if err := s.finishAttempt(i, false, r.state == queued); err != nil {
+						return Metrics{}, err
+					}
 				}
 			}
 		case eventRecovery:
 			s.nodes[scenario.Outages[e.id].Node].Healthy = true
 		case eventDeadline:
 			if s.requests[e.id].state != done {
-				s.finishAttempt(e.id, false, false)
+				err = s.finishAttempt(e.id, false, false)
 			}
 		case eventComplete:
 			r := &s.requests[e.id]
 			if r.state == running && r.generation == e.generation {
-				s.finishAttempt(e.id, true, false)
+				err = s.finishAttempt(e.id, true, false)
 			}
 		case eventArrival, eventRetry:
 			if s.requests[e.id].state == pending {
-				s.assign(e.id)
+				err = s.assign(e.id)
 			}
+		}
+		if err != nil {
+			return Metrics{}, err
 		}
 	}
 	if s.left != 0 {
@@ -236,7 +265,7 @@ func (s *simulation) push(e event) {
 	heap.Push(&s.events, e)
 }
 
-func (s *simulation) assign(id int) {
+func (s *simulation) assign(id int) error {
 	r := &s.requests[id]
 	now := Epoch().Add(time.Duration(s.now) * time.Microsecond)
 	for i := range s.nodes {
@@ -251,8 +280,7 @@ func (s *simulation) assign(id int) {
 	s.metrics.Examined += choice.Examined
 	s.metrics.Eligible += choice.Eligible
 	if choice.Node < 0 {
-		s.finishAttempt(id, false, false)
-		return
+		return s.finishAttempt(id, false, false)
 	}
 	r.node, r.state, r.queuedAt = choice.Node, queued, s.now
 	r.attempts++
@@ -261,6 +289,7 @@ func (s *simulation) assign(id int) {
 	s.nodes[r.node].QueuedTasks++
 	s.queues[r.node] = append(s.queues[r.node], id)
 	s.startQueued(r.node)
+	return nil
 }
 
 func (s *simulation) startQueued(node int) {
@@ -277,24 +306,54 @@ func (s *simulation) startQueued(node int) {
 		n.AvailableCapacity = n.MaxConcurrentTasks - n.ActiveTasks
 		s.metrics.MaxActive[node] = max(s.metrics.MaxActive[node], n.ActiveTasks)
 		s.metrics.Started[node]++
-		if _, eligible := score.Prepare(*n, s.scenario.Requests[id].Task); !eligible ||
+		request := s.scenario.Requests[id]
+		candidate, eligible := score.Prepare(*n, request.Task)
+		if !eligible ||
 			!n.Healthy || n.Draining || n.ActiveTasks > n.MaxConcurrentTasks {
 			s.metrics.InvalidStarts++
 		}
 		r.state, r.start = running, s.now
 		r.queueUS += s.now - r.queuedAt
 		r.generation++
-		service := s.scenario.PrefillUS[node] +
-			int64(math.Ceil(float64(s.scenario.Requests[id].OutputTokens)*1e6/s.scenario.TokensPerSecond[node]))
-		s.push(event{at: s.now + service, kind: eventComplete, id: id, generation: r.generation})
+		r.model = candidate.Model()
+		r.firstToken = s.now + s.scenario.PrefillUS[node]
+		if len(s.scenario.NetworkUS) != 0 {
+			r.firstToken += s.scenario.NetworkUS[node]
+		}
+		if s.scenario.LoadUS > 0 && s.selector.resident[node] != r.model {
+			s.metrics.ModelLoads++
+			s.selector.resident[node] = ""
+			r.firstToken += s.scenario.LoadUS
+			for other, model := range s.selector.resident {
+				if model == r.model && s.nodes[other].ActiveTasks == 0 {
+					if c, ok := score.Prepare(s.nodes[other], request.Task); ok && c.Model() == model {
+						s.metrics.AvoidableLoads++
+						break
+					}
+				}
+			}
+		}
+		rate := s.scenario.TokensPerSecond[node]
+		if s.scenario.ChangeUS > 0 && s.now >= s.scenario.ChangeUS {
+			rate = s.scenario.ChangedRates[node]
+		}
+		decode := int64(math.Ceil(float64(request.OutputTokens) * 1e6 / rate))
+		s.push(event{at: r.firstToken + decode, kind: eventComplete, id: id, generation: r.generation})
 	}
 }
 
-func (s *simulation) finishAttempt(id int, success, retry bool) {
+func (s *simulation) finishAttempt(id int, success, retry bool) error {
 	r := &s.requests[id]
 	node := r.node
 	switch r.state {
 	case running:
+		key := serviceKey{s.nodes[node].ID, r.model, s.scenario.Requests[id].Task.TaskType}
+		if err := s.selector.observe(key, success, s.now-r.start, Epoch().Add(time.Duration(s.now)*time.Microsecond)); err != nil {
+			return fmt.Errorf("record execution outcome: %w", err)
+		}
+		if success && s.scenario.LoadUS > 0 {
+			s.selector.resident[node] = r.model
+		}
 		s.nodes[node].ActiveTasks--
 		s.nodes[node].AvailableCapacity = s.nodes[node].MaxConcurrentTasks - s.nodes[node].ActiveTasks
 		s.busyUS[node] += s.now - r.start
@@ -312,7 +371,7 @@ func (s *simulation) finishAttempt(id int, success, retry bool) {
 		if success {
 			s.metrics.Succeeded++
 			s.latency = append(s.latency, s.now-s.scenario.Requests[id].ArrivalUS)
-			s.ttft = append(s.ttft, r.start+s.scenario.PrefillUS[node]-s.scenario.Requests[id].ArrivalUS)
+			s.ttft = append(s.ttft, r.firstToken-s.scenario.Requests[id].ArrivalUS)
 		} else {
 			s.metrics.Failed++
 		}
@@ -320,6 +379,7 @@ func (s *simulation) finishAttempt(id int, success, retry bool) {
 	if node >= 0 {
 		s.startQueued(node)
 	}
+	return nil
 }
 
 func distribution(values []int64) Distribution {

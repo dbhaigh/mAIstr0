@@ -78,60 +78,59 @@ type telemetryComponent struct {
 	npuHistory         []hardware.NPUUsageSample
 	systemHistory      []hardware.SystemUsageSample
 	hardwareUsageProbe func() hardwareUsageSample
-	runtimeDevices     []hardware.Device
+	// runtimeDevices and nvidiaDevices are each source's previous readings
+	// with free memory cleared, under hwMu; see refreshDeviceReadings.
+	runtimeDevices []hardware.Device
+	nvidiaDevices  []hardware.Device
 }
 
 type identityComponent struct {
 	identity *peeridentity.Identity
 }
 
+type linkTrust interface {
+	Initialized() bool
+	CertificatePEM() string
+	BootstrapTransport() *http.Transport
+	ClientTransportForID(string) (*http.Transport, error)
+	BootstrapTransportForID(string) *http.Transport
+	BootstrapTransportForLANID(string) *http.Transport
+	BootstrapTransportForFingerprint(string, string) *http.Transport
+	TrustPeer(string, string) error
+	ValidatePeer(string, string) error
+	TrustPeerDetails(string, string, string, string) error
+	ReplaceBlockedNodeIDs([]string) error
+	TrustedIDs() []string
+	TrustedPeers() map[string]string
+	RemovePeer(string) error
+	IsTrustedID(string) bool
+	IsTrustedOrchestratorID(string) bool
+	TrustedOrchestratorAt(string) (string, error)
+	HasTrustedOrchestrator() bool
+	StorePendingRejoinTicket(peeridentity.PendingRejoinTicket) error
+	PendingRejoinTicket(string, time.Time) (peeridentity.PendingRejoinTicket, bool, error)
+	ClearPendingRejoinTicket(string, string) error
+}
+
+type linkState interface {
+	configSnapshot() config.NodeConfig
+	advertisementConfig() (config.NodeConfig, bool)
+	clearPairingPIN()
+	peersSnapshotForSerialization() []cluster.NodeStatus
+	replacePeers([]cluster.NodeStatus)
+}
+
 type orchestratorLink struct {
-	background        background.Group
-	publisherOnce     sync.Once
-	publisher         *hub.Publisher
-	discoveryListener *discovery.Listener
-	peerClient        *http.Client
-	memorySyncClient  *http.Client
-	streamClient      *http.Client
-	configState       interface {
-		configSnapshot() config.NodeConfig
-		advertisementConfig() (config.NodeConfig, bool)
-		clearPairingPIN()
-	}
-	trust interface {
-		Initialized() bool
-		CertificatePEM() string
-		BootstrapTransport() *http.Transport
-		ClientTransportForID(string) (*http.Transport, error)
-		BootstrapTransportForID(string) *http.Transport
-		BootstrapTransportForLANID(string) *http.Transport
-		BootstrapTransportForFingerprint(string, string) *http.Transport
-		TrustPeer(string, string) error
-		ValidatePeer(string, string) error
-		TrustPeerDetails(string, string, string, string) error
-		ReplaceBlockedNodeIDs([]string) error
-		TrustedIDs() []string
-		TrustedPeers() map[string]string
-		RemovePeer(string) error
-		IsTrustedID(string) bool
-		IsTrustedOrchestratorID(string) bool
-		TrustedOrchestratorAt(string) (string, error)
-		HasTrustedOrchestrator() bool
-		StorePendingRejoinTicket(peeridentity.PendingRejoinTicket) error
-		PendingRejoinTicket(string, time.Time) (peeridentity.PendingRejoinTicket, bool, error)
-		ClearPendingRejoinTicket(string, string) error
-	}
-	telemetry interface{ hardwareSnapshot() hardware.Info }
-	models    interface {
-		refreshReportedModels()
-		reportedModelList() []engine.Model
-	}
-	state interface {
-		peersSnapshot() []cluster.NodeStatus
-		peersSnapshotForSerialization() []cluster.NodeStatus
-		replacePeers([]cluster.NodeStatus)
-		configSnapshot() config.NodeConfig
-	}
+	background          background.Group
+	publisherOnce       sync.Once
+	publisher           *hub.Publisher
+	discoveryListener   *discovery.Listener
+	peerClient          *http.Client
+	memorySyncClient    *http.Client
+	streamClient        *http.Client
+	trust               linkTrust
+	telemetry           interface{ hardwareSnapshot() hardware.Info }
+	state               linkState
 	tasks               *taskmgr.Manager
 	events              *hub.Hub
 	syncer              *syncerComponent
@@ -140,16 +139,16 @@ type orchestratorLink struct {
 	heartbeat           *HeartbeatMonitor
 	statusUpdates       chan struct{}
 	reportUpgradeStatus func(cluster.UpgradeStatus)
-	// orchMu protects orchestrator identity/address and the cached cluster pairing policy; it is not nested with joinedMu or pairingInviteMu.
+	// orchMu protects selection, generation, registration and pairing policy.
+	// Never nest it with pairingInviteMu or hold it across peer or trust calls.
 	orchMu                      sync.RWMutex
+	generation                  uint64
 	orchestratorAddr            string
 	orchestratorID              string
 	localOrchestratorID         string
 	electionCandidateAddr       string
 	electionCandidateListenAddr string
-	// joinedMu protects registration state and is not held across registration or network calls.
-	joinedMu sync.Mutex
-	joined   bool
+	joined                      bool
 	// pairingInviteMu protects invitation state; do not hold it while calling peers or waiting for user confirmation.
 	pairingInviteMu            sync.Mutex
 	pairingInvite              *pairingInvitation
@@ -184,7 +183,7 @@ type peerComponent struct {
 
 type dialogueComponent struct {
 	dialogues map[string]*Dialogue
-	// dialoguesMu protects dialogue state; release it before inference, persistence, or cancellation callbacks.
+	// dialoguesMu protects dialogue state; release it before model lookup, inference, persistence, or cancellation callbacks.
 	dialoguesMu     sync.RWMutex
 	dialogueCancels map[string]map[*dialogueTurnHandle]struct{}
 	// dialogueCancelsMu protects cancellation handles; never nest it with dialoguesMu and invoke cancels after unlock.
@@ -256,35 +255,9 @@ func newIdentityComponent() *identityComponent {
 }
 
 func newOrchestratorLink(
-	state *agentState,
-	trust interface {
-		Initialized() bool
-		CertificatePEM() string
-		BootstrapTransport() *http.Transport
-		ClientTransportForID(string) (*http.Transport, error)
-		BootstrapTransportForID(string) *http.Transport
-		BootstrapTransportForLANID(string) *http.Transport
-		BootstrapTransportForFingerprint(string, string) *http.Transport
-		TrustPeer(string, string) error
-		ValidatePeer(string, string) error
-		TrustPeerDetails(string, string, string, string) error
-		ReplaceBlockedNodeIDs([]string) error
-		TrustedIDs() []string
-		TrustedPeers() map[string]string
-		RemovePeer(string) error
-		IsTrustedID(string) bool
-		IsTrustedOrchestratorID(string) bool
-		TrustedOrchestratorAt(string) (string, error)
-		HasTrustedOrchestrator() bool
-		StorePendingRejoinTicket(peeridentity.PendingRejoinTicket) error
-		PendingRejoinTicket(string, time.Time) (peeridentity.PendingRejoinTicket, bool, error)
-		ClearPendingRejoinTicket(string, string) error
-	},
+	state linkState,
+	trust linkTrust,
 	telemetry interface{ hardwareSnapshot() hardware.Info },
-	models interface {
-		refreshReportedModels()
-		reportedModelList() []engine.Model
-	},
 	tasks *taskmgr.Manager,
 	events *hub.Hub,
 ) *orchestratorLink {
@@ -296,10 +269,8 @@ func newOrchestratorLink(
 		}),
 		streamClient:     httpx.NewClient(httpx.ClientOptions{}),
 		orchestratorAddr: cfg.OrchestratorAddr,
-		configState:      state,
 		trust:            trust,
 		telemetry:        telemetry,
-		models:           models,
 		state:            state,
 		tasks:            tasks,
 		events:           events,
@@ -319,6 +290,7 @@ func newOrchestratorLink(
 		includePeer,
 	)
 	link.heartbeat.onElectionAbandoned = includePeer
+	link.heartbeat.selection = link.selection
 	return link
 }
 

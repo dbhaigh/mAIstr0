@@ -245,6 +245,41 @@ func TestTaskCancellationWhileWaitingForCapacityDispatchesNothing(t *testing.T) 
 	assertDispatchCapacityReleased(t, srv, gate, "node-a")
 }
 
+func TestTaskDoesNotStartOnEngineLostWhileQueued(t *testing.T) {
+	var calls atomic.Int32
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]string{"output": "unexpected"})
+	}))
+	defer worker.Close()
+	srv := newTestServer(t)
+	gate := testCapacityGate(t, srv)
+	signal := &reserveSignalGate{CapacityGate: gate, entered: make(chan struct{})}
+	srv.dispatcher.capacityGate = signal
+	node := characterizationNode("node-a", worker.URL, "general", 1)
+	srv.registry.Upsert(node)
+	held, err := gate.Reserve(t.Context(), []workpool.CapacityTarget{{NodeID: node.ID, Address: node.Address}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	task, err := srv.tasks.CreateChecked("queued", []scheduler.Assignment{characterizationAssignment("work", node)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := runDispatch(srv, task.ID, task.Subtasks[0].Assignment)
+	awaitSignal(t, signal.entered, "capacity reservation")
+	node.Engines = []engine.Status{{Name: "ollama", Ready: false}}
+	srv.registry.Upsert(node)
+	held.Release()
+	awaitSignal(t, done, "dispatch return")
+	final, ok := srv.tasks.Get(task.ID)
+	if !ok || final.Status != taskmgr.StatusFailed || len(final.Subtasks[0].Attempts) != 0 || calls.Load() != 0 {
+		t.Fatalf("unready engine reached: calls=%d", calls.Load())
+	}
+	assertDispatchCapacityReleased(t, srv, gate, node.ID)
+}
+
 func TestAmbiguousDispatchFailureStopsBeforeConfiguredRetryBudget(t *testing.T) {
 	for _, maxAttempts := range []int{1, 2, 3} {
 		t.Run(fmt.Sprintf("max_%d", maxAttempts), func(t *testing.T) {

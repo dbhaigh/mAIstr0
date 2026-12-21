@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/maistr0/maistr0/internal/workpool"
 )
 
 // signalingRecorder reports the first body write so a test can disconnect a
@@ -153,6 +155,48 @@ func TestRouterReleasesCapacityOnEveryTerminalPath(t *testing.T) {
 			assertRouterResourcesReleased(t, srv, "node-a")
 		})
 	}
+}
+
+func TestRouterRechecksEngineAfterCapacityWait(t *testing.T) {
+	srv := newPerformanceOrchestrator(t, nil, 1)
+	node := routerTestNode("a", "http://a", 10)
+	srv.registry.Upsert(node)
+	gate := srv.dispatcher.capacityGate
+	held, err := gate.Reserve(t.Context(), []workpool.CapacityTarget{{NodeID: node.ID, Address: node.Address}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	signal := &reserveSignalGate{CapacityGate: gate, entered: make(chan struct{})}
+	srv.dispatcher.capacityGate = signal
+	var calls atomic.Int32
+	srv.nodeClient.dispatcher.Transport = routerRoundTripper(func(*http.Request) (*http.Response, error) {
+		calls.Add(1)
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	})
+	mux := srv.Mux()
+	serve := func() int {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost,
+			"/router/v1/chat/completions", strings.NewReader(`{"model":"demo"}`)))
+		return rec.Code
+	}
+	done := make(chan int, 1)
+	go func() { done <- serve() }()
+	awaitSignal(t, signal.entered, "capacity wait")
+	node.Engines[0].Ready = false
+	srv.registry.Upsert(node)
+	held.Release()
+	if status := awaitSignal(t, done, "router return"); status < 500 || calls.Load() != 0 {
+		t.Errorf("sent to unready engine: status=%d calls=%d", status, calls.Load())
+	}
+	assertRouterResourcesReleased(t, srv, node.ID)
+	node.Engines[0].Ready = true
+	srv.registry.Upsert(node)
+	if status := serve(); status != http.StatusOK || calls.Load() != 1 {
+		t.Errorf("ready engine did not recover: status=%d calls=%d", status, calls.Load())
+	}
+	assertRouterResourcesReleased(t, srv, node.ID)
 }
 
 func TestRouterConcurrentRequestsNeverExceedNodeCapacity(t *testing.T) {

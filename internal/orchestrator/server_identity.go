@@ -19,12 +19,11 @@ import (
 // References: [startup and trust](../../docs/architecture.md#startup-and-trust),
 // [server_identity_test.go](server_identity_test.go).
 func (s *Server) SetAdvertiseAddress(address string) error {
-	parsed, err := url.Parse(address)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil ||
-		(parsed.Path != "" && parsed.Path != "/") || parsed.RawQuery != "" || parsed.Fragment != "" {
+	normalized, ok := peeridentity.HTTPSPeerAddress(address)
+	if !ok {
 		return errors.New("orchestrator advertised address must be an https URL without user information")
 	}
-	s.advertiseAddr = "https://" + parsed.Host
+	s.advertiseAddr = normalized
 	s.automaticAddress = false
 	return nil
 }

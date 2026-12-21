@@ -1,0 +1,752 @@
+[
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "8b-q4",
+    "policy": "single-node",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 156.2,
+    "minimum_headroom_mib": 16299
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "8b-q4",
+    "policy": "greedy-largest-free",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 156.2,
+    "minimum_headroom_mib": 16299
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "8b-q4",
+    "policy": "best-fit",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 156.2,
+    "minimum_headroom_mib": 16299
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "8b-q4",
+    "policy": "minimum-node (ID baseline)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 156.2,
+    "minimum_headroom_mib": 16299
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "8b-q4",
+    "policy": "minimum-node (production)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 156.2,
+    "minimum_headroom_mib": 16299
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "8b-q4",
+    "policy": "capacity-weighted (require_all_nodes)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,8) + node-b NVIDIA GeForce RTX 3090 [8,16) + node-c NVIDIA GeForce RTX 3090 [16,24) + node-d NVIDIA GeForce RTX 3090 [24,32)",
+    "nodes": 4,
+    "estimated_decode_tokens_per_second": 135.5,
+    "estimated_remote_load_seconds": 3,
+    "minimum_headroom_mib": 20586
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "8b-q4",
+    "policy": "network-aware",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 156.2,
+    "minimum_headroom_mib": 16299
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "8b-q4",
+    "policy": "multi-objective (observable)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 156.2,
+    "minimum_headroom_mib": 16299
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "8b-q4",
+    "policy": "oracle (assumed bandwidth)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 156.2,
+    "minimum_headroom_mib": 16299
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "32b-q4",
+    "policy": "single-node",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 42.6,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "32b-q4",
+    "policy": "greedy-largest-free",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 42.6,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "32b-q4",
+    "policy": "best-fit",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 42.6,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "32b-q4",
+    "policy": "minimum-node (ID baseline)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 42.6,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "32b-q4",
+    "policy": "minimum-node (production)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 42.6,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "32b-q4",
+    "policy": "capacity-weighted (require_all_nodes)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,16) + node-b NVIDIA GeForce RTX 3090 [16,32) + node-c NVIDIA GeForce RTX 3090 [32,48) + node-d NVIDIA GeForce RTX 3090 [48,64)",
+    "nodes": 4,
+    "estimated_decode_tokens_per_second": 40.8,
+    "estimated_remote_load_seconds": 11.9,
+    "minimum_headroom_mib": 16771
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "32b-q4",
+    "policy": "network-aware",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 42.6,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "32b-q4",
+    "policy": "multi-objective (observable)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 42.6,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "32b-q4",
+    "policy": "oracle (assumed bandwidth)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 42.6,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "70b-q4",
+    "policy": "single-node",
+    "placement": "refused"
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "70b-q4",
+    "policy": "greedy-largest-free",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,40) + node-b NVIDIA GeForce RTX 3090 [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 20.6,
+    "estimated_remote_load_seconds": 17,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "70b-q4",
+    "policy": "best-fit",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,40) + node-b NVIDIA GeForce RTX 3090 [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 20.6,
+    "estimated_remote_load_seconds": 17,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "70b-q4",
+    "policy": "minimum-node (ID baseline)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,40) + node-b NVIDIA GeForce RTX 3090 [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 20.6,
+    "estimated_remote_load_seconds": 17,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "70b-q4",
+    "policy": "minimum-node (production)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,40) + node-b NVIDIA GeForce RTX 3090 [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 20.6,
+    "estimated_remote_load_seconds": 17,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "70b-q4",
+    "policy": "capacity-weighted (require_all_nodes)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,20) + node-b NVIDIA GeForce RTX 3090 [20,40) + node-c NVIDIA GeForce RTX 3090 [40,60) + node-d NVIDIA GeForce RTX 3090 [60,80)",
+    "nodes": 4,
+    "estimated_decode_tokens_per_second": 20.3,
+    "estimated_remote_load_seconds": 25.5,
+    "minimum_headroom_mib": 11238
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "70b-q4",
+    "policy": "network-aware",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,40) + node-b NVIDIA GeForce RTX 3090 [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 20.6,
+    "estimated_remote_load_seconds": 17,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "70b-q4",
+    "policy": "multi-objective (observable)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,40) + node-b NVIDIA GeForce RTX 3090 [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 20.6,
+    "estimated_remote_load_seconds": 17,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "homogeneous-10gbe",
+    "model": "70b-q4",
+    "policy": "oracle (assumed bandwidth)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,40) + node-b NVIDIA GeForce RTX 3090 [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 20.6,
+    "estimated_remote_load_seconds": 17,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "8b-q4",
+    "policy": "single-node",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 156.2,
+    "minimum_headroom_mib": 16299
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "8b-q4",
+    "policy": "greedy-largest-free",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 156.2,
+    "minimum_headroom_mib": 16299
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "8b-q4",
+    "policy": "best-fit",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 156.2,
+    "minimum_headroom_mib": 16299
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "8b-q4",
+    "policy": "minimum-node (ID baseline)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 156.2,
+    "minimum_headroom_mib": 16299
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "8b-q4",
+    "policy": "minimum-node (production)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 156.2,
+    "minimum_headroom_mib": 16299
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "8b-q4",
+    "policy": "capacity-weighted (require_all_nodes)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,8) + node-b NVIDIA GeForce RTX 3090 [8,16) + node-c NVIDIA GeForce RTX 3090 [16,24) + node-d NVIDIA GeForce RTX 3090 [24,32)",
+    "nodes": 4,
+    "estimated_decode_tokens_per_second": 123.6,
+    "estimated_remote_load_seconds": 29.5,
+    "minimum_headroom_mib": 20586
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "8b-q4",
+    "policy": "network-aware",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 156.2,
+    "minimum_headroom_mib": 16299
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "8b-q4",
+    "policy": "multi-objective (observable)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 156.2,
+    "minimum_headroom_mib": 16299
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "8b-q4",
+    "policy": "oracle (assumed bandwidth)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 156.2,
+    "minimum_headroom_mib": 16299
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "32b-q4",
+    "policy": "single-node",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 42.6,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "32b-q4",
+    "policy": "greedy-largest-free",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 42.6,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "32b-q4",
+    "policy": "best-fit",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 42.6,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "32b-q4",
+    "policy": "minimum-node (ID baseline)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 42.6,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "32b-q4",
+    "policy": "minimum-node (production)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 42.6,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "32b-q4",
+    "policy": "capacity-weighted (require_all_nodes)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,16) + node-b NVIDIA GeForce RTX 3090 [16,32) + node-c NVIDIA GeForce RTX 3090 [32,48) + node-d NVIDIA GeForce RTX 3090 [48,64)",
+    "nodes": 4,
+    "estimated_decode_tokens_per_second": 39.4,
+    "estimated_remote_load_seconds": 119.1,
+    "minimum_headroom_mib": 16771
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "32b-q4",
+    "policy": "network-aware",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 42.6,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "32b-q4",
+    "policy": "multi-objective (observable)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 42.6,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "32b-q4",
+    "policy": "oracle (assumed bandwidth)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 42.6,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "70b-q4",
+    "policy": "single-node",
+    "placement": "refused"
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "70b-q4",
+    "policy": "greedy-largest-free",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,40) + node-b NVIDIA GeForce RTX 3090 [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 20.4,
+    "estimated_remote_load_seconds": 170.1,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "70b-q4",
+    "policy": "best-fit",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,40) + node-b NVIDIA GeForce RTX 3090 [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 20.4,
+    "estimated_remote_load_seconds": 170.1,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "70b-q4",
+    "policy": "minimum-node (ID baseline)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,40) + node-b NVIDIA GeForce RTX 3090 [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 20.4,
+    "estimated_remote_load_seconds": 170.1,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "70b-q4",
+    "policy": "minimum-node (production)",
+    "placement": "node-c NVIDIA GeForce RTX 3090 [0,40) + node-d NVIDIA GeForce RTX 3090 [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 20.6,
+    "estimated_remote_load_seconds": 17,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "70b-q4",
+    "policy": "capacity-weighted (require_all_nodes)",
+    "placement": "node-a NVIDIA GeForce RTX 3090 [0,20) + node-b NVIDIA GeForce RTX 3090 [20,40) + node-c NVIDIA GeForce RTX 3090 [40,60) + node-d NVIDIA GeForce RTX 3090 [60,80)",
+    "nodes": 4,
+    "estimated_decode_tokens_per_second": 19.7,
+    "estimated_remote_load_seconds": 255.1,
+    "minimum_headroom_mib": 11238
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "70b-q4",
+    "policy": "network-aware",
+    "placement": "node-c NVIDIA GeForce RTX 3090 [0,40) + node-d NVIDIA GeForce RTX 3090 [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 20.6,
+    "estimated_remote_load_seconds": 17,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "70b-q4",
+    "policy": "multi-objective (observable)",
+    "placement": "node-c NVIDIA GeForce RTX 3090 [0,40) + node-d NVIDIA GeForce RTX 3090 [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 20.6,
+    "estimated_remote_load_seconds": 17,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "homogeneous-mixed-links",
+    "model": "70b-q4",
+    "policy": "oracle (assumed bandwidth)",
+    "placement": "node-c NVIDIA GeForce RTX 3090 [0,40) + node-d NVIDIA GeForce RTX 3090 [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 20.6,
+    "estimated_remote_load_seconds": 17,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "8b-q4",
+    "policy": "single-node",
+    "placement": "node-a NVIDIA GeForce RTX 2070 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 74.7,
+    "minimum_headroom_mib": 939
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "8b-q4",
+    "policy": "greedy-largest-free",
+    "placement": "node-c AMD Radeon 890M [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 20,
+    "minimum_headroom_mib": 34731
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "8b-q4",
+    "policy": "best-fit",
+    "placement": "node-a NVIDIA GeForce RTX 2070 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 74.7,
+    "minimum_headroom_mib": 939
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "8b-q4",
+    "policy": "minimum-node (ID baseline)",
+    "placement": "node-a NVIDIA GeForce RTX 2070 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 74.7,
+    "minimum_headroom_mib": 939
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "8b-q4",
+    "policy": "minimum-node (production)",
+    "placement": "node-a NVIDIA GeForce RTX 2070 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 74.7,
+    "minimum_headroom_mib": 939
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "8b-q4",
+    "policy": "capacity-weighted (require_all_nodes)",
+    "placement": "node-a NVIDIA GeForce RTX 2070 [0,2) + node-b Intel Arc A770 [2,6) + node-c AMD Radeon 890M [6,18) + node-d NVIDIA GeForce RTX 4090 [18,25) + node-e AMD Radeon RX 7900 XTX [25,32)",
+    "nodes": 5,
+    "estimated_decode_tokens_per_second": 38.7,
+    "estimated_remote_load_seconds": 36.9,
+    "minimum_headroom_mib": 6298
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "8b-q4",
+    "policy": "network-aware",
+    "placement": "node-a NVIDIA GeForce RTX 2070 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 74.7,
+    "minimum_headroom_mib": 939
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "8b-q4",
+    "policy": "multi-objective (observable)",
+    "placement": "node-a NVIDIA GeForce RTX 2070 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 74.7,
+    "minimum_headroom_mib": 939
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "8b-q4",
+    "policy": "oracle (assumed bandwidth)",
+    "placement": "node-d NVIDIA GeForce RTX 4090 [0,32)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 168.2,
+    "minimum_headroom_mib": 16299
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "32b-q4",
+    "policy": "single-node",
+    "placement": "node-c AMD Radeon 890M [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 5.5,
+    "minimum_headroom_mib": 19469
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "32b-q4",
+    "policy": "greedy-largest-free",
+    "placement": "node-c AMD Radeon 890M [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 5.5,
+    "minimum_headroom_mib": 19469
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "32b-q4",
+    "policy": "best-fit",
+    "placement": "node-d NVIDIA GeForce RTX 4090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 45.8,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "32b-q4",
+    "policy": "minimum-node (ID baseline)",
+    "placement": "node-c AMD Radeon 890M [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 5.5,
+    "minimum_headroom_mib": 19469
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "32b-q4",
+    "policy": "minimum-node (production)",
+    "placement": "node-c AMD Radeon 890M [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 5.5,
+    "minimum_headroom_mib": 19469
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "32b-q4",
+    "policy": "capacity-weighted (require_all_nodes)",
+    "placement": "node-a NVIDIA GeForce RTX 2070 [0,4) + node-b Intel Arc A770 [4,13) + node-c AMD Radeon 890M [13,37) + node-d NVIDIA GeForce RTX 4090 [37,51) + node-e AMD Radeon RX 7900 XTX [51,64)",
+    "nodes": 5,
+    "estimated_decode_tokens_per_second": 11.2,
+    "estimated_remote_load_seconds": 148.9,
+    "minimum_headroom_mib": 5344
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "32b-q4",
+    "policy": "network-aware",
+    "placement": "node-c AMD Radeon 890M [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 5.5,
+    "minimum_headroom_mib": 19469
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "32b-q4",
+    "policy": "multi-objective (observable)",
+    "placement": "node-c AMD Radeon 890M [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 5.5,
+    "minimum_headroom_mib": 19469
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "32b-q4",
+    "policy": "oracle (assumed bandwidth)",
+    "placement": "node-d NVIDIA GeForce RTX 4090 [0,64)",
+    "nodes": 1,
+    "estimated_decode_tokens_per_second": 45.8,
+    "minimum_headroom_mib": 1037
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "70b-q4",
+    "policy": "single-node",
+    "placement": "refused"
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "70b-q4",
+    "policy": "greedy-largest-free",
+    "placement": "node-c AMD Radeon 890M [0,75) + node-d NVIDIA GeForce RTX 4090 [75,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 2.8,
+    "estimated_remote_load_seconds": 8.5,
+    "minimum_headroom_mib": 32
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "70b-q4",
+    "policy": "best-fit",
+    "placement": "node-d NVIDIA GeForce RTX 4090 [0,40) + node-e AMD Radeon RX 7900 XTX [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 21.6,
+    "estimated_remote_load_seconds": 17,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "70b-q4",
+    "policy": "minimum-node (ID baseline)",
+    "placement": "node-a NVIDIA GeForce RTX 2070 [0,12) + node-c AMD Radeon 890M [12,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 3,
+    "estimated_remote_load_seconds": 289.1,
+    "minimum_headroom_mib": 189
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "70b-q4",
+    "policy": "minimum-node (production)",
+    "placement": "node-d NVIDIA GeForce RTX 4090 [0,40) + node-e AMD Radeon RX 7900 XTX [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 21.6,
+    "estimated_remote_load_seconds": 17,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "70b-q4",
+    "policy": "capacity-weighted (require_all_nodes)",
+    "placement": "node-a NVIDIA GeForce RTX 2070 [0,5) + node-b Intel Arc A770 [5,16) + node-c AMD Radeon 890M [16,46) + node-d NVIDIA GeForce RTX 4090 [46,63) + node-e AMD Radeon RX 7900 XTX [63,80)",
+    "nodes": 5,
+    "estimated_decode_tokens_per_second": 5.5,
+    "estimated_remote_load_seconds": 318.9,
+    "minimum_headroom_mib": 3961
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "70b-q4",
+    "policy": "network-aware",
+    "placement": "node-d NVIDIA GeForce RTX 4090 [0,40) + node-e AMD Radeon RX 7900 XTX [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 21.6,
+    "estimated_remote_load_seconds": 17,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "70b-q4",
+    "policy": "multi-objective (observable)",
+    "placement": "node-d NVIDIA GeForce RTX 4090 [0,40) + node-e AMD Radeon RX 7900 XTX [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 21.6,
+    "estimated_remote_load_seconds": 17,
+    "minimum_headroom_mib": 460
+  },
+  {
+    "fixture": "heterogeneous",
+    "model": "70b-q4",
+    "policy": "oracle (assumed bandwidth)",
+    "placement": "node-d NVIDIA GeForce RTX 4090 [0,40) + node-e AMD Radeon RX 7900 XTX [40,80)",
+    "nodes": 2,
+    "estimated_decode_tokens_per_second": 21.6,
+    "estimated_remote_load_seconds": 17,
+    "minimum_headroom_mib": 460
+  }
+]

@@ -14,6 +14,33 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
+func BenchmarkPerformanceSnapshotPublication(b *testing.B) {
+	for _, n := range []int{1_000, 10_000} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			persistent := &boltStore{perfCache: make(map[string]*Performance, n)}
+			volatile := &memoryStore{performances: make(map[string]Performance, n)}
+			for i := range n {
+				p := Performance{NodeID: strconv.Itoa(i), Model: "model", TaskType: "code", Attempts: 5, SuccessRate: 0.8}
+				key := perfKey(p.NodeID, p.Model, p.TaskType)
+				persistent.perfCache[key] = &p
+				volatile.performances[key] = p
+			}
+			b.Run("bolt", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					persistent.publishPerformanceSnapshot()
+				}
+			})
+			b.Run("memory", func(b *testing.B) {
+				b.ReportAllocs()
+				for b.Loop() {
+					volatile.publishPerformanceSnapshotLocked()
+				}
+			})
+		})
+	}
+}
+
 func BenchmarkBboltExperienceRecord(b *testing.B) {
 	store, err := Open(filepath.Join(b.TempDir(), "memory.db"), "benchmark")
 	if err != nil {

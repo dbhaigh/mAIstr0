@@ -23,6 +23,7 @@ var (
 	ErrReadinessTimeout      = errors.New("managed engine readiness timed out")
 	ErrProcessExited         = errors.New("managed engine exited before becoming ready")
 	ErrStart                 = errors.New("managed engine could not be started")
+	errRPCHandshake          = fmt.Errorf("%w: RPC handshake failed; check worker versions and connectivity", ErrStart)
 	ErrStop                  = errors.New("managed engine could not be stopped")
 	ErrRestartLimit          = errors.New("managed engine restart limit exceeded")
 	ErrClosed                = errors.New("managed engine supervisor is closed")
@@ -111,21 +112,24 @@ type Manager struct {
 }
 
 type managedEngine struct {
-	mu                sync.Mutex
-	config            config.ManagedEngineConfig
-	binaryAllowlist   []string
-	modelAllowlist    []string
-	status            Status
-	command           *exec.Cmd
-	tree              processTree
-	done              chan struct{}
-	launchPlan        *ShardPlan
-	runGeneration     uint64
-	controlGeneration uint64
-	ready             bool
-	userStopped       bool
-	shardPlan         *ShardPlan
-	modelName         string
+	// mu protects process, readiness (including RPC failure), and generation
+	// state. When both locks are needed, acquire Manager.mu before mu.
+	mu                 sync.Mutex
+	config             config.ManagedEngineConfig
+	binaryAllowlist    []string
+	modelAllowlist     []string
+	status             Status
+	command            *exec.Cmd
+	tree               processTree
+	done               chan struct{}
+	launchPlan         *ShardPlan
+	runGeneration      uint64
+	rpcHandshakeFailed bool
+	controlGeneration  uint64
+	ready              bool
+	userStopped        bool
+	shardPlan          *ShardPlan
+	modelName          string
 }
 
 type processTree interface {
@@ -323,6 +327,8 @@ func cloneShardPlan(plan *ShardPlan) *ShardPlan {
 
 func startupErrorMessage(err error) string {
 	switch {
+	case errors.Is(err, errRPCHandshake):
+		return errRPCHandshake.Error()
 	case errors.Is(err, ErrReadinessTimeout):
 		return "readiness probe timed out"
 	case errors.Is(err, context.Canceled):

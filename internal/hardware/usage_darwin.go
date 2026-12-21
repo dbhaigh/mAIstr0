@@ -20,10 +20,11 @@ var darwinCPUUsage struct {
 	ready bool
 }
 
-func currentSystemUsage() (int, bool, int, bool) {
-	cpu, cpuOK := darwinCPUPercent()
-	memory, memoryOK := darwinMemoryPercent()
-	return cpu, cpuOK, memory, memoryOK
+func currentSystemUsage() SystemUsage {
+	var usage SystemUsage
+	usage.CPUUtilization, usage.CPUAvailable = darwinCPUPercent()
+	usage.MemoryUtilization, usage.AvailableMemoryMB, usage.MemoryAvailable = darwinMemoryUsage()
+	return usage
 }
 
 func darwinCPUPercent() (int, bool) {
@@ -69,12 +70,12 @@ func darwinCPUPercent() (int, bool) {
 	return 100 - int(idleDelta*100/totalDelta), true
 }
 
-func darwinMemoryPercent() (int, bool) {
+func darwinMemoryUsage() (int, uint64, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	output, err := exec.CommandContext(ctx, "vm_stat").Output()
 	if err != nil {
-		return 0, false
+		return 0, 0, false
 	}
 	var pageSize, availablePages uint64
 	for _, line := range strings.Split(string(output), "\n") {
@@ -112,12 +113,16 @@ func darwinMemoryPercent() (int, bool) {
 		availablePages += value
 	}
 	if pageSize == 0 {
-		return 0, false
+		return 0, 0, false
 	}
 	totalBytes := totalMemoryMB() * 1024 * 1024
 	availableBytes := availablePages * pageSize
 	if availableBytes > totalBytes {
-		return 0, false
+		return 0, 0, false
 	}
-	return percentUsed(totalBytes, availableBytes)
+	percent, ok := percentUsed(totalBytes, availableBytes)
+	if !ok {
+		return 0, 0, false
+	}
+	return percent, availableBytes / (1024 * 1024), true
 }

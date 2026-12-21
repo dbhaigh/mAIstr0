@@ -154,6 +154,13 @@ func (s *memoryStore) MergeSnapshotFrom(snapshot Snapshot, sourceOrigin string) 
 	if sourceOrigin == "" {
 		sourceOrigin = legacyOrigin
 	}
+	// Reject the snapshot before merging anything: a record merged ahead of
+	// the failure would already have raised its origin's watermark.
+	for _, fact := range snapshot.Facts {
+		if fact.Key == "" {
+			return errFactKeyRequired
+		}
+	}
 	for _, experience := range snapshot.Experiences {
 		s.mergeExperienceFrom(experience, sourceOrigin)
 	}
@@ -177,7 +184,7 @@ func (s *memoryStore) MergeSnapshotFrom(snapshot Snapshot, sourceOrigin string) 
 
 func (s *memoryStore) mergeFactFrom(incoming Fact, sourceOrigin string) error {
 	if incoming.Key == "" {
-		return errors.New("memory: fact key is required")
+		return errFactKeyRequired
 	}
 	if incoming.Scope == "" {
 		incoming.Scope = "cluster"

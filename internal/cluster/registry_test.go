@@ -351,6 +351,94 @@ func TestAllPreservesNilAndEmptyModelSlices(t *testing.T) {
 	}
 }
 
+func TestSchedulingNodesMatchActiveWithoutTelemetryHistory(t *testing.T) {
+	r := NewRegistry()
+	for _, id := range []string{"empty-models", "gpu", "nil-models", "down"} {
+		status := node(id, 10, 10)
+		status.Hardware.Devices = []hardware.Device{{Kind: "gpu", Backends: []string{"cuda"}}}
+		status.Hardware.NUMANodes = []int{0}
+		status.Engines = []engine.Status{{
+			Name: "test", Ready: true, Protocols: []string{"openai"},
+			Capabilities: engine.Capabilities{Devices: []string{"gpu"}},
+		}}
+		status.Capabilities = []string{"text"}
+		status.GPUHistory = []hardware.GPUUsageSample{{Available: true, Utilization: 40}}
+		status.NPUHistory = []hardware.NPUUsageSample{{Available: true, Utilization: 30}}
+		status.SystemHistory = []hardware.SystemUsageSample{{CPUAvailable: true, CPUUtilization: 20}}
+		switch id {
+		case "empty-models":
+			status.Models = []engine.Model{}
+		case "nil-models":
+			status.Models = nil
+		default:
+			status.Models = []engine.Model{
+				{Name: id + "-tagged", Tags: []string{"general"}, Protocols: []string{"openai"}},
+				{Name: id + "-bare"},
+			}
+		}
+		r.Upsert(status)
+	}
+	r.MarkUnhealthy("down")
+
+	got := r.SchedulingNodes()
+	want := r.Active()
+	for i := range want {
+		want[i].GPUHistory, want[i].NPUHistory, want[i].SystemHistory = nil, nil, nil
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("scheduling nodes differ from active nodes without telemetry history:\n got: %+v\nwant: %+v", got, want)
+	}
+	if !reflect.DeepEqual(r.SchedulingNodes(), want) {
+		t.Fatal("cached scheduling nodes differ from the first snapshot")
+	}
+	r.IncrementLoad("gpu", 1)
+	r.MarkUnhealthy("empty-models")
+	if updated := r.SchedulingNodes(); len(updated) != 2 || updated[0].ID != "gpu" ||
+		updated[0].ActiveTasks != 1 || updated[0].GPUHistory != nil || updated[1].ID != "nil-models" {
+		t.Fatalf("scheduling nodes after load and health updates: %+v", updated)
+	}
+	for _, status := range r.All() {
+		if len(status.GPUHistory) != 1 || len(status.NPUHistory) != 1 || len(status.SystemHistory) != 1 {
+			t.Fatalf("full snapshot lost telemetry history for %s: %+v", status.ID, status)
+		}
+	}
+}
+
+func TestSchedulingNodesRemainIndependent(t *testing.T) {
+	r := NewRegistry()
+	for _, id := range []string{"first", "second"} {
+		status := node(id, 10, 10)
+		status.Models = []engine.Model{
+			{Name: id + "-a", Tags: []string{"a"}, Protocols: []string{"openai"}},
+			{Name: id + "-b", Tags: []string{"b"}, Protocols: []string{"openai"}},
+		}
+		status.Hardware.Devices = []hardware.Device{{Kind: "gpu", Backends: []string{"cuda"}}}
+		status.Engines = []engine.Status{{Name: "test", Protocols: []string{"openai"}}}
+		r.Upsert(status)
+	}
+
+	nodes := r.SchedulingNodes()
+	// Callers filter and extend Models in place; that must not reach a neighbour.
+	filtered := append(nodes[0].Models[:0], nodes[0].Models[1])
+	nodes[0].Models = append(filtered, engine.Model{Name: "first-c"}, engine.Model{Name: "first-d"})
+	if nodes[1].Models[0].Name != "second-a" || nodes[1].Models[1].Name != "second-b" {
+		t.Fatalf("extending one node's models changed its neighbour: %+v", nodes[1].Models)
+	}
+	nodes[1].Models[0].Tags[0] = "mutated"
+	nodes[1].Models[0].Protocols[0] = "mutated"
+	nodes[1].Hardware.Devices[0].Backends[0] = "mutated"
+	nodes[1].Engines[0].Protocols[0] = "mutated"
+
+	for _, status := range r.SchedulingNodes() {
+		prefix := status.ID + "-"
+		if len(status.Models) != 2 || status.Models[0].Name != prefix+"a" || status.Models[1].Name != prefix+"b" ||
+			status.Models[0].Tags[0] != "a" || status.Models[0].Protocols[0] != "openai" ||
+			status.Hardware.Devices[0].Backends[0] != "cuda" || status.Engines[0].Protocols[0] != "openai" {
+			t.Fatalf("mutating returned scheduling nodes changed cached data: %+v", status)
+		}
+	}
+}
+
 func TestSnapshotSinceCoalescesChangesAndReportsRemovals(t *testing.T) {
 	r := NewRegistry()
 	for _, id := range []string{"alpha", "bravo", "charlie", "delta", "echo"} {

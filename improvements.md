@@ -6,6 +6,10 @@ sync and dashboard refreshes. The [P25 receiver experiment](./docs/performance-e
 reduced allocated bytes but retained more memory without a demonstrated
 latency gain. No production optimization was retained.
 
+The [scheduler node view follow-up](./docs/performance-evaluation.md#scheduler-node-view-without-telemetry-history-2026-12-19)
+removed the extra telemetry-history copy from placement. It measures both
+cached selection and selection after load updates invalidate the cache.
+
 See the [lean baseline](./docs/lean-baseline.md) for historical measurements
 and ranked follow-up opportunities. The current prompt pack and completed
 implementation records are in

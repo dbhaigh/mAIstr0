@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/scheduler"
 	"github.com/maistr0/maistr0/internal/taskmgr"
 )
@@ -31,6 +32,10 @@ func (d *dispatcherComponent) runCandidateSeries(
 	result := candidateDispatchResult{retryable: true}
 	attemptPrompt := prompt
 	for validationAttempt := 0; ; validationAttempt++ {
+		if err := httpx.CheckWriteFence(ctx); err != nil {
+			result.err, result.failureClass, result.retryable = err, "authority_changed", false
+			return result
+		}
 		started := time.Now()
 		requestID := taskmgr.DispatchRequestID(taskID, assignment.Subtask.ID)
 		attemptNumber, beginErr := d.tasks.BeginDispatchAttemptChecked(taskID, assignment.Subtask.ID, assignment)
@@ -60,7 +65,7 @@ func (d *dispatcherComponent) runCandidateSeries(
 		output, attemptErr, retryable := outcome.output, outcome.err, outcome.retryable
 		outcomeUnknown := outcome.outcomeUnknown
 		failureClass, httpStatus := outcome.failureClass, outcome.httpStatus
-		if contextFailure := dispatchContextFailure(ctx); contextFailure != nil {
+		if dispatchContextFailure(ctx) != nil || httpx.CheckWriteFence(ctx) != nil {
 			attemptErr = taskmgr.ErrOutcomeUnknown
 			outcomeUnknown = true
 			retryable = false
@@ -115,7 +120,7 @@ func (d *dispatcherComponent) runCandidateSeries(
 		result.err, result.retryable = attemptErr, retryable
 		result.outcomeUnknown = outcomeUnknown
 		result.failureClass, result.httpStatus = failureClass, httpStatus
-		if attemptErr == nil || retryable || outcomeUnknown ||
+		if failureClass != "validation" ||
 			validationAttempt >= assignment.Subtask.MaxRetries || ctx.Err() != nil {
 			return result
 		}

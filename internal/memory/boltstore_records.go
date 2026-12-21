@@ -12,7 +12,7 @@ import (
 
 func (s *boltStore) PutFact(f Fact) (Fact, error) {
 	if f.Key == "" {
-		return Fact{}, errors.New("memory: fact key is required")
+		return Fact{}, errFactKeyRequired
 	}
 	if f.Scope == "" {
 		f.Scope = "cluster"
@@ -152,23 +152,37 @@ func (s *boltStore) SaveAgentSession(harness, id string, session []byte) error {
 	if len(session) == 0 {
 		return errors.New("memory: agent session payload is required")
 	}
-	key := []byte(harness + "\x00" + id)
-	value := append([]byte(nil), session...)
+	return s.putPayload(bucketAgentSessions, harness+"\x00"+id, session)
+}
+
+func (s *boltStore) putPayload(bucket []byte, key string, data []byte) error {
+	value := append([]byte(nil), data...)
 	return s.db.Batch(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketAgentSessions).Put(key, value)
+		return tx.Bucket(bucket).Put([]byte(key), value)
+	})
+}
+
+func (s *boltStore) deletePayload(bucket []byte, key string) error {
+	return s.db.Batch(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucket).Delete([]byte(key))
 	})
 }
 
 // AgentSessions returns all persisted agent session payloads.
 func (s *boltStore) AgentSessions() ([][]byte, error) {
-	var sessions [][]byte
+	return s.bucketPayloads(bucketAgentSessions)
+}
+
+// Copy in bucket key order before the read transaction releases the values.
+func (s *boltStore) bucketPayloads(bucket []byte) ([][]byte, error) {
+	var payloads [][]byte
 	err := s.db.View(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketAgentSessions).ForEach(func(_, value []byte) error {
-			sessions = append(sessions, append([]byte(nil), value...))
+		return tx.Bucket(bucket).ForEach(func(_, value []byte) error {
+			payloads = append(payloads, append([]byte(nil), value...))
 			return nil
 		})
 	})
-	return sessions, err
+	return payloads, err
 }
 
 // DeleteAgentSession removes one persisted agent session.
@@ -176,70 +190,43 @@ func (s *boltStore) DeleteAgentSession(harness, id string) error {
 	if harness == "" || id == "" {
 		return errors.New("memory: agent session harness and id are required")
 	}
-	key := []byte(harness + "\x00" + id)
-	return s.db.Batch(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketAgentSessions).Delete(key)
-	})
+	return s.deletePayload(bucketAgentSessions, harness+"\x00"+id)
 }
 
 func (s *boltStore) SaveShardGroup(id string, group []byte) error {
 	if id == "" || len(group) == 0 {
 		return errors.New("memory: shard group id and payload are required")
 	}
-	payload := append([]byte(nil), group...)
-	return s.db.Batch(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketShardGroups).Put([]byte(id), payload)
-	})
+	return s.putPayload(bucketShardGroups, id, group)
 }
 
 func (s *boltStore) ShardGroups() ([][]byte, error) {
-	var groups [][]byte
-	err := s.db.View(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketShardGroups).ForEach(func(_, value []byte) error {
-			groups = append(groups, append([]byte(nil), value...))
-			return nil
-		})
-	})
-	return groups, err
+	return s.bucketPayloads(bucketShardGroups)
 }
 
 func (s *boltStore) DeleteShardGroup(id string) error {
 	if id == "" {
 		return errors.New("memory: shard group id is required")
 	}
-	return s.db.Batch(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketShardGroups).Delete([]byte(id))
-	})
+	return s.deletePayload(bucketShardGroups, id)
 }
 
 func (s *boltStore) SaveShardIntent(model string, intent []byte) error {
 	if model == "" || len(intent) == 0 {
 		return errors.New("memory: shard intent model and payload are required")
 	}
-	payload := append([]byte(nil), intent...)
-	return s.db.Batch(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketShardIntents).Put([]byte(model), payload)
-	})
+	return s.putPayload(bucketShardIntents, model, intent)
 }
 
 func (s *boltStore) ShardIntents() ([][]byte, error) {
-	var intents [][]byte
-	err := s.db.View(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketShardIntents).ForEach(func(_, value []byte) error {
-			intents = append(intents, append([]byte(nil), value...))
-			return nil
-		})
-	})
-	return intents, err
+	return s.bucketPayloads(bucketShardIntents)
 }
 
 func (s *boltStore) DeleteShardIntent(model string) error {
 	if model == "" {
 		return errors.New("memory: shard intent model is required")
 	}
-	return s.db.Batch(func(tx *bolt.Tx) error {
-		return tx.Bucket(bucketShardIntents).Delete([]byte(model))
-	})
+	return s.deletePayload(bucketShardIntents, model)
 }
 
 // --- Dialogues ---

@@ -83,6 +83,8 @@ type Component struct {
 	// retired is set when a failover-promoted instance steps down; it stops
 	// announcing and never reports itself elected until reinstated.
 	retired        atomic.Bool
+	rankedOut      atomic.Bool
+	generation     atomic.Uint64
 	beaconDone     chan struct{}
 	ownedDiscovery *discovery.Listener
 	closeOnce      sync.Once
@@ -259,8 +261,14 @@ func (e *Component) SelfAnnouncement() discovery.Announcement {
 // SetRetired makes a failover-promoted instance step down (true) or resume
 // normal ranking (false).
 func (e *Component) SetRetired(retired bool) {
-	e.retired.Store(retired)
+	if e.retired.Swap(retired) != retired && retired {
+		e.generation.Add(1)
+	}
 }
+
+// Generation changes on locally observed loss of authority. It is not a
+// distributed term and cannot order independent partition winners.
+func (e *Component) Generation() uint64 { return e.generation.Load() }
 
 // IsElectedOrchestrator reports whether this instance ranks first in its
 // local discovery view. Without discovery it is always elected unless retired.
@@ -268,11 +276,15 @@ func (e *Component) IsElectedOrchestrator() bool {
 	if e.retired.Load() {
 		return false
 	}
-	if !e.discoveryEnabled || e.discovery == nil {
-		return true
+	elected := true
+	if e.discoveryEnabled && e.discovery != nil {
+		self := discovery.Announcement{Role: "orchestrator", ID: e.selfID, Score: e.selfScore}
+		elected = discovery.IsElectedOrchestrator(self, e.discovery.Snapshot())
 	}
-	self := discovery.Announcement{Role: "orchestrator", ID: e.selfID, Score: e.selfScore}
-	return discovery.IsElectedOrchestrator(self, e.discovery.Snapshot())
+	if !e.rankedOut.Swap(!elected) && !elected {
+		e.generation.Add(1)
+	}
+	return elected && !e.retired.Load()
 }
 
 // DiscoverySyncLoop synchronizes discovered peers every two seconds until ctx
@@ -295,13 +307,21 @@ func (e *Component) SyncDiscoveredPeers(publish func()) {
 }
 
 func (e *Component) syncDiscoveredPeersContext(ctx context.Context, publish func()) {
-	if !e.IsElectedOrchestrator() {
+	generation := e.Generation()
+	current := func() bool {
+		return ctx.Err() == nil && e.IsElectedOrchestrator() && generation == e.Generation()
+	}
+	if !current() {
 		return
 	}
-	visibleNodes := make(map[string]bool)
+	expiring := make(map[string]cluster.Registration, len(e.discoveredNodes))
+	for id := range e.discoveredNodes {
+		expiring[id] = e.registry.Registration(id)
+	}
 	type discoveryResult struct {
-		peer   discovery.Peer
-		status cluster.NodeStatus
+		peer     discovery.Peer
+		status   cluster.NodeStatus
+		previous cluster.Registration
 	}
 	results := make(chan discoveryResult)
 	var probes sync.WaitGroup
@@ -312,11 +332,18 @@ func (e *Component) syncDiscoveredPeersContext(ctx context.Context, publish func
 		}
 	}
 	for _, peer := range peers {
+		if ctx.Err() != nil || generation != e.Generation() {
+			break
+		}
+		previous, tracked := expiring[peer.ID]
+		if !tracked {
+			previous = e.registry.Registration(peer.ID)
+		}
 		if peer.Role == "node" && peer.OrchestratorID != "" && peer.OrchestratorID != e.selfID {
-			if status, ok := e.registry.Get(peer.ID); ok && status.Healthy {
-				e.registry.MarkUnhealthy(peer.ID)
+			if e.registry.MarkUnhealthyIfCurrent(peer.ID, previous) {
 				logging.Infof("orchestrator", "orchestrator: node %s now announces orchestrator %s; skipping status probe", peer.ID, peer.OrchestratorID)
 			}
+			delete(expiring, peer.ID)
 			delete(e.discoveredNodes, peer.ID)
 			e.forgetVerifiedEndpoint(peer.ID)
 			continue
@@ -355,7 +382,7 @@ func (e *Component) syncDiscoveredPeersContext(ctx context.Context, publish func
 					continue
 				}
 				status.Address = address
-				results <- discoveryResult{peer: peer, status: status}
+				results <- discoveryResult{peer: peer, status: status, previous: previous}
 				return
 			}
 		}(peer, addresses)
@@ -365,17 +392,23 @@ func (e *Component) syncDiscoveredPeersContext(ctx context.Context, publish func
 		close(results)
 	}()
 	for result := range results {
-		visibleNodes[result.peer.ID] = true
-		e.discoveredNodes[result.peer.ID] = true
-		e.recordVerifiedEndpoint(result.peer.ID, result.status.Address)
-		e.registry.Upsert(result.status)
-	}
-	for id := range e.discoveredNodes {
-		if visibleNodes[id] {
+		// Drain every producer even when the pass has lost authority.
+		if !current() || e.identity == nil || !e.identity.IsTrustedID(result.peer.ID) {
 			continue
 		}
-		if _, ok := e.registry.Get(id); ok {
-			e.registry.MarkUnhealthy(id)
+		delete(expiring, result.peer.ID)
+		if !e.registry.UpsertIfCurrent(result.status, result.previous) {
+			e.forgetVerifiedEndpoint(result.peer.ID)
+			continue
+		}
+		e.discoveredNodes[result.peer.ID] = true
+		e.recordVerifiedEndpoint(result.peer.ID, result.status.Address)
+	}
+	if !current() {
+		return
+	}
+	for id, previous := range expiring {
+		if e.registry.MarkUnhealthyIfCurrent(id, previous) {
 			logging.Infof("orchestrator", "orchestrator: node %s is offline after its LAN announcement expired", id)
 		}
 		delete(e.discoveredNodes, id)

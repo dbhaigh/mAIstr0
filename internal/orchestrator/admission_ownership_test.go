@@ -14,6 +14,7 @@ import (
 
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/engine"
+	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/scheduler"
 	"github.com/maistr0/maistr0/internal/taskmgr"
 	"github.com/maistr0/maistr0/internal/workpool"
@@ -140,6 +141,33 @@ func TestTaskCreationRejectsSaturatedQueueAndPersistsFailure(t *testing.T) {
 	}
 }
 
+func TestDispatchResultAfterReinstatementRequiresReconciliation(t *testing.T) {
+	srv := newTestServer(t)
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv.Retire()
+		srv.Reinstate()
+		_ = json.NewEncoder(w).Encode(map[string]string{"output": "late"})
+	}))
+	defer worker.Close()
+	srv.registry.Upsert(cluster.NodeStatus{
+		ID: "worker", Address: worker.URL, Healthy: true,
+		Models: []engine.Model{{Name: "general", LocalOnly: true}},
+	})
+	assignment := scheduler.Assignment{
+		Subtask: scheduler.Subtask{ID: "work", TaskType: "general"},
+		NodeID:  "worker", Address: worker.URL, Model: "general",
+	}
+	task, err := srv.tasks.CreateChecked("work", []scheduler.Assignment{assignment})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.dispatcher.dispatchWithContext(httpx.WithWriteFence(t.Context(), srv.WriteFence()), task.ID, assignment)
+	got, ok := srv.tasks.Get(task.ID)
+	if !ok || !got.HasUnknownDispatchOutcome() || got.Resumable || got.Result != "" || len(got.Subtasks[0].Attempts) != 1 {
+		t.Fatal("stale result committed or became eligible for replay")
+	}
+}
+
 func TestCanceledTaskCreationDoesNotPersistOrDispatch(t *testing.T) {
 	srv := newTestServer(t)
 	srv.registry.Upsert(cluster.NodeStatus{
@@ -154,5 +182,15 @@ func TestCanceledTaskCreationDoesNotPersistOrDispatch(t *testing.T) {
 	})
 	if !errors.Is(err, context.Canceled) || len(srv.tasks.All()) != 0 || srv.dispatcher.pool.QueueDepth() != 0 {
 		t.Fatalf("canceled creation: err=%v tasks=%d", err, len(srv.tasks.All()))
+	}
+	stale := httpx.WithWriteFence(t.Context(), srv.WriteFence())
+	srv.Retire()
+	srv.Reinstate()
+	_, err = srv.createTask(stale, createTaskRequest{
+		Description: "one operation",
+		Subtasks:    []scheduler.Subtask{{ID: "one", Description: "one operation", TaskType: "general"}},
+	})
+	if !errors.Is(err, httpx.ErrAuthorityChanged) || len(srv.tasks.All()) != 0 || srv.dispatcher.pool.QueueDepth() != 0 {
+		t.Fatalf("stale creation: err=%v tasks=%d", err, len(srv.tasks.All()))
 	}
 }

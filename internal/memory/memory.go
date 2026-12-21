@@ -9,6 +9,8 @@ import (
 // ErrNotFound is returned when a requested record does not exist.
 var ErrNotFound = errors.New("memory: record not found")
 
+var errFactKeyRequired = errors.New("memory: fact key is required")
+
 type Experience struct {
 	ID          uint64    `json:"id"`
 	Origin      string    `json:"origin,omitempty"`

@@ -34,9 +34,13 @@ Quantiles use nearest rank: p50 needs 20 successes, p95 needs 100, and p99 needs
 TTFT is null. Streaming TTFT means the first nonempty OpenAI `delta.content`,
 not response headers or a role-only event; a valid stream must finish `[DONE]`.
 Failed requests remain in raw samples and error totals but not successful
-latency distributions. Direct and single-router fault cases each have one
-expected error; multi-router retries another worker and has none. This retry
-semantics difference is intentional and must not be hidden in throughput claims.
+latency distributions. The current synthetic fault injects one HTTP 503.
+Direct, single-router and multi-router each report one error. Neither router
+replays it. Recovery is measured on the next successful request.
+
+The measurements below predate the conservative retry policy. In that run
+the multi-router replayed the injected 503; its fault results are historical,
+not a baseline for comparison with the current policy.
 
 In this single recorded Linux/amd64 Go 1.27.3 run, the short small non-streaming
 concurrency-one workload measured direct/single/multi p50 completion of

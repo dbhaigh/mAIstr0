@@ -22,6 +22,22 @@ func (s *memoryStore) TokensPerSecond(nodeID, model, taskType string) float64 {
 	return historicalTokensPerSecond(s.Experiences(routingHistoryLimit), nodeID, model, taskType)
 }
 
+// ThroughputSnapshot pins the same bounded window for every candidate in
+// one plan. The returned lookup holds no store lock or read transaction.
+func (s *boltStore) ThroughputSnapshot() func(string, string, string) float64 {
+	return throughputLookup(s.Experiences(routingHistoryLimit))
+}
+
+func (s *memoryStore) ThroughputSnapshot() func(string, string, string) float64 {
+	return throughputLookup(s.Experiences(routingHistoryLimit))
+}
+
+func throughputLookup(recent []Experience) func(string, string, string) float64 {
+	return func(nodeID, model, taskType string) float64 {
+		return historicalTokensPerSecond(recent, nodeID, model, taskType)
+	}
+}
+
 func (s *boltStore) P95Duration(model, taskType string) time.Duration {
 	return historicalP95Duration(s.Experiences(routingHistoryLimit), model, taskType)
 }

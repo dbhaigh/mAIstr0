@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/maistr0/maistr0/internal/httpx"
 	"github.com/maistr0/maistr0/internal/nodeagent/supervisor"
 )
 
@@ -23,9 +24,15 @@ import (
 func (m *ShardManager) Recover(ctx context.Context) error {
 	var result error
 	for _, group := range m.List() {
+		if err := httpx.CheckWriteFence(ctx); err != nil {
+			return errors.Join(result, err)
+		}
 		m.mu.RLock()
-		previousState := m.recovery[group.ID]
+		previousState, pending := m.recovery[group.ID]
 		m.mu.RUnlock()
+		if !pending {
+			continue
+		}
 		if previousState == ShardGroupFailed || group.State == ShardGroupFailed || group.State == ShardGroupStopped {
 			m.mu.Lock()
 			m.verified[group.ID] = true
@@ -56,21 +63,35 @@ func (m *ShardManager) Recover(ctx context.Context) error {
 			continue
 		}
 		ready, verifyErr := m.verifyGroup(ctx, group)
+		if err := httpx.CheckWriteFence(ctx); err != nil {
+			return errors.Join(result, err)
+		}
 		if ready && verifyErr == nil {
 			reservation, reserveErr := m.capacity.ReserveShardNodes(ctx, capacityTargets(group.Members))
-			if reserveErr == nil {
-				m.mu.Lock()
-				m.reservations[group.ID] = reservation
-				m.mu.Unlock()
-				if mutateErr := m.mutate(group.ID, func(current *ShardGroup) {
-					current.State = ShardGroupReady
-					current.Error = ""
-				}); mutateErr != nil {
+			if err := httpx.CheckWriteFence(ctx); err != nil {
+				if reserveErr == nil {
 					reservation.Release()
-					m.releaseReservation(group.ID)
-					return mutateErr
+				}
+				return errors.Join(result, err)
+			}
+			if reserveErr == nil {
+				// Do not admit requests until the recovered state is durable and
+				// the reservation can be published with it.
+				group.State, group.Error, group.UpdatedAt = ShardGroupReady, "", time.Now().UTC()
+				m.persistMu.Lock()
+				saveErr := m.saveGroup(group)
+				m.persistMu.Unlock()
+				if saveErr != nil {
+					reservation.Release()
+					return saveErr
+				}
+				if err := httpx.CheckWriteFence(ctx); err != nil {
+					reservation.Release()
+					return errors.Join(result, err)
 				}
 				m.mu.Lock()
+				m.groups[group.ID] = group
+				m.reservations[group.ID] = reservation
 				m.verified[group.ID] = true
 				delete(m.recovery, group.ID)
 				m.mu.Unlock()
@@ -119,6 +140,9 @@ func (m *ShardManager) Recover(ctx context.Context) error {
 func (m *ShardManager) CheckHealth(ctx context.Context) error {
 	var result error
 	for _, group := range m.List() {
+		if err := httpx.CheckWriteFence(ctx); err != nil {
+			return errors.Join(result, err)
+		}
 		m.mu.RLock()
 		verified := m.verified[group.ID]
 		m.mu.RUnlock()
@@ -136,6 +160,10 @@ func (m *ShardManager) CheckHealth(ctx context.Context) error {
 				continue
 			}
 			ready, checkErr := m.verifyGroup(ctx, group)
+			if err := httpx.CheckWriteFence(ctx); err != nil {
+				m.finishOperation(group.ID)
+				return errors.Join(result, err)
+			}
 			if checkErr != nil {
 				result = errors.Join(result, checkErr)
 			}

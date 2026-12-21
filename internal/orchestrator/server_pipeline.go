@@ -1,13 +1,11 @@
 package orchestrator
 
 import (
-	"context"
 	"strings"
 
 	"github.com/maistr0/maistr0/internal/cluster"
 	"github.com/maistr0/maistr0/internal/config"
 	"github.com/maistr0/maistr0/internal/pipeline"
-	"github.com/maistr0/maistr0/internal/workpool"
 )
 
 // pipelineHost adapts the dispatcher to the pipeline coordinator's port. The
@@ -21,26 +19,8 @@ func (h pipelineHost) SchedulerNodes() []cluster.NodeStatus {
 }
 
 func (h pipelineHost) PipelineCapacity() (pipeline.CapacityReserver, bool) {
-	gate, ok := h.dispatcher.capacityGate.(*dispatchCapacityGate)
-	if !ok {
-		return nil, false
-	}
-	return pipelineCapacity{gate: gate}, true
-}
-
-type pipelineCapacity struct {
-	gate *dispatchCapacityGate
-}
-
-func (c pipelineCapacity) ReservePipeline(
-	ctx context.Context,
-	targets []workpool.CapacityTarget,
-) (pipeline.Reservation, error) {
-	reservation, err := c.gate.ReservePipeline(ctx, targets)
-	if err != nil {
-		return nil, err
-	}
-	return reservation, nil
+	gate, ok := h.dispatcher.capacityGate.(pipeline.CapacityReserver)
+	return gate, ok
 }
 
 func (s *Server) shardedModel(logicalID string) (config.ShardedModelConfig, bool) {

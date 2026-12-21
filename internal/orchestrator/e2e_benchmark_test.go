@@ -249,7 +249,7 @@ func TestEndToEndInferenceBenchmarks(t *testing.T) {
 				worker.handlers.Wait()
 			}
 			wantErrors := 0
-			if workload.Name == "transient-failure" && index < 2 {
+			if workload.Name == "transient-failure" {
 				wantErrors = 1
 			}
 			if result.Errors != wantErrors {
@@ -307,8 +307,8 @@ func TestEndToEndInferenceBenchmarks(t *testing.T) {
 				if server.dispatcher.reservations().Active() != 0 {
 					t.Fatal("router leaked capacity")
 				}
-				if workload.Name == "transient-failure" && index == 2 && *observation.Retries == 0 {
-					t.Fatal("multi-node recovery did not retry")
+				if workload.Name == "transient-failure" && *observation.Retries != 0 {
+					t.Fatal("router replayed an ambiguous 503")
 				}
 			}
 			if workload.Name == "transient-failure" {

@@ -4,7 +4,45 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"time"
 )
+
+// Use a signal only when it is comparable across the pool. Pairwise skipping
+// of missing measurements would make the ordering non-transitive.
+func placementLess(count int, nodeAt func(int) *CandidateNode, distributed bool) func(int, int) bool {
+	useRate, useLink, useLatency := true, distributed, true
+	for i := range count {
+		node := nodeAt(i)
+		useRate = useRate && node.ModelTokensPerSecond > 0 && !math.IsInf(node.ModelTokensPerSecond, 0)
+		useLink = useLink && nodeLinkSpeed(*node) > 0
+		useLatency = useLatency && node.ControlLatency > 0
+	}
+	return func(i, j int) bool {
+		a, b := nodeAt(i), nodeAt(j)
+		if a.ManagedHead != b.ManagedHead {
+			return a.ManagedHead
+		}
+		if useLink {
+			if x, y := nodeLinkSpeed(*a), nodeLinkSpeed(*b); x != y {
+				return x > y
+			}
+		}
+		// Effective rates and status-call durations are noisy proxies. Compare
+		// only coarse tiers; a faster NIC is irrelevant to a local whole model.
+		if useRate {
+			if x, y := math.Ilogb(a.ModelTokensPerSecond), math.Ilogb(b.ModelTokensPerSecond); x != y {
+				return x > y
+			}
+		}
+		if useLatency {
+			const tier = 10 * time.Millisecond
+			if x, y := a.ControlLatency/tier, b.ControlLatency/tier; x != y {
+				return x < y
+			}
+		}
+		return a.ID < b.ID
+	}
+}
 
 func layerRange(totalLayers, partitions, index int) (int, int) {
 	base, remainder := totalLayers/partitions, totalLayers%partitions
