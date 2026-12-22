@@ -156,7 +156,7 @@ func newPerformanceOrchestrator(b testing.TB, worker *httptest.Server, capacity 
 			Engines:           []engine.Status{{Name: "simulated", Ready: true}},
 			Models: []engine.Model{{
 				Name: benchmarkModel, Engine: "simulated", Tags: []string{"general"},
-				Protocols: []string{"openai"},
+				Protocols: []string{"openai"}, LocalOnly: true,
 			}},
 		})
 	}

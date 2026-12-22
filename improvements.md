@@ -1,5 +1,11 @@
 # Open items
 
+The [2026-12-21 review prompt series](./docs/review-prompts-2026-12-21.md)
+(P26–P32) is the current outstanding queue: the dispatch benchmark fixture
+fix, Phase 9 qualification wiring and tests, the ignored-error audit, the
+backend-registration cleanup, router streaming profiling, the orchestrator
+struct refactor, and branch housekeeping.
+
 The [December improvement series through P25](./docs/improvement-prompts-2026-12.md#completed-prompts-p19-to-p25)
 has no outstanding implementation prompts. P19–P24 addressed task paging,
 sync and dashboard refreshes. The [P25 receiver experiment](./docs/performance-evaluation.md#memory-snapshot-receiver-assembly-2026-12-18)
