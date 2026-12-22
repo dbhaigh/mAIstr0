@@ -192,7 +192,21 @@ The qualification programme produces:
    - `qualification.go`: Hardware sampling, comparative analysis, and report generation
    - `profiles.go`: Model, engine, topology, and workload profiles
 
-2. **Machine-readable results** — JSON reports with:
+2. **Wired entry point** — `cmd/maistr0-bench` emits the qualification
+   artifacts behind the `-qualify` flag (hardware sampler active for the
+   run duration; artifacts written next to `-output`):
+
+   ```
+   maistr0-bench -config <config.json> -output results.json -qualify
+   maistr0-bench -config <config.json> -output results.json -qualify -baseline prior-results.json
+   ```
+
+   `-baseline` evaluates regression thresholds against a prior results file
+   and requires `-qualify`; any violating threshold entry fails the run
+   (violations are reported, never hidden). Without `-qualify` the command
+   behaves exactly as before and writes only the results file.
+
+3. **Machine-readable results** — JSON reports with:
    - Schema version
    - Generated timestamp
    - Environment (OS, arch, Go version, CPUs, GOMAXPROCS)
@@ -200,22 +214,26 @@ The qualification programme produces:
    - Results (per workload, per target)
    - Unavailable metrics
 
-3. **HTML performance reports** — Generated from:
+4. **Hardware samples** — JSON with the periodic CPU/memory/GPU/NPU
+   utilization snapshots captured during the qualified run
+   (`hardware-samples.json`).
+
+5. **HTML performance reports** — Generated from:
    - Qualification matrix
    - Comparative analysis
    - Regression thresholds
 
-4. **Hardware qualification matrix** — JSON with:
+6. **Hardware qualification matrix** — JSON with:
    - Schema version
    - Generated timestamp
    - Combinations (hardware, engine, model, topology, status, evidence, limitations)
 
-5. **Performance regression thresholds** — JSON with:
+7. **Performance regression thresholds** — JSON with:
    - Schema version
    - Generated timestamp
    - Thresholds (workload, metric, baseline, threshold percent, current, violation)
 
-6. **Documented benchmark methodology** — This document
+8. **Documented benchmark methodology** — This document
 
 ## Reproducibility
 

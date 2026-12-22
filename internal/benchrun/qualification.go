@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/maistr0/maistr0/internal/hardware"
@@ -138,6 +139,8 @@ type HardwareSampler struct {
 	interval time.Duration
 	stop     chan struct{}
 	stopped  chan struct{}
+	mu       sync.Mutex
+	started  bool
 	samples  []HardwareSample
 }
 
@@ -162,8 +165,16 @@ func NewHardwareSampler(interval time.Duration) *HardwareSampler {
 	}
 }
 
-// Start begins sampling hardware utilization in the background.
+// Start begins sampling hardware utilization in the background. Start is
+// idempotent: calling it twice has no effect, and Stop is likewise safe to
+// call more than once.
 func (s *HardwareSampler) Start() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.started {
+		return
+	}
+	s.started = true
 	go func() {
 		defer close(s.stopped)
 		ticker := time.NewTicker(s.interval)
@@ -179,8 +190,16 @@ func (s *HardwareSampler) Start() {
 	}()
 }
 
-// Stop halts sampling and waits for the sampler to finish.
+// Stop halts sampling and waits for the sampler to finish. Stop is safe to
+// call more than once.
 func (s *HardwareSampler) Stop() {
+	s.mu.Lock()
+	if !s.started {
+		s.mu.Unlock()
+		return
+	}
+	s.started = false
+	s.mu.Unlock()
 	close(s.stop)
 	<-s.stopped
 }
@@ -216,12 +235,16 @@ func (s *HardwareSampler) capture() {
 	// Network throughput would require platform-specific sampling
 	// For now, leave it as 0 (unavailable)
 
+	s.mu.Lock()
 	s.samples = append(s.samples, sample)
+	s.mu.Unlock()
 }
 
 // Samples returns all captured hardware samples.
 func (s *HardwareSampler) Samples() []HardwareSample {
-	return s.samples
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]HardwareSample(nil), s.samples...)
 }
 
 // GenerateComparativeAnalysis compares results across different execution paths.
@@ -251,15 +274,26 @@ func GenerateComparativeAnalysis(results []Result) []ComparativeResult {
 			}
 		}
 
-		// Calculate percentage differences
-		if comp.Direct != nil && comp.SingleRouter != nil {
-			comp.DirectVsSingle = calculatePercentDifference(*comp.Direct.Completion.MeanMS, *comp.SingleRouter.Completion.MeanMS)
+		// Calculate percentage differences. Results without completion samples
+		// have a nil MeanMS; the comparison is skipped rather than panicking.
+		meanOf := func(result *Result) (float64, bool) {
+			if result == nil || result.Completion.MeanMS == nil {
+				return 0, false
+			}
+			return *result.Completion.MeanMS, true
 		}
-		if comp.Direct != nil && comp.MultiRouter != nil {
-			comp.DirectVsMulti = calculatePercentDifference(*comp.Direct.Completion.MeanMS, *comp.MultiRouter.Completion.MeanMS)
+		if a, ok := meanOf(comp.Direct); ok {
+			if b, ok := meanOf(comp.SingleRouter); ok {
+				comp.DirectVsSingle = calculatePercentDifference(a, b)
+			}
+			if b, ok := meanOf(comp.MultiRouter); ok {
+				comp.DirectVsMulti = calculatePercentDifference(a, b)
+			}
 		}
-		if comp.SingleRouter != nil && comp.MultiRouter != nil {
-			comp.SingleVsMulti = calculatePercentDifference(*comp.SingleRouter.Completion.MeanMS, *comp.MultiRouter.Completion.MeanMS)
+		if a, ok := meanOf(comp.SingleRouter); ok {
+			if b, ok := meanOf(comp.MultiRouter); ok {
+				comp.SingleVsMulti = calculatePercentDifference(a, b)
+			}
 		}
 
 		comparative = append(comparative, comp)
@@ -452,6 +486,102 @@ th { background-color: #f5f5f5; }
 </html>`)
 
 	return sb.String()
+}
+
+// ThresholdPolicy carries the documented regression gate values from
+// docs/hardware-qualification-programme.md. Violations are reported, never
+// hidden: a violating run must fail qualification instead of being discarded.
+type ThresholdPolicy struct {
+	TimingRatio          float64 `json:"timing_ratio"`
+	AllocationRatio      float64 `json:"allocation_ratio"`
+	TimingAbsoluteNS     float64 `json:"timing_absolute_ns"`
+	AllocationAbsolute   float64 `json:"allocation_absolute_bytes"`
+	AllocationCountFloor float64 `json:"allocation_count_floor"`
+}
+
+// DefaultThresholdPolicy returns the documented regression gate values.
+func DefaultThresholdPolicy() ThresholdPolicy {
+	return ThresholdPolicy{
+		TimingRatio: 1.05, AllocationRatio: 1.05, TimingAbsoluteNS: 1000,
+		AllocationAbsolute: 1048576, AllocationCountFloor: 100,
+	}
+}
+
+// BuildQualificationMatrix records one matrix entry per benchmark result with
+// its completion status and any recorded request errors as evidence.
+func BuildQualificationMatrix(report Report) QualificationMatrix {
+	matrix := QualificationMatrix{SchemaVersion: 1, GeneratedUTC: time.Now().UTC()}
+	for _, result := range report.Results {
+		status, evidence := "completed", fmt.Sprintf("%d completed, %d errors over %.1f ms",
+			result.Completed, result.Errors, result.DurationMS)
+		if result.Errors > 0 {
+			status = "failed"
+		}
+		matrix.Combinations = append(matrix.Combinations, MatrixCombination{
+			ID: fmt.Sprintf("%s/%s", result.Target, result.Workload.Name),
+			Status: status, Evidence: evidence,
+			Limitations: "synthetic engine facades; not real-inference measurements",
+		})
+	}
+	return matrix
+}
+
+// EvaluateRegressionThresholds compares current mean completion latency
+// against baseline results per workload and metric, applying the policy
+// floors. Metrics below the absolute floors are reported without violation
+// status so noise does not fail qualification.
+func EvaluateRegressionThresholds(baseline Report, current Report, policy ThresholdPolicy) RegressionThreshold {
+	out := RegressionThreshold{SchemaVersion: 1, GeneratedUTC: time.Now().UTC()}
+	mean := func(report Report, target, workload, metric string) (float64, bool) {
+		for _, result := range report.Results {
+			if result.Target != target || result.Workload.Name != workload {
+				continue
+			}
+			switch metric {
+			case "completion_mean_ms":
+				if result.Completion.MeanMS != nil {
+					return *result.Completion.MeanMS, true
+				}
+			case "process_alloc_bytes":
+				return float64(result.ProcessAllocBytes), true
+			case "process_mallocs":
+				return float64(result.ProcessMallocs), true
+			}
+		}
+		return 0, false
+	}
+	for _, result := range current.Results {
+		for _, metric := range []string{"completion_mean_ms", "process_alloc_bytes", "process_mallocs"} {
+			currentValue, ok := mean(current, result.Target, result.Workload.Name, metric)
+			if !ok {
+				continue
+			}
+			baselineValue, ok := mean(baseline, result.Target, result.Workload.Name, metric)
+			if !ok || baselineValue <= 0 {
+				continue
+			}
+			// completion_mean_ms is measured in milliseconds; the documented
+			// timing floor is in nanoseconds, so convert before comparing.
+			floor := policy.TimingAbsoluteNS / 1e6
+			if metric != "completion_mean_ms" {
+				floor = policy.AllocationAbsolute
+				if metric == "process_mallocs" {
+					floor = policy.AllocationCountFloor
+				}
+			}
+			limit := policy.TimingRatio
+			if metric != "completion_mean_ms" {
+				limit = policy.AllocationRatio
+			}
+			violation := currentValue > baselineValue*limit && currentValue > floor
+			out.Thresholds = append(out.Thresholds, ThresholdEntry{
+				Workload: fmt.Sprintf("%s/%s", result.Target, result.Workload.Name),
+				Metric: metric, Baseline: baselineValue, Threshold: limit,
+				Current: currentValue, Violation: violation,
+			})
+		}
+	}
+	return out
 }
 
 // WriteHTMLReport generates and writes an HTML performance report.

@@ -29,14 +29,14 @@ func TestCLIReportAndExclusiveOutput(t *testing.T) {
 	if err := os.WriteFile(configPath, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(configPath, outputPath); err != nil {
+	if err := run(configPath, outputPath, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	report, err := os.ReadFile(outputPath)
 	if err != nil || !json.Valid(report) {
 		t.Fatalf("report: %v", err)
 	}
-	if err := run(configPath, outputPath); err == nil {
+	if err := run(configPath, outputPath, false, ""); err == nil {
 		t.Fatal("existing measurements were overwritten")
 	}
 	after, err := os.ReadFile(outputPath)
@@ -60,7 +60,7 @@ func TestCLIRejectsUnknownFieldsAndMissingCredentials(t *testing.T) {
 			if err := os.WriteFile(configPath, []byte(tc.input), 0600); err != nil {
 				t.Fatal(err)
 			}
-			if err := run(configPath, outputPath); err == nil {
+			if err := run(configPath, outputPath, false, ""); err == nil {
 				t.Fatal("invalid configuration accepted")
 			}
 			if _, err := os.Stat(outputPath); !os.IsNotExist(err) {

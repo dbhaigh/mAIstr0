@@ -69,7 +69,21 @@ task assignment. This is a test-fixture bug, not a production defect.
   behavior changes.
 - Note the before/after benchmark numbers in the session report.
 
-## P27 — Wire and test the Phase 9 qualification code
+## P27 — Wire and test the Phase 9 qualification code — DONE 2026-12-22
+
+Implemented and verified: qualification wired into `cmd/maistr0-bench`
+behind `-qualify` (hardware sampler active during the run; artifacts
+written next to `-output`); `-baseline` requires `-qualify` and failing
+thresholds fail the run; default path unchanged. Added
+`internal/benchrun/qualification_test.go` (10 tests, race-clean) exercising
+all writers/readers, matrix status, comparative percentages, threshold
+violations and floors, sampler lifecycle, and HTML verdicts. Two production
+bugs found and fixed by the new tests: `GenerateComparativeAnalysis`
+panicked on nil `MeanMS`; `EvaluateRegressionThresholds` compared a
+nanosecond floor against millisecond values (unit mismatch, violations
+could never fire). Dry local run against a stub server produced all five
+artifacts; `-h` documents the flags. Uncommitted per the pack rules;
+awaiting review.
 
 **Scope:** `internal/benchrun/qualification.go`, `internal/benchrun/profiles.go`,
 `cmd/maistr0-bench/main.go`, possibly `.github/workflows/benchmarks.yml`.
