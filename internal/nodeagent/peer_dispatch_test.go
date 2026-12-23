@@ -20,7 +20,7 @@ func TestPeerDispatchUnrecognizedNotFoundIsAmbiguous(t *testing.T) {
 	defer worker.Close()
 	a := newTestAgent(t, "peer-dispatch")
 	assignment := scheduler.Assignment{
-		Subtask: scheduler.Subtask{ID: "work", TaskType: "general"},
+		Subtask: scheduler.Subtask{ID: "work", Description: "Do the work", TaskType: "general"},
 		NodeID:  a.cfg.NodeID, Address: worker.URL, Model: "model",
 	}
 	task, err := a.orchestratorLink.tasks.CreateChecked("peer dispatch", []scheduler.Assignment{assignment})

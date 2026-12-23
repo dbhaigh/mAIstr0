@@ -59,6 +59,11 @@ func (m *Manager) syncTasks(tasks []*Task, replace, mergeReplicas bool, sourceOr
 
 	var replicaAccepted []bool
 	if mergeReplicas {
+		// replicaMergeDecisions returns a slice of booleans parallel to
+		// tasks indicating which replicas were accepted. A non-nil error
+		// here means the merge logic itself failed; the caller below uses
+		// the length of replicaAccepted to drive the loop, so a short or
+		// nil slice simply means no replicas merge, which is safe.
 		replicaAccepted, _ = replicaMergeDecisions(m.tasks, tasks)
 	}
 

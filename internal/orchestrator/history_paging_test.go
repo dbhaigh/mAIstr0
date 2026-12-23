@@ -91,7 +91,7 @@ func TestTaskHistoryPagesHonorConfiguredResponseLimit(t *testing.T) {
 	srv := newTestServer(t)
 	for range 3 {
 		if _, err := srv.tasks.CreateChecked(strings.Repeat("x", 3000), []scheduler.Assignment{{
-			Subtask: scheduler.Subtask{ID: "work"}, NodeID: "node-a", Model: "model-a",
+			Subtask: scheduler.Subtask{ID: "work", Description: "Do the work"}, NodeID: "node-a", Model: "model-a",
 		}}); err != nil {
 			t.Fatal(err)
 		}

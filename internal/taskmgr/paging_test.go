@@ -53,7 +53,7 @@ func TestPageRecentRejectsOversizedSingleTask(t *testing.T) {
 	manager := NewManager()
 	defer closeutil.Discard(manager)
 	task, err := manager.CreateChecked("large", []scheduler.Assignment{{
-		Subtask: scheduler.Subtask{ID: "work"},
+		Subtask: scheduler.Subtask{ID: "work", Description: "Do the work"},
 		NodeID:  "node-a", Model: "model-a",
 	}})
 	if err != nil {

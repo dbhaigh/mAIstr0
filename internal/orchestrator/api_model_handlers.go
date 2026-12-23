@@ -835,7 +835,10 @@ func (s *Server) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 	}
 
 	var genResp generateAPIResponse
-	_ = json.Unmarshal(rec.Body(), &genResp)
+	if err := json.Unmarshal(rec.Body(), &genResp); err != nil {
+		writeError(w, apperr.InternalError(fmt.Errorf("decode generate response: %w", err)))
+		return
+	}
 
 	writeJSON(w, http.StatusOK, compat.OpenAIChatCompletion(
 		genResp.Model, genResp.Output, genReq.Prompt, genResp.NodeID,
@@ -880,7 +883,10 @@ func (s *Server) handleOpenAICompletions(w http.ResponseWriter, r *http.Request)
 	}
 
 	var genResp generateAPIResponse
-	_ = json.Unmarshal(rec.Body(), &genResp)
+	if err := json.Unmarshal(rec.Body(), &genResp); err != nil {
+		writeError(w, apperr.InternalError(fmt.Errorf("decode generate response: %w", err)))
+		return
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id":      "cmpl-" + genResp.NodeID,

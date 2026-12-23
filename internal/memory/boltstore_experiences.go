@@ -104,6 +104,8 @@ func (s *boltStore) Experiences(limit int) []Experience {
 		return cached
 	}
 	var out []Experience
+	// Read-only query: a View failure yields an empty result, which is
+	// acceptable for a recall/list endpoint.
 	_ = s.db.View(func(tx *bolt.Tx) error {
 		c := tx.Bucket(bucketExperiences).Cursor()
 		for k, v := c.Last(); k != nil && len(out) < limit; k, v = c.Prev() {
@@ -131,6 +133,8 @@ func (s *boltStore) Recall(f SearchFilter) []Experience {
 	}
 	var candidates []scored
 
+	// Read-only recall: a View failure yields no candidates, which is
+	// acceptable for a search endpoint.
 	_ = s.db.View(func(tx *bolt.Tx) error {
 		c := tx.Bucket(bucketExperiences).Cursor()
 		scanned := 0

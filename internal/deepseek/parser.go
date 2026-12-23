@@ -132,7 +132,13 @@ func parseSingleToolCall(jsonStr string, fallbackID string) (ToolCall, error) {
 	} else if a, ok := rawMap["parameters"].(map[string]any); ok {
 		args = a
 	} else if aStr, ok := rawMap["arguments"].(string); ok {
-		_ = json.Unmarshal([]byte(aStr), &args)
+		if err := json.Unmarshal([]byte(aStr), &args); err != nil {
+			// The model emitted arguments as a string that is not valid
+			// JSON; keep the tool call with no arguments rather than
+			// dropping the call entirely, so the executor can report
+			// the malformed invocation.
+			args = make(map[string]any)
+		}
 	}
 
 	callID := fallbackID

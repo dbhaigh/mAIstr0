@@ -21,7 +21,7 @@ func TestDispatchAttemptsPersistAcrossRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	task, err := manager.CreateChecked("run inference", []scheduler.Assignment{{
-		Subtask: scheduler.Subtask{ID: "work", TaskType: "general"},
+		Subtask: scheduler.Subtask{ID: "work", Description: "Work", TaskType: "general"},
 		NodeID:  "node-a", Model: "model-a", Engine: "ollama",
 	}})
 	if err != nil {
@@ -66,7 +66,7 @@ func TestSuccessfulAttemptAndSubtaskOutputPersistTogether(t *testing.T) {
 		t.Fatal(err)
 	}
 	task, err := manager.CreateChecked("persist result", []scheduler.Assignment{{
-		Subtask: scheduler.Subtask{ID: "work", TaskType: "general"},
+		Subtask: scheduler.Subtask{ID: "work", Description: "Work", TaskType: "general"},
 		NodeID:  "node-a", Model: "model-a",
 	}})
 	if err != nil {
@@ -107,7 +107,7 @@ func TestSingleActiveAttemptRejectsConcurrentHedge(t *testing.T) {
 	manager := NewManager()
 	t.Cleanup(func() { _ = manager.Close() })
 	primary := scheduler.Assignment{
-		Subtask: scheduler.Subtask{ID: "work", TaskType: "general"},
+		Subtask: scheduler.Subtask{ID: "work", Description: "Work", TaskType: "general"},
 		NodeID:  "node-a", Model: "model-a",
 	}
 	hedge := primary
@@ -146,7 +146,7 @@ func TestSingleActiveAttemptRejectsConcurrentHedge(t *testing.T) {
 func TestUnknownAttemptFinishImmediatelyBlocksResume(t *testing.T) {
 	manager := NewManager()
 	task := manager.Create("unknown outcome", []scheduler.Assignment{{
-		Subtask: scheduler.Subtask{ID: "work"}, NodeID: "node-a", Model: "model-a",
+		Subtask: scheduler.Subtask{ID: "work", Description: "Do the work"}, NodeID: "node-a", Model: "model-a",
 	}})
 	if err := manager.StartSubtaskChecked(task.ID, "work"); err != nil {
 		t.Fatal(err)
@@ -200,7 +200,7 @@ func TestUncommittedSuccessfulDispatchBecomesUnknown(t *testing.T) {
 	defer closeutil.Discard(manager)
 
 	assignment := scheduler.Assignment{
-		Subtask: scheduler.Subtask{ID: "work"}, NodeID: "node-a", Model: "model-a",
+		Subtask: scheduler.Subtask{ID: "work", Description: "Do the work"}, NodeID: "node-a", Model: "model-a",
 	}
 	task, err := manager.CreateChecked("uncommitted result", []scheduler.Assignment{assignment})
 	if err != nil {
@@ -249,7 +249,7 @@ func TestRestartClosesRunningAttemptAsOutcomeUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	task, err := manager.CreateChecked("interrupted dispatch", []scheduler.Assignment{{
-		Subtask: scheduler.Subtask{ID: "work", TaskType: "general"},
+		Subtask: scheduler.Subtask{ID: "work", Description: "Work", TaskType: "general"},
 		NodeID:  "node-a", Model: "model-a",
 	}})
 	if err != nil {
@@ -306,7 +306,7 @@ func TestBeginDispatchAttemptPersistenceFailureLeavesNoAttempt(t *testing.T) {
 	}
 	defer closeutil.Discard(manager)
 	assignment := scheduler.Assignment{
-		Subtask: scheduler.Subtask{ID: "work"}, NodeID: "node-a", Model: "model-a",
+		Subtask: scheduler.Subtask{ID: "work", Description: "Do the work"}, NodeID: "node-a", Model: "model-a",
 	}
 	task, err := manager.CreateChecked("attempt not recorded", []scheduler.Assignment{assignment})
 	if err != nil {

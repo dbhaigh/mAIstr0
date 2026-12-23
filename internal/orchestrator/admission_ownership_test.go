@@ -154,7 +154,7 @@ func TestDispatchResultAfterReinstatementRequiresReconciliation(t *testing.T) {
 		Models: []engine.Model{{Name: "general", LocalOnly: true}},
 	})
 	assignment := scheduler.Assignment{
-		Subtask: scheduler.Subtask{ID: "work", TaskType: "general"},
+		Subtask: scheduler.Subtask{ID: "work", Description: "Do the work", TaskType: "general"},
 		NodeID:  "worker", Address: worker.URL, Model: "general",
 	}
 	task, err := srv.tasks.CreateChecked("work", []scheduler.Assignment{assignment})

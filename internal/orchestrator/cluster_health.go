@@ -107,6 +107,10 @@ func (s *Server) clusterHealthFor(nodes []cluster.NodeStatus, dispatch *dispatch
 	now := time.Now()
 	var gate nodeCapacitySnapshotter
 	if s.dispatcher != nil {
+		// The capacity gate may not implement the snapshotter interface
+		// (e.g. a test double); a missing snapshotter means per-node
+		// capacity is reported from the node registry alone, which is
+		// the documented fallback.
 		gate, _ = s.dispatcher.capacityGate.(nodeCapacitySnapshotter)
 	}
 	for _, node := range nodes {

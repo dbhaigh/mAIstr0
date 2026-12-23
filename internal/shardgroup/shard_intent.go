@@ -424,6 +424,10 @@ func (r *ShardReconciler) redeploy(ctx context.Context, key string) error {
 		// the model; another idle node may hold the same weights.
 		group, err = r.provisioner.ProvisionLocalModel(ctx, intent.Model)
 		if err == nil && group.ID == "" {
+			// ProvisionLocalModel succeeded but returned no group ID; fall back
+			// to whatever group is registered for this model. A missing group
+			// here means provisioning was a no-op and the deployment will fail
+			// readiness below, so the error is safe to ignore.
 			group, _ = r.groups.GroupForModel(intent.Model)
 		}
 	} else {

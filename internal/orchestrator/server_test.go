@@ -746,7 +746,7 @@ func TestSchedulerNodesIncludeQueuedWorkflowAssignments(t *testing.T) {
 		Models: []engine.Model{{Name: "model", Tags: []string{"general"}}},
 	})
 	_, err := srv.tasks.CreateChecked("queued work", []scheduler.Assignment{{
-		Subtask: scheduler.Subtask{ID: "waiting", TaskType: "general"},
+		Subtask: scheduler.Subtask{ID: "waiting", Description: "Wait for a free node", TaskType: "general"},
 		NodeID:  "queue-worker",
 		Model:   "model",
 	}})

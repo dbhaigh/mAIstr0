@@ -70,6 +70,9 @@ func (b *Backend) connectSocket(
 		}
 		if response != nil {
 			if response.Body != nil {
+				// Best-effort: drain and close the response body so the
+				// connection can be reused. A close failure is not
+				// actionable — the request already failed.
 				_ = response.Body.Close()
 			}
 			if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
@@ -775,6 +778,9 @@ func (b *Backend) interruptAndConfirm(state *sessionState) (terminalResult, erro
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), b.cancelWait)
 	defer cancel()
+	// Best-effort interrupt: the conversation may already be gone or the
+	// server unreachable. The polling loop below handles the outcome
+	// regardless of whether the interrupt request succeeded.
 	_ = b.request(
 		ctx, http.MethodPost,
 		"/api/conversations/"+mapping.ConversationID+"/interrupt",

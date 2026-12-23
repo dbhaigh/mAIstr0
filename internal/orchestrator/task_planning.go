@@ -246,9 +246,13 @@ func (p *taskPlanner) createTask(ctx context.Context, req createTaskRequest) (*t
 		}
 		if graph != nil {
 			reviewerNode := subtasks[len(subtasks)-1]
-			_ = graph.AddNode(reviewerNode)
+			if err := graph.AddNode(reviewerNode); err != nil {
+				return nil, apperr.InternalError(fmt.Errorf("task planning: add reviewer node: %w", err))
+			}
 			for _, dep := range reviewerNode.DependsOn {
-				_ = graph.AddEdge(dep, reviewerNode.ID)
+				if err := graph.AddEdge(dep, reviewerNode.ID); err != nil {
+					return nil, apperr.InternalError(fmt.Errorf("task planning: add reviewer edge: %w", err))
+				}
 			}
 		}
 	}
@@ -340,6 +344,9 @@ func (p *taskPlanner) executeWorkflow(ctx context.Context, description string, s
 	})
 	if err != nil {
 		if task != nil {
+			// Best-effort cancel: the task was persisted but dispatch
+			// failed, so cancel it to avoid a zombie. A cancel failure
+			// here is not actionable — the original error is returned.
 			_ = p.tasks.Cancel(task.ID)
 		}
 		return "", err
@@ -347,6 +354,9 @@ func (p *taskPlanner) executeWorkflow(ctx context.Context, description string, s
 	result, err := p.tasks.Wait(ctx, task.ID)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			// Best-effort cancel on context cancellation: the workflow
+			// was abandoned, so cancel the task. A cancel failure here
+			// is not actionable — the context error is returned.
 			_ = p.tasks.Cancel(task.ID)
 			return "", apperr.ConflictError(fmt.Errorf("workflow %s: %w", task.ID, err))
 		}

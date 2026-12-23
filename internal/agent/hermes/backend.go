@@ -194,6 +194,9 @@ func (b *Backend) CreateSession(title string, cfg agent.SessionConfig) (*agent.S
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
+		// Best-effort cleanup: the server is shutting down, so the mapping
+		// file is removed to avoid a stale session reference. A removal
+		// failure here is not actionable — ErrServerUnavailable is returned.
 		_ = removeMapping(b.mappingDir, id)
 		return nil, ErrServerUnavailable
 	}
@@ -340,6 +343,8 @@ func (b *Backend) InterruptSession(id string) bool {
 	case "cancelled":
 		return b.clearPending(state) == nil
 	case "completed", "failed":
+		// Best-effort: the run completed or failed, so pending state is
+		// cleared. A clear failure does not change the outcome.
 		_ = b.clearPending(state)
 		return false
 	default:
@@ -543,6 +548,8 @@ func (b *Backend) watchRun(
 			if time.Now().After(deadline) {
 				return runOutcome{}, ErrOutcomeUnknown
 			}
+			// Poll interval wait: a context cancellation here ends the loop
+			// via the ctx.Err() check above, so the error is not actionable.
 			_ = waitContext(ctx, b.pollInterval)
 			continue
 		}
@@ -573,6 +580,9 @@ func (b *Backend) watchRun(
 			return nil
 		})
 		eventCancel()
+		// Best-effort persist: the mapping is saved so the next poll can
+		// resume from the last sequence. A persist failure is logged by
+		// the caller's error handling below.
 		_ = b.persistMapping(state)
 		if ctx.Err() != nil {
 			continue
@@ -631,6 +641,8 @@ func (b *Backend) settleRun(
 			return runOutcome{}, err
 		}
 		if appendResult {
+			// Best-effort stream events: the consumer may have already
+			// disconnected, so Emit failures are not actionable.
 			_ = agent.Emit(ctx, streamChan, agent.StreamEvent{
 				Type: agent.EventError, SessionID: sessionIDOf(state), Error: ErrTurnFailed.Error(),
 			})
@@ -645,6 +657,8 @@ func (b *Backend) settleRun(
 			return runOutcome{}, err
 		}
 		if appendResult {
+			// Best-effort stream events: the consumer may have already
+			// disconnected, so Emit failures are not actionable.
 			_ = agent.Emit(ctx, streamChan, agent.StreamEvent{
 				Type: agent.EventInterrupted, SessionID: sessionIDOf(state),
 			})

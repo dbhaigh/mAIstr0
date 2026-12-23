@@ -180,7 +180,7 @@ func syncPageHistory(t *testing.T) *Manager {
 		}
 		if sequence%3 == 0 {
 			task.Subtasks = []SubtaskResult{{
-				Assignment: scheduler.Assignment{Subtask: scheduler.Subtask{ID: "sub-" + id}},
+				Assignment: scheduler.Assignment{Subtask: scheduler.Subtask{ID: "sub-" + id, Description: "sub-" + id}},
 				Status:     StatusCompleted,
 				Attempts:   []DispatchAttempt{{ID: "attempt-" + id, Number: 1, Status: DispatchAttemptSucceeded}},
 			}}

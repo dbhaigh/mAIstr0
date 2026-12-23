@@ -415,30 +415,41 @@ func (g *TaskGraph) UnmarshalJSON(data []byte) error {
 
 	*g = *NewTaskGraph()
 
-	// If nodes is a map or slice
+	// A payload whose nodes fail to decode is a corrupt graph, not an empty
+	// one: report the error instead of silently dropping the nodes. An
+	// entirely empty payload (null, {}) keeps decoding to an empty graph,
+	// which later validation rejects where it matters.
 	if raw.Nodes != nil {
 		switch nodesVal := raw.Nodes.(type) {
 		case map[string]any:
 			nodeBytes, err := json.Marshal(nodesVal)
-			if err == nil {
-				var nodeMap map[string]Subtask
-				if err := json.Unmarshal(nodeBytes, &nodeMap); err == nil {
-					for k, v := range nodeMap {
-						if v.ID == "" {
-							v.ID = k
-						}
-						_ = g.AddNode(v)
-					}
+			if err != nil {
+				return fmt.Errorf("scheduler: re-encode task graph nodes: %w", err)
+			}
+			var nodeMap map[string]Subtask
+			if err := json.Unmarshal(nodeBytes, &nodeMap); err != nil {
+				return fmt.Errorf("scheduler: decode task graph nodes: %w", err)
+			}
+			for k, v := range nodeMap {
+				if v.ID == "" {
+					v.ID = k
+				}
+				if err := g.AddNode(v); err != nil {
+					return err
 				}
 			}
 		case []any:
 			nodeBytes, err := json.Marshal(nodesVal)
-			if err == nil {
-				var nodeSlice []Subtask
-				if err := json.Unmarshal(nodeBytes, &nodeSlice); err == nil {
-					for _, v := range nodeSlice {
-						_ = g.AddNode(v)
-					}
+			if err != nil {
+				return fmt.Errorf("scheduler: re-encode task graph nodes: %w", err)
+			}
+			var nodeSlice []Subtask
+			if err := json.Unmarshal(nodeBytes, &nodeSlice); err != nil {
+				return fmt.Errorf("scheduler: decode task graph nodes: %w", err)
+			}
+			for _, v := range nodeSlice {
+				if err := g.AddNode(v); err != nil {
+					return err
 				}
 			}
 		}
@@ -447,24 +458,33 @@ func (g *TaskGraph) UnmarshalJSON(data []byte) error {
 	// If subtasks was supplied instead of nodes
 	if len(raw.Subtasks) > 0 && len(g.Nodes) == 0 {
 		for _, st := range raw.Subtasks {
-			_ = g.AddNode(st)
+			if err := g.AddNode(st); err != nil {
+				return err
+			}
 			for _, dep := range st.DependsOn {
-				_ = g.AddEdge(dep, st.ID)
+				if err := g.AddEdge(dep, st.ID); err != nil {
+					return err
+				}
 			}
 		}
 	}
 
 	for _, e := range raw.Edges {
-		_ = g.AddEdge(e.From, e.To)
+		if err := g.AddEdge(e.From, e.To); err != nil {
+			return err
+		}
 	}
 
 	for _, chain := range raw.Chains {
-		_, _ = g.AddChain(chain.Subtasks...)
+		if _, err := g.AddChain(chain.Subtasks...); err != nil {
+			return err
+		}
 	}
 
 	for _, group := range raw.ParallelGroups {
-		_, _ = g.AddParallelGroup(group.Subtasks...)
+		if _, err := g.AddParallelGroup(group.Subtasks...); err != nil {
+			return err
+		}
 	}
-
 	return nil
 }

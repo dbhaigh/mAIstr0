@@ -290,6 +290,8 @@ func (s *boltStore) Insights() Insights {
 	ins := Insights{TaskTypes: map[string]int{}, DatabasePath: s.path}
 
 	var totalDuration int64
+	// Read-only aggregation: a View failure (e.g. database closed) yields
+	// zero-valued insights, which is acceptable for a diagnostics endpoint.
 	_ = s.db.View(func(tx *bolt.Tx) error {
 		_ = tx.Bucket(bucketExperiences).ForEach(func(k, v []byte) error {
 			var e Experience

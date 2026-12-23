@@ -23,7 +23,7 @@ func TestStaleReplicaCannotUndoExecutionEvidenceAcrossRestart(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assignment := scheduler.Assignment{Subtask: scheduler.Subtask{ID: "step"}, NodeID: "worker"}
+			assignment := scheduler.Assignment{Subtask: scheduler.Subtask{ID: "step", Description: "Do the step"}, NodeID: "worker"}
 			for _, id := range []string{"done", "unknown"} {
 				current := &Task{ID: id, Origin: "task:left", Sequence: 1, Status: StatusCompleted, Result: "saved"}
 				if id == "unknown" {
@@ -174,7 +174,7 @@ func TestMergeReplicaTaskSlices(t *testing.T) {
 
 func TestPartitionLocalDispatchAdmissionAndOrphanRecovery(t *testing.T) {
 	assignment := scheduler.Assignment{
-		Subtask: scheduler.Subtask{ID: "work"},
+		Subtask: scheduler.Subtask{ID: "work", Description: "Do the work"},
 		NodeID:  "node-a", Model: "model-a",
 	}
 	left, right := NewManager(), NewManager()
@@ -216,7 +216,7 @@ func TestPartitionLocalDispatchAdmissionAndOrphanRecovery(t *testing.T) {
 func TestSeparateTaskSubmissionsAreNotDeduplicated(t *testing.T) {
 	manager := NewManager()
 	assignment := scheduler.Assignment{
-		Subtask: scheduler.Subtask{ID: "work"},
+		Subtask: scheduler.Subtask{ID: "work", Description: "Do the work"},
 		NodeID:  "node-a", Model: "model-a",
 	}
 	first, err := manager.CreateChecked("same submitted work", []scheduler.Assignment{assignment})
@@ -441,7 +441,7 @@ func TestReplaceSkipsOnlyTasksThatEncodeIdentically(t *testing.T) {
 				ID: id, Origin: "task:leader", Sequence: uint64(i + 1), Status: StatusRunning,
 				Description: "<b>escaped & \u2028</b>", CreatedAt: at, UpdatedAt: at,
 				Subtasks: []SubtaskResult{{
-					Assignment: scheduler.Assignment{Subtask: scheduler.Subtask{ID: "s1"}, NodeID: "worker"},
+					Assignment: scheduler.Assignment{Subtask: scheduler.Subtask{ID: "s1", Description: "Do the work"}, NodeID: "worker"},
 					Status:     StatusRunning,
 					Attempts:   []DispatchAttempt{{ID: id + "-1", RequestID: DispatchRequestID(id, "s1"), Number: 1, StartedAt: at}},
 				}},

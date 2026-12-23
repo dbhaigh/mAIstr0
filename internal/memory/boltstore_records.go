@@ -94,6 +94,8 @@ func (s *boltStore) GetFact(scope, key string) (Fact, error) {
 // Facts lists stored knowledge, optionally filtered to one scope.
 func (s *boltStore) Facts(scope string) []Fact {
 	var out []Fact
+	// Read-only query: a View failure yields an empty result, which is
+	// acceptable for a list endpoint.
 	_ = s.db.View(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket(bucketFacts)
 		appendFact := func(v []byte) error {
@@ -356,6 +358,8 @@ func (s *boltStore) Dialogues(limit int) []DialogueRecord {
 		limit = 50
 	}
 	var out []DialogueRecord
+	// Read-only query: a View failure yields an empty result, which is
+	// acceptable for a list endpoint.
 	_ = s.db.View(func(tx *bolt.Tx) error {
 		bucket := tx.Bucket(bucketDialogues)
 		index := make([]dialoguePageIndex, 0)

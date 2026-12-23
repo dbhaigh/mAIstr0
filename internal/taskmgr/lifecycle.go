@@ -58,7 +58,14 @@ func (m *Manager) CreateWithGraphAndOptionsChecked(description string, graph *sc
 	}
 
 	if graph == nil && len(subtasksForGraph) > 0 {
-		graph, _ = scheduler.TaskGraphFromSubtasks(subtasksForGraph)
+		// The assignments were validated before creation, so the derived
+		// graph build cannot fail here; a failure would be a programming
+		// error, so it is reported rather than persisted as a graphless task.
+		derived, err := scheduler.TaskGraphFromSubtasks(subtasksForGraph)
+		if err != nil {
+			return nil, fmt.Errorf("taskmgr: derive task graph: %w", err)
+		}
+		graph = derived
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

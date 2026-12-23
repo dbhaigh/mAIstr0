@@ -182,6 +182,9 @@ func New(config Config) (*Backend, error) {
 	}
 	if err != nil {
 		if owned != nil {
+			// Best-effort cleanup: the managed server failed to start or
+			// verify, so close the owned process. A close failure is not
+			// actionable — the original error is returned.
 			_ = owned.Close()
 		}
 		return nil, err
@@ -352,12 +355,16 @@ func (b *Backend) CreateSession(title string, cfg agent.SessionConfig) (*agent.S
 	}
 	if !validNativeSessionID(response.Data.ID) || !sameDirectory(response.Data.Location.Directory, b.workspace) {
 		if validNativeSessionID(response.Data.ID) {
+			// Best-effort cleanup: the session was created but is
+			// unusable, so delete it. A delete failure is not actionable.
 			_ = b.request(ctx, http.MethodDelete, "/api/session/"+response.Data.ID, nil, nil, nil)
 		}
 		return nil, ErrProtocol
 	}
 	id, err := newSessionID()
 	if err != nil {
+		// Best-effort cleanup: the native session exists but no local ID
+		// could be generated, so delete the remote session.
 		_ = b.request(ctx, http.MethodDelete, "/api/session/"+response.Data.ID, nil, nil, nil)
 		return nil, ErrSessionMapping
 	}
@@ -368,6 +375,8 @@ func (b *Backend) CreateSession(title string, cfg agent.SessionConfig) (*agent.S
 	}
 	mapping := sessionMapping{Version: mappingVersion, SessionID: id, NativeID: response.Data.ID}
 	if err := saveMapping(b.mappingDir, mapping); err != nil {
+		// Best-effort cleanup: the mapping file could not be saved, so
+		// delete the remote session to avoid an orphan.
 		_ = b.request(ctx, http.MethodDelete, "/api/session/"+response.Data.ID, nil, nil, nil)
 		return nil, err
 	}
@@ -375,6 +384,8 @@ func (b *Backend) CreateSession(title string, cfg agent.SessionConfig) (*agent.S
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
+		// Best-effort cleanup on shutdown: delete the remote session and
+		// remove the local mapping. Failures are not actionable.
 		_ = b.request(ctx, http.MethodDelete, "/api/session/"+response.Data.ID, nil, nil, nil)
 		_ = removeMapping(b.mappingDir, id)
 		return nil, execution.ErrClosed

@@ -432,7 +432,13 @@ func mergeDialogueTx(tx *bolt.Tx, incoming DialogueRecord, sourceOrigin, owner s
 	raw := b.Get([]byte(incoming.ID))
 	changed := raw == nil
 	if raw != nil {
-		_ = json.Unmarshal(raw, &current)
+		if err := json.Unmarshal(raw, &current); err != nil {
+			// A stored record that no longer decodes is corrupt; the
+			// incoming record replaces it rather than silently merging
+			// into a zero-valued struct that would lose its turns.
+			current = DialogueRecord{}
+			changed = true
+		}
 	}
 	if current.ID == "" {
 		current = incoming

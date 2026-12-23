@@ -223,6 +223,8 @@ func (b *Backend) CreateSession(title string, cfg agent.SessionConfig) (*agent.S
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
+		// Best-effort cleanup on shutdown: remove the local mapping file.
+		// A removal failure is not actionable — ErrServerUnavailable is returned.
 		_ = removeMapping(b.mappingDir, id)
 		return nil, b.cleanupConversation(ctx, info.ID, ErrServerUnavailable)
 	}

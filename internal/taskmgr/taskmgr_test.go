@@ -59,7 +59,7 @@ func TestTaskSnapshotsAndAggregateResult(t *testing.T) {
 func TestCancelAndSnapshotCheckedReturnsAtomicTaskSnapshot(t *testing.T) {
 	manager := NewManager()
 	task := manager.Create("cancel a running attempt", []scheduler.Assignment{{
-		Subtask: scheduler.Subtask{ID: "work"},
+		Subtask: scheduler.Subtask{ID: "work", Description: "Do the work"},
 		NodeID:  "node-a", Model: "model-a",
 	}})
 	if err := manager.StartSubtaskChecked(task.ID, "work"); err != nil {
@@ -103,7 +103,7 @@ func TestCancelAndSnapshotCheckedReturnsAtomicTaskSnapshot(t *testing.T) {
 func TestDuplicateDispatchAttemptAdmissionIsSingleFlight(t *testing.T) {
 	manager := NewManager()
 	task := manager.Create("single-flight", []scheduler.Assignment{{
-		Subtask: scheduler.Subtask{ID: "work"}, NodeID: "node-a", Model: "model-a",
+		Subtask: scheduler.Subtask{ID: "work", Description: "Do the work"}, NodeID: "node-a", Model: "model-a",
 	}})
 	if err := manager.StartSubtaskChecked(task.ID, "work"); err != nil {
 		t.Fatal(err)
@@ -128,8 +128,8 @@ func TestDuplicateDispatchAttemptAdmissionIsSingleFlight(t *testing.T) {
 
 func TestRecentReturnsNewestBoundedSnapshot(t *testing.T) {
 	manager := NewManager()
-	first := manager.Create("first", []scheduler.Assignment{{Subtask: scheduler.Subtask{ID: "a"}}})
-	second := manager.Create("second", []scheduler.Assignment{{Subtask: scheduler.Subtask{ID: "b"}}})
+	first := manager.Create("first", []scheduler.Assignment{{Subtask: scheduler.Subtask{ID: "a", Description: "Do the work"}}})
+	second := manager.Create("second", []scheduler.Assignment{{Subtask: scheduler.Subtask{ID: "b", Description: "Do the work"}}})
 
 	recent := manager.Recent(1)
 	if len(recent) != 1 || recent[0].ID != second.ID {
@@ -200,7 +200,7 @@ func TestTaskHistorySyncMergesMissingAndReplacesReplicaState(t *testing.T) {
 func TestReplicaSyncRecoversProgressWithoutImportingRestartArtifacts(t *testing.T) {
 	leader := NewManager()
 	created := leader.Create("Recover peer progress", []scheduler.Assignment{{
-		Subtask: scheduler.Subtask{ID: "work"},
+		Subtask: scheduler.Subtask{ID: "work", Description: "Do the work"},
 	}})
 	running, _ := leader.Get(created.ID)
 
@@ -255,7 +255,7 @@ func TestEmptyTaskIsFailedAndCancellationStopsWork(t *testing.T) {
 	}
 
 	task := manager.Create("long task", []scheduler.Assignment{{
-		Subtask: scheduler.Subtask{ID: "a"},
+		Subtask: scheduler.Subtask{ID: "a", Description: "Do the work"},
 	}})
 	ctx, ok := manager.Context(task.ID)
 	if !ok {
@@ -302,8 +302,8 @@ func TestDependenciesGateWorkAndPassPrerequisiteOutput(t *testing.T) {
 func TestWaitForDependenciesReturnsOnContextCancellation(t *testing.T) {
 	manager := NewManager()
 	task := manager.Create("Wait for prerequisite", []scheduler.Assignment{
-		{Subtask: scheduler.Subtask{ID: "root"}},
-		{Subtask: scheduler.Subtask{ID: "dependent", DependsOn: []string{"root"}}},
+		{Subtask: scheduler.Subtask{ID: "root", Description: "Do the work"}},
+		{Subtask: scheduler.Subtask{ID: "dependent", Description: "Follow-up work", DependsOn: []string{"root"}}},
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan bool, 1)
@@ -332,7 +332,7 @@ func TestTaskReadsProceedWhilePersistenceIsBlocked(t *testing.T) {
 		}
 	})
 	task, err := manager.CreateChecked("Persist outside manager lock", []scheduler.Assignment{
-		{Subtask: scheduler.Subtask{ID: "work"}},
+		{Subtask: scheduler.Subtask{ID: "work", Description: "Do the work"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -394,7 +394,7 @@ func TestSameTaskPersistenceRemainsOrdered(t *testing.T) {
 		}
 	})
 	task, err := manager.CreateChecked("Serialize task writes", []scheduler.Assignment{
-		{Subtask: scheduler.Subtask{ID: "work"}},
+		{Subtask: scheduler.Subtask{ID: "work", Description: "Do the work"}},
 	})
 	if err != nil {
 		t.Fatal(err)

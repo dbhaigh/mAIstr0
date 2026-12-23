@@ -298,6 +298,11 @@ func (h *Harness) SendNodeDialogueMessage(ctx context.Context, node cluster.Node
 
 func generateID(prefix string) string {
 	b := make([]byte, 6)
-	_, _ = rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		// crypto/rand.Read never fails on supported platforms; on the
+		// off chance it does, fall back to a time-based ID rather than
+		// panicking inside a routing decision.
+		return prefix + fmt.Sprintf("%012x", time.Now().UnixNano())
+	}
 	return prefix + hex.EncodeToString(b)
 }

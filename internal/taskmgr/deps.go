@@ -121,6 +121,9 @@ func (m *Manager) InputForSubtask(taskID, subtaskID string) (string, bool) {
 	}
 	profile, ok := scheduler.AgentProfileFor(subtask.Role)
 	if !ok {
+		// "general" is always a registered profile; a failure here would
+		// be a programming error in the profile registry, not a runtime
+		// condition, so the zero profile is acceptable for prompt building.
 		profile, _ = scheduler.AgentProfileFor("general")
 	}
 	fmt.Fprintf(&input, "You are the %s agent.\n%s\n\n", profile.Role, profile.Instructions)

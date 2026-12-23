@@ -21,7 +21,7 @@ func TestDelayedBodylessMutationsAfterReinstatement(t *testing.T) {
 	if _, err := s.mem.PutFact(memory.Fact{Key: "saved", Scope: "cluster"}); err != nil {
 		t.Fatal(err)
 	}
-	assignments := []scheduler.Assignment{{Subtask: scheduler.Subtask{ID: "step"}}}
+	assignments := []scheduler.Assignment{{Subtask: scheduler.Subtask{ID: "step", Description: "Do the step"}}}
 	pending, err := s.tasks.CreateChecked("pending", assignments)
 	if err != nil {
 		t.Fatal(err)
