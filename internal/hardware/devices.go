@@ -345,6 +345,9 @@ func detectAppleDevices(probe deviceProbe, goarch string) []Device {
 
 func detectLinuxNPUDevices(probe deviceProbe) []Device {
 	var devices []Device
+	// filepath.Glob only fails on a malformed pattern; these are static
+	// literals, so the error is structurally unreachable and an empty
+	// result simply means no accelerator sysfs nodes exist.
 	paths, _ := probe.Glob("/sys/class/accel/accel*")
 	for _, path := range paths {
 		index, ok := numericSuffix(filepath.Base(path), "accel")
@@ -375,6 +378,8 @@ func detectLinuxNPUDevices(probe deviceProbe) []Device {
 		})
 	}
 
+	// Static literal patterns cannot be malformed, so the Glob error is
+	// structurally unreachable; an empty result means no device nodes.
 	for _, pattern := range []string{"/dev/accel*", "/dev/accel/accel*", "/dev/ivpu*"} {
 		paths, _ = probe.Glob(pattern)
 		for _, path := range paths {
@@ -596,6 +601,8 @@ func parseSYCLDevices(output []byte) []Device {
 }
 
 func detectNUMANodes(probe deviceProbe) []int {
+	// Static literal pattern: Glob cannot fail, and an empty result means
+	// the kernel exposes no NUMA nodes.
 	paths, _ := probe.Glob("/sys/devices/system/node/node*")
 	nodes := make([]int, 0, len(paths))
 	for _, path := range paths {
@@ -609,6 +616,8 @@ func detectNUMANodes(probe deviceProbe) []int {
 }
 
 func detectNetworkLinks(probe deviceProbe) []NetworkLink {
+	// Static literal pattern: Glob cannot fail, and an empty result means
+	// no network interfaces are exposed.
 	paths, _ := probe.Glob("/sys/class/net/*")
 	links := make([]NetworkLink, 0, len(paths))
 	for _, path := range paths {
@@ -617,6 +626,9 @@ func detectNetworkLinks(probe deviceProbe) []NetworkLink {
 			continue
 		}
 		speed, _ := strconv.ParseUint(strings.TrimSpace(readProbeFile(probe, filepath.Join(path, "speed"))), 10, 64)
+		// Derived from a globbed interface name, so still a well-formed
+		// pattern; a Glob failure means no RDMA devices, which is the
+		// same as an empty result.
 		rdmaPaths, _ := probe.Glob(filepath.Join(path, "device", "infiniband", "*"))
 		links = append(links, NetworkLink{
 			Name: name, SpeedMbps: speed,

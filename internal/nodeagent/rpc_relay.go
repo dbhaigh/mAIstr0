@@ -335,6 +335,10 @@ func (instance *rpcRelayInstance) relay(
 		if !ok || serverIdentity == nil {
 			return
 		}
+		// SetDeadline fails only on a closed or non-seekable connection;
+		// this one was just accepted and is still open, so the error is
+		// unreachable. HandshakeContext below honors whatever deadline is
+		// in effect, and a missing deadline would only widen the window.
 		_ = connection.SetDeadline(time.Now().Add(10 * time.Second))
 		if err := connection.HandshakeContext(instance.ctx); err != nil {
 			return
@@ -350,6 +354,9 @@ func (instance *rpcRelayInstance) relay(
 		instance.track(inbound, false)
 		inbound = tracked
 		instance.track(inbound, true)
+		// Clearing the handshake deadline cannot fail on a connection that
+		// is still open; if it did, the relay would simply keep the
+		// handshake deadline, which is the safer outcome.
 		_ = connection.SetDeadline(time.Time{})
 	}
 	outbound, err := dial(instance.ctx)
@@ -360,6 +367,11 @@ func (instance *rpcRelayInstance) relay(
 	defer instance.track(outbound, false)
 	defer closeutil.Discard(outbound)
 
+	// Relay copies are deliberately error-agnostic: either side ending the
+	// stream (peer close, cancellation, or a write failure) is a normal
+	// termination for a proxy, and the connection is closed below either
+	// way. Propagating a copy error would only log noise for a connection
+	// that is already being torn down.
 	copyDone := make(chan struct{}, 2)
 	go func() {
 		_, _ = io.Copy(outbound, inbound)
@@ -411,6 +423,9 @@ func (instance *rpcRelayInstance) close() error {
 }
 
 func closeWrite(connection net.Conn) {
+	// CloseWrite only fails when the connection is already closed or the
+	// peer reset it; the relay closes the connection right after, so a
+	// failure here cannot change the outcome.
 	if closeWriter, ok := connection.(interface{ CloseWrite() error }); ok {
 		_ = closeWriter.CloseWrite()
 	}

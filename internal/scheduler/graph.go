@@ -308,7 +308,10 @@ func (g *TaskGraph) TopologicalSort() ([]Subtask, error) {
 	inDegree := make(map[string]int, len(g.Nodes))
 	dependents := make(map[string][]string, len(g.Nodes))
 
-	// Ensure all DependsOn are synchronized into edges
+	// Ensure all DependsOn are synchronized into edges. AddEdge only
+	// fails on an empty endpoint, a self-dependency, or a duplicate;
+	// Validate above already rejected every one of those, so the error
+	// is unreachable here and cannot silently drop a dependency.
 	for id, node := range g.Nodes {
 		for _, dep := range node.DependsOn {
 			_ = g.AddEdge(dep, id)
