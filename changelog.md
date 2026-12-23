@@ -12,7 +12,7 @@
   now propagated (unparseable DeepSeek tool arguments, malformed task
   graphs, task-graph re-encode failures) and best-effort ignores carry an
   explicit rationale. The audit is closed in the
-  [technical debt register](./docs/technical-debt-register.md#td-9--ignored-error-sweep-closed-p28).
+  [technical debt register](./docs/technical-debt-register.md#td-9-ignored-error-sweep-closed-p28).
 - Fixed the dispatch benchmark fixture so the simulated node advertises a
   local-only model, removing a deterministic benchmark failure.
 - Stop reporting shared host RAM as free GPU memory. A Vulkan integrated GPU

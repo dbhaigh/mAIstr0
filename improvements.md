@@ -3,7 +3,7 @@
 The [2026-12-21 review prompt series](./docs/review-prompts-2026-12-21.md)
 (P26–P32) has P26–P28 done: the dispatch benchmark fixture fix, Phase 9
 qualification wiring and tests, and the ignored-error audit (closed in the
-[technical debt register](./docs/technical-debt-register.md#td-9--ignored-error-sweep-closed-p28)).
+[technical debt register](./docs/technical-debt-register.md#td-9-ignored-error-sweep-closed-p28)).
 The outstanding queue is the backend-registration cleanup (P29), router
 streaming profiling (P30), the orchestrator struct refactor (P31), and
 branch housekeeping (P32).
