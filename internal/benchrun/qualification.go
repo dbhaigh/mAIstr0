@@ -42,19 +42,19 @@ type QualificationConfig struct {
 
 // HardwareProfile records the host hardware configuration.
 type HardwareProfile struct {
-	OS          string   `json:"os"`
-	Arch        string   `json:"arch"`
-	CPUCores    int      `json:"cpu_cores"`
-	TotalRAMMB  uint64   `json:"total_ram_mb"`
-	HasGPU      bool     `json:"has_gpu"`
-	GPUVendor   string   `json:"gpu_vendor,omitempty"`
-	GPUModel    string   `json:"gpu_model,omitempty"`
-	GPUVRAMMB   uint64   `json:"gpu_vram_mb,omitempty"`
-	HasNPU      bool     `json:"has_npu"`
-	NPUVendor   string   `json:"npu_vendor,omitempty"`
-	NPUModel    string   `json:"npu_model,omitempty"`
-	Devices     []string `json:"devices"`
-	NUMANodes   []int    `json:"numa_nodes,omitempty"`
+	OS         string   `json:"os"`
+	Arch       string   `json:"arch"`
+	CPUCores   int      `json:"cpu_cores"`
+	TotalRAMMB uint64   `json:"total_ram_mb"`
+	HasGPU     bool     `json:"has_gpu"`
+	GPUVendor  string   `json:"gpu_vendor,omitempty"`
+	GPUModel   string   `json:"gpu_model,omitempty"`
+	GPUVRAMMB  uint64   `json:"gpu_vram_mb,omitempty"`
+	HasNPU     bool     `json:"has_npu"`
+	NPUVendor  string   `json:"npu_vendor,omitempty"`
+	NPUModel   string   `json:"npu_model,omitempty"`
+	Devices    []string `json:"devices"`
+	NUMANodes  []int    `json:"numa_nodes,omitempty"`
 }
 
 // EngineProfile records the inference engine configuration.
@@ -81,57 +81,57 @@ type ModelProfile struct {
 type TopologyProfile struct {
 	Name             string   `json:"name"`
 	NodeCount        int      `json:"node_count"`
-	NodeIDs           []string `json:"node_ids"`
+	NodeIDs          []string `json:"node_ids"`
 	NetworkInterface string   `json:"network_interface"`
-	NetworkSpeedGbps  float64  `json:"network_speed_gbps"`
-	ShardSplit        []int  `json:"shard_split,omitempty"`
+	NetworkSpeedGbps float64  `json:"network_speed_gbps"`
+	ShardSplit       []int    `json:"shard_split,omitempty"`
 }
 
 // ComparativeResult captures comparison between different execution paths.
 type ComparativeResult struct {
-	Workload          string              `json:"workload"`
-	Direct            *Result             `json:"direct,omitempty"`
-	SingleRouter      *Result             `json:"single_router,omitempty"`
-	MultiRouter       *Result             `json:"multi_router,omitempty"`
-	DirectVsSingle    float64             `json:"direct_vs_single_percent"`
-	DirectVsMulti     float64             `json:"direct_vs_multi_percent"`
-	SingleVsMulti     float64             `json:"single_vs_multi_percent"`
+	Workload       string  `json:"workload"`
+	Direct         *Result `json:"direct,omitempty"`
+	SingleRouter   *Result `json:"single_router,omitempty"`
+	MultiRouter    *Result `json:"multi_router,omitempty"`
+	DirectVsSingle float64 `json:"direct_vs_single_percent"`
+	DirectVsMulti  float64 `json:"direct_vs_multi_percent"`
+	SingleVsMulti  float64 `json:"single_vs_multi_percent"`
 }
 
 // QualificationMatrix defines the hardware qualification matrix.
 type QualificationMatrix struct {
-	SchemaVersion int                `json:"schema_version"`
-	GeneratedUTC  time.Time          `json:"generated_utc"`
+	SchemaVersion int                 `json:"schema_version"`
+	GeneratedUTC  time.Time           `json:"generated_utc"`
 	Combinations  []MatrixCombination `json:"combinations"`
 }
 
 // MatrixCombination represents one tested hardware/engine/model/topology combination.
 type MatrixCombination struct {
-	ID           string            `json:"id"`
-	Hardware     HardwareProfile  `json:"hardware"`
-	Engine       EngineProfile    `json:"engine"`
-	Model        ModelProfile     `json:"model"`
-	Topology     TopologyProfile `json:"topology"`
-	Status       string           `json:"status"`
-	Evidence     string           `json:"evidence"`
-	Limitations  string           `json:"limitations"`
+	ID          string          `json:"id"`
+	Hardware    HardwareProfile `json:"hardware"`
+	Engine      EngineProfile   `json:"engine"`
+	Model       ModelProfile    `json:"model"`
+	Topology    TopologyProfile `json:"topology"`
+	Status      string          `json:"status"`
+	Evidence    string          `json:"evidence"`
+	Limitations string          `json:"limitations"`
 }
 
 // RegressionThreshold defines performance regression thresholds.
 type RegressionThreshold struct {
-	SchemaVersion int                `json:"schema_version"`
-	GeneratedUTC  time.Time          `json:"generated_utc"`
-	Thresholds    []ThresholdEntry  `json:"thresholds"`
+	SchemaVersion int              `json:"schema_version"`
+	GeneratedUTC  time.Time        `json:"generated_utc"`
+	Thresholds    []ThresholdEntry `json:"thresholds"`
 }
 
 // ThresholdEntry defines a single regression threshold.
 type ThresholdEntry struct {
-	Workload      string  `json:"workload"`
-	Metric        string  `json:"metric"`
-	Baseline      float64 `json:"baseline"`
-	Threshold     float64 `json:"threshold_percent"`
-	Current       float64 `json:"current"`
-	Violation     bool    `json:"violation"`
+	Workload  string  `json:"workload"`
+	Metric    string  `json:"metric"`
+	Baseline  float64 `json:"baseline"`
+	Threshold float64 `json:"threshold_percent"`
+	Current   float64 `json:"current"`
+	Violation bool    `json:"violation"`
 }
 
 // HardwareSampler captures periodic hardware utilization during benchmark execution.
@@ -146,12 +146,12 @@ type HardwareSampler struct {
 
 // HardwareSample captures periodic hardware utilization during benchmark execution.
 type HardwareSample struct {
-	TimestampMS        int64   `json:"timestamp_ms"`
-	CPUUtilization     float64 `json:"cpu_utilization_percent"`
-	GPUUtilization     float64 `json:"gpu_utilization_percent,omitempty"`
-	GPUMemoryFreeMB    uint64  `json:"gpu_memory_free_mb,omitempty"`
-	NPUUtilization     float64 `json:"npu_utilization_percent,omitempty"`
-	MemoryUsageMB      uint64  `json:"memory_usage_mb"`
+	TimestampMS           int64   `json:"timestamp_ms"`
+	CPUUtilization        float64 `json:"cpu_utilization_percent"`
+	GPUUtilization        float64 `json:"gpu_utilization_percent,omitempty"`
+	GPUMemoryFreeMB       uint64  `json:"gpu_memory_free_mb,omitempty"`
+	NPUUtilization        float64 `json:"npu_utilization_percent,omitempty"`
+	MemoryUsageMB         uint64  `json:"memory_usage_mb"`
 	NetworkThroughputMbps float64 `json:"network_throughput_mbps,omitempty"`
 }
 
@@ -518,7 +518,7 @@ func BuildQualificationMatrix(report Report) QualificationMatrix {
 			status = "failed"
 		}
 		matrix.Combinations = append(matrix.Combinations, MatrixCombination{
-			ID: fmt.Sprintf("%s/%s", result.Target, result.Workload.Name),
+			ID:     fmt.Sprintf("%s/%s", result.Target, result.Workload.Name),
 			Status: status, Evidence: evidence,
 			Limitations: "synthetic engine facades; not real-inference measurements",
 		})
@@ -576,7 +576,7 @@ func EvaluateRegressionThresholds(baseline Report, current Report, policy Thresh
 			violation := currentValue > baselineValue*limit && currentValue > floor
 			out.Thresholds = append(out.Thresholds, ThresholdEntry{
 				Workload: fmt.Sprintf("%s/%s", result.Target, result.Workload.Name),
-				Metric: metric, Baseline: baselineValue, Threshold: limit,
+				Metric:   metric, Baseline: baselineValue, Threshold: limit,
 				Current: currentValue, Violation: violation,
 			})
 		}

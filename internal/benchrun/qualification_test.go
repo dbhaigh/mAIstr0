@@ -178,8 +178,8 @@ func TestEvaluateRegressionThresholdsViolationAndFloors(t *testing.T) {
 
 func TestEvaluateRegressionThresholdsFloorSuppressesNoise(t *testing.T) {
 	// Values below the documented absolute floors must never violate even when
-// the ratio grows: timing floor is 1000 ns = 0.001 ms, allocation floors are
-// 1 MiB and 100 mallocs.
+	// the ratio grows: timing floor is 1000 ns = 0.001 ms, allocation floors are
+	// 1 MiB and 100 mallocs.
 	baseline := Report{Results: []Result{{
 		Target: "direct", Workload: Workload{Name: "tiny"},
 		Completion:        Distribution{Samples: 2, MeanMS: ptr(0.0001)},

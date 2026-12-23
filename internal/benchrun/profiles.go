@@ -43,23 +43,23 @@ func ModelProfiles() []ModelProfile {
 func EngineProfiles() []EngineProfile {
 	return []EngineProfile{
 		{
-			Name:    "llama.cpp",
-			Version: "b13559",
+			Name:       "llama.cpp",
+			Version:    "b13559",
 			BuildFlags: "-DGGML_VULKAN=ON -DGGML_CUDA=OFF",
 			RuntimeSettings: map[string]string{
 				"n_gpu_layers": "99",
-				"n_ctx":       "4096",
-				"n_batch":     "512",
-				"threads":     "8",
+				"n_ctx":        "4096",
+				"n_batch":      "512",
+				"threads":      "8",
 			},
 		},
 		{
-			Name:    "vllm",
-			Version: "0.6.3",
+			Name:       "vllm",
+			Version:    "0.6.3",
 			BuildFlags: "",
 			RuntimeSettings: map[string]string{
-				"tensor_parallel_size": "1",
-				"max_model_len":        "4096",
+				"tensor_parallel_size":   "1",
+				"max_model_len":          "4096",
 				"gpu_memory_utilization": "0.9",
 			},
 		},
