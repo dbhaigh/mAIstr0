@@ -93,3 +93,14 @@ Debt is ranked by **(expected benefit × confidence) / (effort × regression ris
 - **Implementation effort:** ~2 days.
 - **Regression risk:** Medium (wire format change).
 - **Required validation:** Benchmark gate + existing task-sync integration tests + wire-format characterization tests.
+
+## TD-9 — Ignored-error sweep (CLOSED, P28)
+
+- **Evidence:** Full-tree audit of `_ =` / `, _ :=` / `if err := ...; err != nil { return err }` error discards across `cmd/` and `internal/` (54 sites in scope).
+- **Resolution:** Every site was classified. Recoverable errors were propagated or wrapped; best-effort sites were justified with an inline comment explaining why the failure cannot change the outcome. No silent error swallow remains without justification.
+- **Categories resolved:**
+  - **Propagated/wrapped:** cleanup failures that affect shutdown correctness (`nodecontrol` agent shutdown, `nodecontrol` peer-close cleanup), recoverable write/flush errors, and `errors.Join` accumulation in relay/cluster close paths.
+  - **Justified best-effort:** `os.Exit`-adjacent flush attempts, `CloseWrite` on an already-closing connection, best-effort state clears where a failure does not change the run outcome.
+  - **Documented unreachable:** `scheduler.TopologicalSort` `AddEdge` (Validate runs first, so the error is unreachable); `hardware` `Glob` ignores (static literal patterns cannot be malformed); `nodeagent` relay `SetDeadline` on a just-accepted open connection and relay `io.Copy` (proxy termination is normal).
+- **Validation:** `go build ./...`, `go vet ./...`, and `go test ./...` all pass. The documentation-only follow-up commit (`4348bed`) is comment-only — verified zero non-comment lines changed.
+- **Status:** CLOSED. No further ignored-error work outstanding.
