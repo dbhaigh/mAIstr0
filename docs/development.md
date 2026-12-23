@@ -308,7 +308,7 @@ a menu-bar `.app` ZIP, and a CLI `.tar.gz` with the LaunchAgent installer under
 
 ### Rapid iteration releases
 
-The current rapid iteration is `0.1.1.28`. The base `0.1.1` is a three-part
+The current rapid iteration is `0.1.1.29`. The base `0.1.1` is a three-part
 SemVer release; the optional fourth numeric component is not SemVer. Increment
 it for the next iteration. A patch increments the third component and drops
 the iteration; a minor release increments the second and resets the patch.

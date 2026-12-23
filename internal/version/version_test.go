@@ -3,8 +3,8 @@ package version
 import "testing"
 
 func TestStringPreservesCurrentVersion(t *testing.T) {
-	if got := String(); got != "0.1.1.28" {
-		t.Fatalf("String() = %q, want 0.1.1.28", got)
+	if got := String(); got != "0.1.1.29" {
+		t.Fatalf("String() = %q, want 0.1.1.29", got)
 	}
 }
 
@@ -69,6 +69,8 @@ func TestCompareSemanticAndLegacyVersions(t *testing.T) {
 		{"0.1.1.27", "0.1.1.26", 1},
 		{"0.1.1.27", "0.1.1.28", -1},
 		{"0.1.1.28", "0.1.1.27", 1},
+		{"0.1.1.28", "0.1.1.29", -1},
+		{"0.1.1.29", "0.1.1.28", 1},
 		{"0.1.1.1", "0.1.1.1", 0},
 		{"0.0.24", "0.0.24.1", -1},
 		{"0.0.24.1", "0.0.24", 1},

@@ -1,7 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.1.1.29 (2026-12-23)
 
+- Bumped the release version to `0.1.1.29`.
+- Added a hardware-backed performance qualification programme: the
+  benchmark CLI `-qualify` flag samples hardware during a run and writes
+  the five qualification artifacts next to `-output`; `-baseline` requires
+  `-qualify` and fails the run on any violating regression threshold. See
+  [docs/hardware-qualification-programme.md](./docs/hardware-qualification-programme.md).
+- Audited every ignored error in production code: recoverable errors are
+  now propagated (unparseable DeepSeek tool arguments, malformed task
+  graphs, task-graph re-encode failures) and best-effort ignores carry an
+  explicit rationale. The audit is closed in the
+  [technical debt register](./docs/technical-debt-register.md#td-9--ignored-error-sweep-closed-p28).
+- Fixed the dispatch benchmark fixture so the simulated node advertises a
+  local-only model, removing a deterministic benchmark failure.
 - Stop reporting shared host RAM as free GPU memory. A Vulkan integrated GPU
   (`unified_memory`) reported 77,452 MiB free while the host had about
   18,240 MiB available. Its free memory is now capped at the host memory

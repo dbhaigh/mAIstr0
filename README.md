@@ -5,7 +5,7 @@ across trusted LAN machines. It includes a web dashboard, worker nodes,
 interactive agents, and synchronized cluster memory; a cloud service is not
 required.
 
-Current version: **0.1.1.28**. See the [changelog](./changelog.md#01128-2026-12-19)
+Current version: **0.1.1.29**. See the [changelog](./changelog.md#01129-2026-12-23)
 and the [documentation index](./docs/README.md).
 
 Task workflows select models from local-addressed engines or managed local

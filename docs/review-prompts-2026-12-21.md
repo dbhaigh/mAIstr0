@@ -119,7 +119,7 @@ lines — `HardwareSampler`, `GenerateComparativeAnalysis`,
 - Update `docs/hardware-qualification-programme.md` deliverables section to
   match the wired entry point. Doc-link check passes.
 
-## P28 — Ignored-error audit (TD-1)
+## P28 — Ignored-error audit (TD-1) — DONE 2026-12-23
 
 **Scope:** the 389 `_ =` sites in production (non-test) Go files,
 concentrated in `internal/orchestrator` (11 files),
