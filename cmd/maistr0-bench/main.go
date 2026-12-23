@@ -73,7 +73,7 @@ func readBenchmarkReport(path string) (benchrun.Report, error) {
 	if err != nil {
 		return benchrun.Report{}, fmt.Errorf("open baseline report: %w", err)
 	}
-	defer input.Close()
+	defer func() { _ = input.Close() }()
 	limited := &io.LimitedReader{R: input, N: (16 << 20) + 1}
 	var report benchrun.Report
 	if err := json.NewDecoder(limited).Decode(&report); err != nil {
