@@ -91,3 +91,14 @@ Do not update a golden merely to make a failing test pass.
 - Prefer small, behavior-preserving changes. Update the README/changelog for
   user-visible changes and the OpenAPI, schemas, fixtures, and porting guide
   for wire-format changes.
+
+## Rules for the performance and stability series
+- One task per session. Do only that task.
+- Before editing, read the named files and their callers. Line numbers may have moved; search by symbol.
+- Write a test that fails for the stated reason BEFORE fixing. If it passes on unchanged code, stop and report that.
+- Never update a golden or contract fixture just to make a test pass. Never delete or skip a test.
+- Never replay a request that may have reached an engine.
+- No new dependencies. No unrelated refactors.
+- Finish by running: go build ./..., go vet ./..., go test ./..., and the race script for concurrency changes. Paste real output. Never claim a command passed unless you ran it.
+- If you are stuck after two attempts at the same failure, stop and explain.
+- Do not push. Leave changes uncommitted for review.

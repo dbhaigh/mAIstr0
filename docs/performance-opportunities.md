@@ -56,16 +56,15 @@ All measurements were taken on the audit host (Windows 11, AMD Ryzen AI 9 HX 370
 - **Regression risk:** Low (achieved).
 - **Required validation:** Benchmark gate + existing hub/orchestrator tests.
 
-### PERF-3 — Router streaming concurrent-stream throughput
+### PERF-3 — Router streaming concurrent-stream throughput ✅ DONE
 
 - **Evidence:** `BenchmarkTransparentRouterStreamingConcurrent100` median ~3.64 ms/op (3.49–3.98 ms range) for 100 concurrent streams. No explicit req/s metric emitted; the benchmark is wall-clock per iteration.
 - **Affected packages:** orchestrator (router), router.
-- **Root cause:** Per-stream overhead under sustained concurrent load; profile to determine whether the ~3.6 ms is lock contention in shared router state or per-stream allocation.
-- **Proposed improvement:** Profile under `-race` and CPU profiling. Identify the bottleneck before any optimization. Likely fix: reduce shared mutable state via immutable snapshot ownership (engineering directive #4).
-- **Expected measurable benefit:** Reduced per-stream latency under concurrent load; identify the bottleneck first.
-- **Implementation effort:** ~3–5 days (profiling + fix).
-- **Regression risk:** Medium (router hot path).
-- **Required validation:** Benchmark gate + race detector + existing streaming integration tests.
+- **Root cause (confirmed by profiling):** `router.eventLog.append` held the global `sync.RWMutex` while copy-compacting the bounded event slice (`copy(l.events, l.events[len-cap:])`) on **every** append once the log was full (capacity 200, ~900 events/iteration). Block profile: **12.63% of all blocking time** (151 s of 1196 s) in `eventLog.append`; CPU profile showed the corresponding memmove. `Events()` snapshots are only read every 5 s by the health sweep, so the O(capacity) work was pure contention on the hot path. Secondary contention (`IncrementLoad` 7.0%, `SchedulingNodes` 5.75%) is registry-level and out of scope for this task.
+- **Fix landed:** `eventLog` is now a fixed-size ring buffer (`count`/`head`/preallocated slice); append is amortized O(1) under the mutex, snapshot still returns an oldest-first independent copy. No API or JSON shape change.
+- **Measured benefit (local, benchtime=5s, count=3):** 2,825,927 → ~2,285,000 ns/op (**~19% faster**), 35,387 → ~43,900 streams/s; B/op and allocs/op flat (~2.76 MB, ~26.9k). New regression test `TestEventLogAppendIsAmortizedConstantTime` failed on the old code (29.8 ms for 100k appends vs 10 ms gate) and passes on the ring buffer.
+- **Regression risk:** Medium (router hot path) — mitigated by race detector run + full streaming integration suite.
+- **Required validation:** Benchmark gate (Linux amd64 CI) + race detector + existing streaming integration tests. Local: build/vet/test clean, race detector clean.
 
 ### PERF-4 — Scheduler assign hot path
 

@@ -22,15 +22,29 @@ type Event struct {
 	FailureClass      string    `json:"failure_class,omitempty"`
 }
 
+// eventLog is a bounded, append-most-recent event log. Events are retained in
+// arrival order; once the log is full the oldest event is overwritten. It uses
+// a fixed-size ring buffer so append is amortized O(1) under the mutex: the
+// previous implementation copy-compacted the whole slice on every append once
+// full, which held the global mutex for O(capacity) memmove per event and showed
+// up as ~12% of blocking time in the concurrent-stream benchmark profile.
+//
+// count is the number of events appended so far (may exceed capacity); head is
+// the ring slot of the oldest retained event.
 type eventLog struct {
-	// mu protects the bounded event slice; callers must not hold it while doing I/O.
+	// mu protects the ring buffer fields; callers must not hold it while doing I/O.
 	mu       sync.RWMutex
 	capacity int
+	count    int64
+	head     int
 	events   []Event
 }
 
 func newEventLog(capacity int) *eventLog {
-	return &eventLog{capacity: capacity}
+	if capacity <= 0 {
+		return &eventLog{}
+	}
+	return &eventLog{capacity: capacity, events: make([]Event, capacity)}
 }
 
 func (l *eventLog) append(event Event) {
@@ -39,18 +53,30 @@ func (l *eventLog) append(event Event) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.events = append(l.events, event)
-	if len(l.events) > l.capacity {
-		copy(l.events, l.events[len(l.events)-l.capacity:])
-		l.events = l.events[:l.capacity]
-	}
+	l.events[l.head] = event
+	l.head = (l.head + 1) % l.capacity
+	l.count++
 }
 
 func (l *eventLog) snapshot() []Event {
-	if l == nil {
+	if l == nil || l.capacity <= 0 {
 		return nil
 	}
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	return append([]Event(nil), l.events...)
+	n := l.count
+	if n > int64(l.capacity) {
+		n = int64(l.capacity)
+	}
+	out := make([]Event, 0, n)
+	// The oldest retained event sits at (head - n + capacity) % capacity.
+	start := (l.head - int(n) + l.capacity*2) % l.capacity
+	if start+int(n) <= l.capacity {
+		out = append(out, l.events[start:start+int(n)]...)
+	} else {
+		first := l.capacity - start
+		out = append(out, l.events[start:l.capacity]...)
+		out = append(out, l.events[:int(n)-first]...)
+	}
+	return out
 }
