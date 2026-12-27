@@ -2099,3 +2099,74 @@ From the repository root with `GOFLAGS=-buildvcs=false`:
   configuration, API and concurrency guides, the engineering plan, this
   evaluation and the [changelog](../changelog.md). No new dependency, wire
   field, configuration key or storage migration.
+
+## Router streaming hot path profile (2026-12-26)
+
+Measurement-only pass for the 2026-12-21 review prompt P30 (PERF-3), run
+against `chat-completions-router-forwarding` @ `aa12c03` on Windows/amd64
+(AMD Ryzen AI 9 HX 370, Go race-free benchmark builds with
+`GOFLAGS=-buildvcs=false`).
+
+### Baseline
+
+`BenchmarkTransparentRouterStreamingConcurrent100` (100 concurrent
+transparent router streams against the simulated worker) measured
+3.76–4.48 ms/op per 100-stream batch across three runs, ~22.3–26.6K
+streams/s, 3.1–3.7 MB/op, ~27.5–28.2K allocs/op — consistent with the
+previously recorded ~3.64 ms/op median.
+
+### CPU profile
+
+`go test -bench BenchmarkTransparentRouterStreamingConcurrent100
+-benchtime=20x -cpuprofile` (1.01 s of samples over a 120.75 ms window):
+
+| Site | Share | Meaning |
+|---|---|---|
+| `runtime.cgocall` | 27.7% | Windows netpoll syscalls for the node HTTP connections |
+| `runtime.semasleep` (via `lock2`/`lockWithRank`) | 21.8% | goroutine parking while the benchmark batch waits |
+| `runtime.osyield` + GC/map misc | ~8% | scheduler and runtime housekeeping |
+| `internal/orchestrator` router code | <6% | no router-internal CPU hotspot |
+
+The workload is I/O-bound, not CPU-bound: the simulated worker's HTTP
+responses and the netpoll loop dominate.
+
+### Block profile
+
+`-blockprofile -blockprofilerate=1` on a single-batch variant of the
+benchmark (24.8 s of accumulated blocking over 10 batches):
+
+| Site | Blocking | Notes |
+|---|---|---|
+| `runtime.selectgo` | 82.6% | batch synchronization waits, not contention |
+| `sync.(*Mutex).Lock` | 14.7% | 80.7% of it is `sync.Once.doSlow` (one-time setup) |
+| `cluster.Registry.IncrementLoad` | 6.9% (1.72 s) | write lock + snapshot invalidation per reservation/release |
+| `cluster.Registry.SchedulingNodes`/`cachedNodeStatuses` | 5.6% (1.39 s) | snapshot rebuild under `RWMutex` |
+| `cluster.Registry.CapacityStatus`/`Get` | ~1% | read locks |
+
+The only recurring contention point is the registry's single `RWMutex`:
+every reservation and release takes the write lock and invalidates the
+cached snapshot. That is a real serialization point, but its accumulated
+blocking is small relative to the batch wall clock, and the CPU profile
+shows no corresponding hotspot.
+
+### Allocation profile
+
+Per 100-stream batch (~3.4 MB total): `handleRouterRequest` 9 MB flat
+(request-body read, event records), `assignRouterRequest` 4.5 MB,
+`newPerformanceWorker`/`newPerformanceOrchestrator`/`workpool` setup
+one-time costs, `streamRouterResponse` 0.5 MB. Stream buffers already
+come from `routerStreamBufferPool`, and the event-log append was made
+amortized O(1) in `ca5b539`. Per-stream allocation is modest.
+
+### Decision
+
+No optimization was applied. The measured cost of the router streaming
+path is I/O wait and benchmark-batch synchronization; router-internal CPU
+is a small fraction of samples, and the registry-lock contention — while
+real — shows no end-to-end hotspot to justify sharding a core registry
+structure. Per the prompt's acceptance rule ("no optimization without a
+demonstrated bottleneck"), this closes P30 with the evidence above. If a
+future profile shows `IncrementLoad`/`cachedNodeStatuses` contention
+growing with node count, the candidate follow-up is a per-node load
+counter or snapshot-cache sharding in `internal/cluster`, measured against
+this baseline.

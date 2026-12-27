@@ -50,51 +50,82 @@ import (
 // constructed and run by the application composition root. Related contracts
 // include [SessionStore] and [ShardManager].
 //
+// Fields are grouped into ownership sub-structs (cluster, routing, identity,
+// state, sync); embedded promotion keeps call sites as plain field accesses.
+//
 // References: [request paths](../../docs/architecture.md#request-paths),
 // [server_test.go](server_test.go).
 type Server struct {
-	background        background.Group
-	publisherOnce     sync.Once
-	publisher         *hub.Publisher
-	registry          *cluster.Registry
-	tasks             *taskmgr.Manager
-	nodeClient        *nodeClient
-	dispatcher        *dispatcherComponent
-	shardedModels     map[string]config.ShardedModelConfig
+	clusterState
+	routingState
+	identityState
+	stateStores
+	syncState
+}
+
+// clusterState groups node-registry, task-history, and dispatch ownership.
+type clusterState struct {
+	background    background.Group
+	registry      *cluster.Registry
+	tasks         *taskmgr.Manager
+	nodeClient    *nodeClient
+	dispatcher    *dispatcherComponent
+	shardedModels map[string]config.ShardedModelConfig
+}
+
+// routingState groups the request-facing components: router, pipeline,
+// planner, harness, events, metrics, and publisher lifecycle. The router
+// component owns timeouts, limiters, breakers, and event log.
+type routingState struct {
+	router            *router.Component
 	pipeline          *pipeline.Coordinator
 	planner           *taskPlanner
-	election          *election.Component
-	events            *hub.Hub
-	router            *router.Component
 	harness           *harnessmgr.Manager
-	syncer            syncerAPI
+	events            *hub.Hub
 	metrics           *operationalMetrics
-	mem               memory.Store
-	shards            *ShardManager
-	shardRequests     shardRequestGate
-	shardIntents      *ShardReconciler
-	modelProvisioner  *provisioning.Provisioner
-	modelCache        modelInventoryCache
-	modelPageCache    modelPageCache
+	publisherOnce     sync.Once
+	publisher         *hub.Publisher
+	orchestratorEpoch string
+}
+
+// identityState groups peer identity, election, quorum membership, and the
+// cluster enrollment policy.
+type identityState struct {
+	election          *election.Component
 	identityPath      string
 	protectedIdentity bool
 	identity          *peeridentity.Identity
 	quorumMode        bool
 	quorumReadOnly    bool
 	// quorum is set once by SetQuorumMembership before Run; nil until then.
-	quorum             *quorum.Membership
-	orchestratorEpoch  string
-	advertiseAddr      string
-	automaticAddress   bool
-	localNodeDashboard string
-	mode               string
-	syncMaxBytes       int64
-	syncTimeout        time.Duration
-	// router component owns timeouts, limiters, breakers, and event log
+	quorum *quorum.Membership
 	// pairingPolicyMu protects the cluster-wide enrollment policy.
 	pairingPolicyMu            sync.RWMutex
 	requirePairingVerification bool
 	pairingPolicyUpdater       func(bool) error
+}
+
+// stateStores groups the persisted or long-lived stores: memory, shard
+// groups, shard intents, and model inventories.
+type stateStores struct {
+	mem              memory.Store
+	syncer           syncerAPI
+	shards           *ShardManager
+	shardRequests    shardRequestGate
+	shardIntents     *ShardReconciler
+	modelProvisioner *provisioning.Provisioner
+	modelCache       modelInventoryCache
+	modelPageCache   modelPageCache
+}
+
+// syncState groups startup configuration and advertisement settings.
+type syncState struct {
+	mode               string
+	syncMaxBytes       int64
+	syncTimeout        time.Duration
+	advertiseAddr      string
+	automaticAddress   bool
+	localNodeDashboard string
 }
 
 type shardRequestGate interface {
@@ -179,6 +210,18 @@ func NewWithMemoryAndHarness(memoryPath, harnessName string) (*Server, error) {
 	return srv, nil
 }
 
+// closeOptionalBackends closes every already-constructed optional backend and
+// joins any close errors into the triggering failure, preserving the combined
+// error message format ("... after <context>: closeErr") used by NewWithConfig.
+func closeOptionalBackends(err error, backends []agent.Backend, context string) error {
+	for _, b := range backends {
+		if closeErr := b.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("close optional backend after %s: %w", context, closeErr))
+		}
+	}
+	return err
+}
+
 // NewWithConfig normalizes and validates cfg before constructing an
 // orchestrator from it.
 //
@@ -217,12 +260,8 @@ func NewWithConfig(cfg config.OrchestratorConfig) (*Server, error) {
 		}
 		codexBackend, codexEnabled, err := codexcli.NewFromEnvironment()
 		if err != nil {
-			for _, optional := range optionalBackends {
-				if closeErr := optional.Close(); closeErr != nil {
-					err = errors.Join(err, fmt.Errorf("close optional backend after Codex configuration failure: %w", closeErr))
-				}
-			}
-			return nil, fmt.Errorf("orchestrator: configure Codex backend: %w", err)
+			return nil, fmt.Errorf("orchestrator: configure Codex backend: %w",
+				closeOptionalBackends(err, optionalBackends, "Codex configuration failure"))
 		}
 		if codexEnabled {
 			optionalBackends = append(optionalBackends, codexBackend)
@@ -240,12 +279,8 @@ func NewWithConfig(cfg config.OrchestratorConfig) (*Server, error) {
 		}
 		openCodeBackend, openCodeEnabled, err := opencode.NewFromEnvironment()
 		if err != nil {
-			for _, optional := range optionalBackends {
-				if closeErr := optional.Close(); closeErr != nil {
-					err = errors.Join(err, fmt.Errorf("close optional backend after OpenCode configuration failure: %w", closeErr))
-				}
-			}
-			return nil, fmt.Errorf("orchestrator: configure OpenCode backend: %w", err)
+			return nil, fmt.Errorf("orchestrator: configure OpenCode backend: %w",
+				closeOptionalBackends(err, optionalBackends, "OpenCode configuration failure"))
 		}
 		if openCodeEnabled {
 			optionalBackends = append(optionalBackends, openCodeBackend)
@@ -259,12 +294,8 @@ func NewWithConfig(cfg config.OrchestratorConfig) (*Server, error) {
 		}
 		geminiBackend, geminiEnabled, err := geminicli.NewFromEnvironment()
 		if err != nil {
-			for _, optional := range optionalBackends {
-				if closeErr := optional.Close(); closeErr != nil {
-					err = errors.Join(err, fmt.Errorf("close optional backend after Gemini CLI configuration failure: %w", closeErr))
-				}
-			}
-			return nil, fmt.Errorf("orchestrator: configure Gemini CLI backend: %w", err)
+			return nil, fmt.Errorf("orchestrator: configure Gemini CLI backend: %w",
+				closeOptionalBackends(err, optionalBackends, "Gemini CLI configuration failure"))
 		}
 		if geminiEnabled {
 			optionalBackends = append(optionalBackends, geminiBackend)
@@ -282,12 +313,8 @@ func NewWithConfig(cfg config.OrchestratorConfig) (*Server, error) {
 		}
 		openHandsBackend, openHandsEnabled, err := openhands.NewFromEnvironment()
 		if err != nil {
-			for _, optional := range optionalBackends {
-				if closeErr := optional.Close(); closeErr != nil {
-					err = errors.Join(err, fmt.Errorf("close optional backend after OpenHands configuration failure: %w", closeErr))
-				}
-			}
-			return nil, fmt.Errorf("orchestrator: configure OpenHands backend: %w", err)
+			return nil, fmt.Errorf("orchestrator: configure OpenHands backend: %w",
+				closeOptionalBackends(err, optionalBackends, "OpenHands configuration failure"))
 		}
 		if openHandsEnabled {
 			optionalBackends = append(optionalBackends, openHandsBackend)
@@ -306,12 +333,8 @@ func NewWithConfig(cfg config.OrchestratorConfig) (*Server, error) {
 		}
 		hermesBackend, hermesEnabled, err := hermes.NewFromEnvironment()
 		if err != nil {
-			for _, optional := range optionalBackends {
-				if closeErr := optional.Close(); closeErr != nil {
-					err = errors.Join(err, fmt.Errorf("close optional backend after Hermes configuration failure: %w", closeErr))
-				}
-			}
-			return nil, fmt.Errorf("orchestrator: configure Hermes backend: %w", err)
+			return nil, fmt.Errorf("orchestrator: configure Hermes backend: %w",
+				closeOptionalBackends(err, optionalBackends, "Hermes configuration failure"))
 		}
 		if hermesEnabled {
 			optionalBackends = append(optionalBackends, hermesBackend)
@@ -330,12 +353,7 @@ func NewWithConfig(cfg config.OrchestratorConfig) (*Server, error) {
 	}
 	server, err := NewWithConfigAndBackends(cfg, registrations...)
 	if err != nil {
-		for _, optional := range optionalBackends {
-			if closeErr := optional.Close(); closeErr != nil {
-				err = errors.Join(err, fmt.Errorf("close optional backend after startup failure: %w", closeErr))
-			}
-		}
-		return server, err
+		return server, closeOptionalBackends(err, optionalBackends, "startup failure")
 	}
 	if server.harness != nil {
 		server.harness.SetBackendCatalog(externalHarnessCatalog())

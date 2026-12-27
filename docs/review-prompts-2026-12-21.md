@@ -140,7 +140,16 @@ classification pass identifies a real gap the existing config misses.
 - Effort estimate ~2 days; treat as a per-package sequence of small commits
   within this one prompt if needed.
 
-## P29 — Extract the shared backend-registration cleanup (DRY-R1)
+## P29 — Extract the shared backend-registration cleanup (DRY-R1) — DONE 2026-12-26
+
+Implemented and verified: the repeated optional-backend cleanup loop in
+`NewWithConfig` (five configure-failure blocks plus the startup-failure
+block) is extracted into one `closeOptionalBackends` helper. `server.go`
+shrinks by 13 net lines (36 removed, 23 added). Per-backend capability and
+execution-profile differences stay local. Failure-path error text is
+byte-identical (same `errors.Join` composition and per-context wording);
+full orchestrator suite green with the existing registration tests passing
+unchanged.
 
 **Scope:** `internal/orchestrator/server.go` `NewWithConfig`.
 
@@ -158,7 +167,16 @@ generic backend-registration abstraction.
 - Behavior identical on failure paths: existing backend-registration tests
   pass unchanged.
 
-## P30 — Profile the router streaming hot path (PERF-3)
+## P30 — Profile the router streaming hot path (PERF-3) — DONE 2026-12-26
+
+Measurement-only, no fix applied. CPU profile: ~28% cgo netpoll I/O,
+~22% scheduler parking, router code <6% of samples — no CPU hotspot.
+Block profile: the only recurring contention is the cluster registry's
+single RWMutex (`IncrementLoad` 6.9%, `cachedNodeStatuses` 5.6% of
+accumulated blocking), small relative to the I/O-bound batch wall clock.
+Allocations ~3.4 MB per 100-stream batch, stream buffers already pooled.
+Decision and full evidence recorded in
+[performance-evaluation.md](./performance-evaluation.md#router-streaming-hot-path-profile-2026-12-26).
 
 **Scope:** `internal/orchestrator` router streaming; measurement-only
 first, fix only if the profile identifies a clear bottleneck.
@@ -179,7 +197,19 @@ via immutable snapshot ownership per the repo's engineering directives.
 - If fixed: benchmark-gate policy numbers improve or hold, race detector
   clean, streaming integration tests green.
 
-## P31 — Group the orchestrator Server struct fields (TD-5 / DRY-R6)
+## P31 — Group the orchestrator Server struct fields (TD-5 / DRY-R6) — DONE 2026-12-26
+
+Implemented and verified: the 37 flat `Server` fields are grouped into five
+embedded ownership sub-structs (`clusterState`, `routingState`, `identityState`,
+`stateStores`, `syncState`) in `internal/orchestrator/server.go`. Pure
+refactor — no exported API change (all fields unexported), no behavior change.
+Go's embedded-field promotion keeps every existing `s.field` access and every
+composite literal compiling unchanged (verified with a minimal Go 1.27.5 probe
+that promoted field names work in keyed literals), so no call sites or test
+literals were touched. Gates: `gofmt -l` clean on the changed file,
+`go build ./...`, `go vet ./...`, full `go test -count=1 ./...` exit 0,
+`go test ./internal/orchestrator` green (100.5s), contract fixture diff clean.
+Uncommitted per the pack rules; awaiting review.
 
 **Scope:** `internal/orchestrator` `Server` struct (~40 fields).
 
@@ -194,7 +224,30 @@ unchanged. Medium risk — one sub-struct group per commit.
 - Field count on the flat `Server` struct measurably reduced; no exported
   API change.
 
-## P32 — Repository housekeeping
+## P32 — Repository housekeeping — DONE 2026-12-26
+
+Disposition:
+
+1. `agents/codebase-refactoring-improvements`: verified fully merged into
+   `main` (PR #8, merged 2026-12-19). Local + remote branches deleted.
+2. `dependabot/github_actions/actions-7e289de391` (PR #5): zero diff against
+   `main`, PR already merged. Stale remote branch deleted.
+3. `verify/benchmark-go1275-9007c3e3`: remote branch already deleted upstream
+   (pruned during this session's fetch). Obsolete — 29 commits behind main,
+   Darwin process-tree work superseded.
+4. `perf-stability` and `stream-failure-terminators` local branches were left
+   untouched (out of P32 scope; both unmerged).
+5. PR #7 (`actions-301d9de95a`, action pin bumps): rebased onto current main
+   (`fba5dbf`, clean rebase) and force-pushed to the remote branch with owner
+   approval; CI re-ran green (ubuntu + fuzz smoke + shared quality checks
+   passed, macOS/Windows pending). Pin bumps are valid, same major versions.
+   Local working-tree duplicate of the pin edit was reverted.
+6. Untracked gitignored binaries `maistr0` / `maistr0.exe` (46 MB total)
+   deleted from the repo root (owner approved).
+7. Stale `wt_head` worktree removed: its directory was gone but metadata
+   remained (malformed `gitdir` path `C:/c/Users/...` blocked `git worktree
+   prune`); `.git/worktrees/wt_head` deleted manually. Its tip `280f0b9` was
+   already an ancestor of `origin/main`. `git worktree list` is now clean.
 
 **Scope:** branch hygiene and workspace noise.
 
