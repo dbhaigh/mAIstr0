@@ -1,0 +1,30 @@
+\# AGENT\_STATE.md
+
+
+
+\## Repo Rules \& Commands
+
+\- \*\*Test Command:\*\* `<your test command, e.g., pytest -q --tb=short | tail -n 25>`
+
+\- \*\*Lint/Typecheck:\*\* `<your lint command, e.g., ruff check . | head -n 25>`
+
+\- \*\*Goal:\*\* `<e.g., Increase unit test coverage in src/core and fix unhandled edge cases>`
+
+
+
+\## Current Backlog (Top 5)
+
+1\. \[TODO] <Specific initial task 1>
+
+2\. \[TODO] <Specific initial task 2>
+
+3\. \[TODO] <Specific initial task 3>
+
+
+
+\## Completed / Failed Log
+
+\- (Empty)
+
+
+

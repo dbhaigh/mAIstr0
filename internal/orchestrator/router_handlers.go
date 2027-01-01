@@ -394,13 +394,20 @@ func (s *Server) handleRouterRequest(w http.ResponseWriter, r *http.Request) {
 				writeRouterContextError(w, r, ctx)
 				return
 			}
+			// The httptrace evidence inside DoDispatch proved the request
+			// never left this process (no connection obtained, or nothing
+			// written), so no execution outcome can be in doubt: fail over
+			// to another candidate.
+			if errors.Is(requestErr, errDispatchNeverLeft) {
+				continue
+			}
 			if failureClass == "time_to_first_byte_timeout" || failureClass == "timeout" {
 				writeRouterError(w, http.StatusGatewayTimeout, "inference timed out; execution outcome unknown")
 			} else {
 				writeRouterError(w, http.StatusBadGateway, "inference request failed; execution outcome unknown")
 			}
 			return
-		}
+				}
 
 		recordEvent(router.Event{RequestID: requestID, AttemptID: attemptID, Phase: "upstream_response",
 			Timestamp: time.Now(), NodeID: assignment.NodeID, Model: assignment.Model, Engine: assignment.Engine, Status: resp.StatusCode})

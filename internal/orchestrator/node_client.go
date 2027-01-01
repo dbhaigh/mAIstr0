@@ -171,6 +171,10 @@ func (c *nodeClient) Do(request *http.Request) (*http.Response, error) {
 }
 
 // DoDispatch sends a request using the dispatcher transport and timeout.
+// The request carries an httptrace record of dispatch milestones; when a
+// transport error provably means the request never left this process
+// (no connection obtained, nothing written), the returned error wraps
+// errDispatchNeverLeft so callers can authorize failover with errors.Is.
 //
 // Parameters: request (*http.Request) is the dispatch request to send.
 // Returns: the HTTP response, or a transport error.
@@ -178,7 +182,12 @@ func (c *nodeClient) Do(request *http.Request) (*http.Response, error) {
 // References: [request paths](../../docs/architecture.md#request-paths),
 // [node_client_test.go](node_client_test.go).
 func (c *nodeClient) DoDispatch(request *http.Request) (*http.Response, error) {
-	return c.dispatcher.Do(request)
+	traced, state := attachDispatchTrace(request)
+	resp, err := c.dispatcher.Do(traced)
+	if err != nil && state.neverDispatched() {
+		return nil, wrapNeverDispatched(err)
+	}
+	return resp, err
 }
 
 // DoModelPull sends a model-pull request using the long-running model-pull
